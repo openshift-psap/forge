@@ -12,7 +12,6 @@ from projects.core.agentic_review.config_review import trigger_config_review_for
 from projects.core.agentic_review.failure_review import agent_review_on_failure
 from projects.core.ci_entrypoint.fournos_resolve import create_fournos_resolve_entrypoint
 from projects.core.library import ci as ci_lib
-from projects.core.library import config as _cfg
 from projects.core.library import env, vault
 from projects.core.library.ci import ensure_kubeconfig_works
 from projects.core.library.export import caliper_export_entrypoint
@@ -29,15 +28,33 @@ def list_vaults() -> list[str]:
 def resolve_hardware_request(hardware_spec: dict) -> dict:
     test_rhaiis.init()
 
-    if hardware_spec.get("gpuType"):
-        return hardware_spec
+    resolved = dict(hardware_spec)
 
     model_key = runtime_config.get_test_model_key()
     model = runtime_config.get_model(model_key)
     engine = runtime_config.get_engine()
-    engine_defaults = _cfg.project.get_config(f"rhaiis.engines.{engine}.args") or {}
-    ea = runtime_config.merge_engine_args(engine_defaults, model, {}, engine)
+    engine_defaults = runtime_config.get_engine_args(engine)
+    # The test phase merges the first selected workload's engine args before
+    # deploying, so the resolver must merge the same workload or the reported
+    # TP size can differ from the one the pod is created with.
+    workload_keys = runtime_config.get_test_workload_keys()
+    workload = runtime_config.get_workload(workload_keys[0]) if workload_keys else {}
+    ea = runtime_config.merge_engine_args(engine_defaults, model, workload, engine)
     tp_size = int(ea.get("tensor-parallel-size") or ea.get("tp-size") or ea.get("tp_size") or 1)
+
+    # One KServe replica is one pod holding tp_size GPUs. Fournos uses this
+    # shape to check that each replica fits on a single node before admitting
+    # the job, which cluster-level GPU quota alone cannot tell it.
+    deploy_cfg = runtime_config.get_deploy_config()
+    replicas = deploy_cfg.get("replicas", 1)
+    resolved.setdefault("replicas", int(1 if replicas is None else replicas))
+    resolved.setdefault("gpusPerReplica", tp_size)
+
+    if resolved.get("gpuType"):
+        return resolved
+
+    if int(resolved["replicas"]) <= 0:
+        return {}
 
     accelerator = runtime_config.get_accelerator()
     gpu_type = runtime_config.get_gpu_type(accelerator)
@@ -45,10 +62,10 @@ def resolve_hardware_request(hardware_spec: dict) -> dict:
     if not gpu_type:
         return {}
 
-    hardware_spec["gpuCount"] = tp_size
-    hardware_spec["gpuType"] = gpu_type
+    resolved["gpuCount"] = int(resolved["replicas"]) * int(resolved["gpusPerReplica"])
+    resolved["gpuType"] = gpu_type
 
-    return hardware_spec
+    return resolved
 
 
 @click.group()
