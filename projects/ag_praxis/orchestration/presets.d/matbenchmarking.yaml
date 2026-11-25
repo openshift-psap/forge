@@ -1,7 +1,6 @@
 __multiple: true
 
 payload_size:
-  test.matrix_benchmarking.workload_level.enabled: true
   test.matrix_benchmarking.workload_level.dimensions:
     test.payload: [XS, default, L, XL]
   test.matrix_benchmarking.workload_level.labels:
@@ -16,7 +15,6 @@ extproc_max_requests:
   workloads.replica_count: 4
   workloads.sweeps.large: [512, 1024, 2048, 3072, 4096]
   prom.capture.enabled: false
-  test.matrix_benchmarking.deployment_level.enabled: true
   # 224-320 mapped the shedding curve around the former optimum (256); the
   # open question is now headroom, so the sweep moves to the upper half of the
   # controller-enforced range (1-1024, values above are silently rejected and
@@ -30,6 +28,28 @@ extproc_max_requests:
     platform.praxis.extproc_max_requests: max_requests
   test.matrix_benchmarking.visualization:
     legend_keys: [max_requests]
+    group_keys: []
+
+# Isolate the auth-timeout component of the 500s (the empty-details, ~2s-duration
+# rejections from the kuadrant wasm shim's failureMode:deny on auth-service
+# timeout): run with the ext_proc budget at the controller ceiling so the
+# circuit breaker is NOT the variable, and sweep the auth timeout around the
+# kuadrant default (2s). Success-rate deltas per step are the auth path's
+# contribution; the ext_proc overflow share should stay flat across steps.
+auth_timeout:
+  test.endpoints: [maas/praxis]
+  test.sweep: large
+  workloads.replica_count: 4
+  workloads.sweeps.large: [256, 512, 1024]
+  platform.praxis.extproc_max_requests: 1024
+  prom.capture.enabled: false
+  test.matrix_benchmarking.deployment_level.dimensions:
+    platform.praxis.auth_timeout: ["1s", "5s", "10s", "15s"]
+
+  test.matrix_benchmarking.deployment_level.labels:
+    platform.praxis.auth_timeout: auth_timeout
+  test.matrix_benchmarking.visualization:
+    legend_keys: [auth_timeout]
     group_keys: []
 
 # Study the ext_proc budget-holding effect: every in-flight streaming request
@@ -47,7 +67,6 @@ sim_inter_token_latency:
   test.sweep: large
   workloads.replica_count: 4
   workloads.sweeps.large: [128, 256, 512, 1024]
-  test.matrix_benchmarking.deployment_level.enabled: true
   test.matrix_benchmarking.deployment_level.dimensions:
     platform.sim.inter_token_latency: ["5ms", "15ms", "30ms", "60ms"]
 
