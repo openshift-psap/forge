@@ -1,6 +1,6 @@
 # Proposal: opt-in private-image vault for inference playbooks
 
-Status: discussion draft; implementation pending.
+Status: accepted; implemented using the existing `vaults.test` override.
 
 This proposal is stacked on [Forge PR #322](https://github.com/openshift-psap/forge/pull/322),
 whose source branch is `thameem-abbas/forge:feat/combined-temp`. The starting
@@ -42,8 +42,19 @@ which has no private-image binding.
 - Focused regression coverage demonstrates the default and opted-in paths,
   including failure when an opted-in dependency is unavailable.
 
-## Discussion pending
+## Decision
 
-The opt-in interface, its ownership in project configuration, and its interaction
-with private recipe bindings will be agreed before implementation. The scope is
-the private-image vault dependency of the `inference_playbooks` project.
+Private-image runs explicitly request the vault with:
+
+```text
+/var vaults.test: [psap-forge-private-images]
+```
+
+The project defaults omit the private-image vault. Existing Forge configuration
+handling includes the opted-in vault in Fournos secret references and validates
+it as mandatory during the test phase. Private recipes without opt-in fail with
+guidance before loading the image binding.
+
+See [the hosted private-image guide](../../projects/inference_playbooks/PRIVATE_IMAGES.md)
+for setup and per-run usage. Regression coverage is in
+`projects/inference_playbooks/tests/test_private_vault_opt_in.py`.

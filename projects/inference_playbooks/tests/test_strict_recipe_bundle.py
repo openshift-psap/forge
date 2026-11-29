@@ -726,6 +726,7 @@ def test_private_native_publication_projects_jobs_and_reports(tmp_path, monkeypa
 def test_private_launch_publishes_only_checked_staging(launch, monkeypatch):
     from projects.inference_playbooks.orchestration.private_images import PrivateImage, placeholder
 
+    launch.values["vaults.test"] = ["psap-forge-private-images"]
     binding = {"image_visibility": "private", "image_env": "RC_IMAGE"}
     private = PrivateImage(binding, "restricted.example.org/internal/runtime:secret-rc2")
     path = launch.checkout.recipe["recipe_path"]

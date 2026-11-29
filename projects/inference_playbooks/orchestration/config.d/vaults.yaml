@@ -2,7 +2,7 @@ all: []
 all-optional: []
 prepare: []
 prepare-optional: []
+# Private-image runs opt in with /var vaults.test: [psap-forge-private-images]
 test: []
 test-optional:
 - psap-forge-hf
-- psap-forge-private-images

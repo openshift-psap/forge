@@ -10,15 +10,35 @@ One Deployment, LeaderWorkerSet, or LLMInferenceService is supported.
 
 ## Hub setup
 
-Provision the optional `psap-forge-private-images` vault through the existing
+Provision the `psap-forge-private-images` vault through the existing
 Fournos vault mounting mechanism. Its `images.json` file maps logical names to
 private image references. `PSAP_FORGE_PRIVATE_IMAGES_SECRET_PATH` points at the
 mounted directory outside `ARTIFACT_DIR`. Never pass the image value in a job
 environment variable, command argument, recipe, PR comment, or shared config.
-The vault is loaded only for a selected private recipe; public runs do not need it.
+The vault is requested only when explicitly enabled for a run.
 
 The reference lives on the Forge hub. Registry pull credentials belong on the
 target GPU cluster. This change does not provision either secret.
+
+## Per-run opt-in
+
+Add this directive to the run's PR trigger comment when selecting a private-image
+recipe:
+
+```text
+/var vaults.test: [psap-forge-private-images]
+```
+
+The existing `vaults.test` setting requests the hub mount and makes the vault
+mandatory during test-phase initialization. If other test vaults are already
+requested, include them in the same list: this override replaces `vaults.test`.
+The default HF and export vault selections are independent of this override.
+
+Default public/controller-selected-image runs do not request the private-image
+vault. A private recipe without opt-in fails before loading the image binding and
+reports the required directive. Once opted in, a missing hub secret, mounted vault
+file, or requested image binding fails the run. Keep image references in the vault;
+the directive contains only its logical name.
 
 ## Execution and evidence
 

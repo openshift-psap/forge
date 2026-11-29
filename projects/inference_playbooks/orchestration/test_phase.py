@@ -283,6 +283,11 @@ def _launch_recipe(recipe_id: str, recipe: dict) -> None:
     bundle = _manifest_bundle_from_recipe(recipe)
     private = None
     if bundle.get("private_image"):
+        if "psap-forge-private-images" not in config.project.get_config("vaults.test"):
+            raise ValueError(
+                "Private-image recipes require explicit vault opt-in; add "
+                "/var vaults.test: [psap-forge-private-images] to the run configuration"
+            )
         # Public harness configuration is committed input, not runtime diagnostics.
         benchmarks = config.Config(RHAIIS_CONFIG).get_config("benchmarks")
         private = PrivateImage.load(
