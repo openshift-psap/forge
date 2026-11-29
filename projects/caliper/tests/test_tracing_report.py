@@ -14,6 +14,7 @@ import gzip
 import json
 from pathlib import Path
 
+import pytest
 import yaml
 
 from projects.caliper.engine.tracing.bundle import (
@@ -222,28 +223,78 @@ def test_no_bundle_records_no_trace_report_step(tmp_path: Path):
     orchestrator = CaliperPostprocessOrchestrator(
         {}, artifacts_dir=tmp_path / "artifacts", output_dir=tmp_path / "post"
     )
-    orchestrator._generate_trace_reports()
+    orchestrator._run_trace_reports_step()
 
     assert orchestrator.steps == []
+    assert orchestrator.trace_reports_failed is None
 
 
-def test_report_failure_notifies_and_marks_result_failed(tmp_path, monkeypatch):
+def test_report_failure_notifies_and_fails_postprocessing(tmp_path, monkeypatch):
     from unittest.mock import Mock
 
     from projects.caliper.orchestration.postprocess import CaliperPostprocessOrchestrator
-    from projects.core.library import ci, postprocess, reports_index
+    from projects.caliper.orchestration.postprocess_outcome import FINAL_KPI_PIPELINE_FAILED
+    from projects.core.library import ci
 
-    obj = CaliperPostprocessOrchestrator({}, artifacts_dir=tmp_path, output_dir=tmp_path)
-    monkeypatch.setattr(reports_index, "generate_caliper_reports_index", Mock())
-    monkeypatch.setattr(postprocess, "generate_postprocess_status_report", Mock())
+    postprocessing_dir = _postprocessing_dir(tmp_path, monkeypatch)
+    obj = CaliperPostprocessOrchestrator({}, artifacts_dir=tmp_path, output_dir=postprocessing_dir)
     monkeypatch.setattr(
         obj, "_generate_trace_reports", Mock(side_effect=ValueError("private payload"))
     )
     notify = Mock()
     monkeypatch.setattr(ci, "add_notification_file", notify)
-    result = {"success": True, "final_status": "success", "steps": obj.steps}
-    obj._generate_reports(result)
-    assert result["success"] is False
-    assert result["steps"][-1]["trace_reports"]["status"] == "failed"
+
+    obj._run_trace_reports_step()
+
+    assert obj.trace_reports_failed is True
+    assert obj.steps[-1]["trace_reports"]["status"] == "failed"
     notify.assert_called_once()
     assert "private payload" not in str(notify.call_args)
+    final_status = obj._compute_final_status()
+    assert final_status == FINAL_KPI_PIPELINE_FAILED
+    assert obj._build_result(final_status, {})["success"] is False
+
+
+@pytest.mark.parametrize(
+    ("parse_failed", "final_status"),
+    [(False, "success"), (True, "parse_visualize_failed")],
+    ids=["parse-ok", "parse-failed"],
+)
+def test_workflow_runs_trace_reports_before_the_status_reports(
+    tmp_path: Path, monkeypatch, parse_failed: bool, final_status: str
+):
+    """The trace reports are a workflow step, independent of the parse output.
+
+    They run before the final status is computed, so the reports index and
+    the status page list them, also when parse failed.
+    """
+    from projects.caliper.orchestration.postprocess import CaliperPostprocessOrchestrator
+
+    artifacts_dir = tmp_path / "artifacts"
+    _write_bundle(artifacts_dir)
+    postprocessing_dir = _postprocessing_dir(tmp_path, monkeypatch)
+    orchestrator = CaliperPostprocessOrchestrator(
+        {"parse": {"enabled": True}}, artifacts_dir=artifacts_dir, output_dir=postprocessing_dir
+    )
+
+    def fake_parse():
+        orchestrator.parse_failed = parse_failed
+
+    status_report_steps = []
+    monkeypatch.setattr(orchestrator, "_setup_paths", lambda: None)
+    monkeypatch.setattr(orchestrator, "_run_parse_step", fake_parse)
+    monkeypatch.setattr(orchestrator, "_run_visualize_step", lambda: None)
+    monkeypatch.setattr(orchestrator, "_run_kpi_and_ai_data_steps", lambda: None)
+    monkeypatch.setattr(
+        orchestrator,
+        "_generate_reports",
+        lambda result: status_report_steps.extend(result["steps"]),
+    )
+    monkeypatch.setattr(orchestrator, "_save_postprocess_status_yaml", lambda _result: None)
+
+    result = orchestrator._execute_orchestration()
+
+    assert result["final_status"] == final_status
+    assert [next(iter(step)) for step in status_report_steps] == ["trace_reports"]
+    assert status_report_steps[0]["trace_reports"]["status"] == "success"
+    assert orchestrator.trace_reports_failed is False

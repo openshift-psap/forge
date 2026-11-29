@@ -573,6 +573,7 @@ class CaliperPostprocessOrchestrator:
         self.s3_import_failed = None
         self.analyze_failed = None
         self.s3_export_failed = None
+        self.trace_reports_failed = None
 
         # Configuration
         try:
@@ -618,6 +619,7 @@ class CaliperPostprocessOrchestrator:
                     s3_import_failed=False,
                     analyze_failed=False,
                     s3_export_failed=False,
+                    trace_reports_failed=False,
                     has_regression=False,
                     has_improvement=False,
                 ),
@@ -640,6 +642,7 @@ class CaliperPostprocessOrchestrator:
                     s3_import_failed=False,
                     analyze_failed=False,
                     s3_export_failed=False,
+                    trace_reports_failed=False,
                     has_regression=False,
                     has_improvement=False,
                 ),
@@ -664,6 +667,11 @@ class CaliperPostprocessOrchestrator:
                 f"After KPI/AI steps: artifacts_to_kpis_failed={self.artifacts_to_kpis_failed}, ai_data_failed={self.ai_data_failed}"
             )
             logger.info("All postprocessing steps completed")
+
+        # Trace reports read only the retained trace bundles, not the parse
+        # output, so they also run when parse failed.
+        self._run_trace_reports_step()
+        logger.info(f"After trace reports step: trace_reports_failed={self.trace_reports_failed}")
 
         # Compute final status and build result
         final_status = self._compute_final_status()
@@ -1541,6 +1549,7 @@ class CaliperPostprocessOrchestrator:
         logger.info(f"  s3_import_failed: {self.s3_import_failed}")
         logger.info(f"  analyze_failed: {self.analyze_failed}")
         logger.info(f"  s3_export_failed: {self.s3_export_failed}")
+        logger.info(f"  trace_reports_failed: {self.trace_reports_failed}")
 
         final_status = compute_final_postprocess_status(
             test_outcome=self.test_outcome,
@@ -1551,6 +1560,7 @@ class CaliperPostprocessOrchestrator:
             s3_import_failed=self.s3_import_failed,
             analyze_failed=self.analyze_failed,
             s3_export_failed=self.s3_export_failed,
+            trace_reports_failed=self.trace_reports_failed,
             has_regression=False,
             has_improvement=False,
         )
@@ -1565,12 +1575,26 @@ class CaliperPostprocessOrchestrator:
         from projects.core.library.postprocess import generate_postprocess_status_report
         from projects.core.library.reports_index import generate_caliper_reports_index
 
-        # Trace reports are generated independently of parse/visualize so a
-        # report fix (or a replot) needs neither a running collector nor a
-        # repeated benchmark. Failure is reported but never aborts the pipeline.
-        # They run first so the reports index and status page list them.
         try:
-            self._generate_trace_reports()
+            generate_caliper_reports_index(result, self.output_dir, "reports_index.html")
+        except Exception as e:
+            logger.warning("Failed to generate reports index: %s", e)
+
+        try:
+            generate_postprocess_status_report(result, self.output_dir, "postprocess_status.html")
+        except Exception as e:
+            logger.warning("Failed to generate postprocessing status report: %s", e)
+
+    def _run_trace_reports_step(self) -> None:
+        """Generate the trace reports and record the step outcome.
+
+        Independent of parse/visualize, so a report fix (or a replot) needs
+        neither a running collector nor a repeated benchmark. A failure is
+        notified and fails the postprocessing, but does not stop it. Without a
+        trace bundle, no step is recorded.
+        """
+        try:
+            generated = self._generate_trace_reports()
         except Exception:
             from projects.core.library import ci
 
@@ -1584,28 +1608,20 @@ class CaliperPostprocessOrchestrator:
                     status=StepStatus.FAILED, completed_at=time.time(), error=message
                 ),
             )
-            result["success"] = False
-            if result.get("final_status") == FINAL_SUCCESS:
-                result["final_status"] = FINAL_KPI_PIPELINE_FAILED
+            self.trace_reports_failed = True
+            return
 
-        try:
-            generate_caliper_reports_index(result, self.output_dir, "reports_index.html")
-        except Exception as e:
-            logger.warning("Failed to generate reports index: %s", e)
+        if generated:
+            self.trace_reports_failed = False
 
-        try:
-            generate_postprocess_status_report(result, self.output_dir, "postprocess_status.html")
-        except Exception as e:
-            logger.warning("Failed to generate postprocessing status report: %s", e)
-
-    def _generate_trace_reports(self) -> None:
+    def _generate_trace_reports(self) -> int:
         """Generate a shared trace report for every discovered bundle.
 
         Reads only the retained, sanitized bundles under the artifact tree and
         writes the reports in the postprocessing directory, beside the visualize
         reports: ``reports/<test node>/tracing/``. The test directories are not
         modified. Never imports a project adapter, so it works for any project
-        that produced a valid bundle.
+        that produced a valid bundle. Returns the number of reports generated.
         """
         from projects.caliper.engine.tracing import bundle as bundle_mod
         from projects.caliper.postprocess.helpers import tracing_report
@@ -1616,7 +1632,7 @@ class CaliperPostprocessOrchestrator:
         bundles = bundle_mod.discover_bundles(self.artifacts_dir)
         if not bundles:
             logger.info("No trace bundles under %s; no trace report generated", self.artifacts_dir)
-            return
+            return 0
 
         reports_dir = self.output_dir / TRACE_REPORTS_DIRNAME
         output_files = []
@@ -1649,6 +1665,7 @@ class CaliperPostprocessOrchestrator:
                 generated_files=len(output_files),
             ),
         )
+        return len(output_files)
 
     def _trace_report_scope(self, test_dir: Path) -> str:
         """Name a test node the way the visualize reports do ("global" at the root)."""

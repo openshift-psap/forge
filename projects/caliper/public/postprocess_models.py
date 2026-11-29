@@ -271,6 +271,7 @@ class PostprocessStatus:
                     "s3_import",
                     "s3_export",
                     "analyse_kpis",
+                    "trace_reports",
                 )
                 if details:
                     return f"KPI pipeline failed: {details}"
