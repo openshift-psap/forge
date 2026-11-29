@@ -5,7 +5,6 @@ from pathlib import Path
 
 import yaml
 
-
 WORKFLOWS = Path(__file__).resolve().parents[3] / "fournos/gitops/base/workflows"
 
 
