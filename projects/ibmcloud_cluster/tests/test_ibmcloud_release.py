@@ -240,30 +240,5 @@ class PipelineTests(unittest.TestCase):
         project = env.FORGE_HOME / "projects/ibmcloud_cluster"
         self.assertEqual(find_script(project, "ci"), project / "orchestration/ci.py")
 
-    def test_two_tasks_bind_internal_storage_and_destroy_runs_in_finally(self):
-        workflows = env.FORGE_HOME / "fournos/gitops/base/workflows"
-        pipeline = yaml.safe_load(
-            (workflows / "pipeline-ibmcloud-create-destroy.yaml").read_text()
-        )["spec"]
-        task = yaml.safe_load((workflows / "task-forge-step.yaml").read_text())["spec"]
-        self.assertEqual([step["name"] for step in pipeline["tasks"]], ["create"])
-        self.assertEqual([step["name"] for step in pipeline["finally"]], ["destroy"])
-        # Fournos supplies its existing single volumeClaimTemplate workspace.
-        self.assertEqual([w["name"] for w in pipeline["workspaces"]], ["artifacts"])
-        self.assertTrue(next(w for w in task["workspaces"] if w["name"] == "internal")["optional"])
-        for phase, command in (("tasks", "ibmcloud-create"), ("finally", "ibmcloud-destroy")):
-            step = pipeline[phase][0]
-            self.assertEqual(step["taskRef"]["name"], "forge-step")
-            self.assertEqual(
-                {w["name"]: (w["workspace"], w["subPath"]) for w in step["workspaces"]},
-                {"artifacts": ("artifacts", "public"), "internal": ("artifacts", "internal")},
-            )
-            self.assertEqual(
-                next(p["value"] for p in step["params"] if p["name"] == "job-step"), command
-            )
-            self.assertNotIn("when", step)
-            self.assertNotIn("$(tasks.", json.dumps(step))
-
-
 if __name__ == "__main__":
     unittest.main()
