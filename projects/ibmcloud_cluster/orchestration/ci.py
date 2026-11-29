@@ -9,6 +9,7 @@ from pathlib import Path
 import click
 import yaml
 
+from projects.cluster.toolbox.capture_cluster_state.main import run as capture_cluster_state
 from projects.core.ci_entrypoint.fournos_resolve import create_fournos_resolve_entrypoint
 from projects.core.library import ci as ci_lib
 from projects.core.library import config, env, run, vault
@@ -45,65 +46,91 @@ def write_resource_group_artifact(state_dir: Path) -> None:
     artifact_path.write_text(json.dumps({"resourceGroupName": resource_group}, indent=2) + "\n")
 
 
-def lifecycle(action: str) -> int:
+def shared_state_directory() -> Path:
     if env.FORGE_SHARED_DIR is None:
         raise ValueError("The shared pipeline workspace is required")
-    state = env.FORGE_SHARED_DIR / "ibmcloud"
-    if action == "create":
-        vault.init(mandatory_vaults=[IBM_CLOUD_VAULT])
-        vault_dir = str(vault.get_vault_content_path(IBM_CLOUD_VAULT, "ibmcloud-api-key").parent)
-        settings = ClusterConfig.model_validate(config.project.get_config("ibmcloud"))
-        validate_vault_directory(vault_dir, for_create=True)
-        settings_file = env.FORGE_SHARED_DIR / "ibmcloud-settings.yaml"
-        settings_file.write_text(yaml.safe_dump(settings.model_dump()))
-        try:
-            result = create_ibmcloud(
-                state_dir=str(state),
-                vault_dir=vault_dir,
-                settings_file_path=str(settings_file),
-                job_name=os.environ["FJOB_NAME"],
-            )
-        except Exception:
-            try:
-                write_resource_group_artifact(state)
-            except Exception:
-                logger.warning(
-                    "Unable to save resource-group recovery artifact; preserving the original installation error"
-                )
+    return env.FORGE_SHARED_DIR / "ibmcloud"
+
+
+def handle_artifact_recovery(state_dir: Path, *, best_effort: bool = False) -> None:
+    """Write recovery metadata, optionally preserving an active install failure."""
+    try:
+        write_resource_group_artifact(state_dir)
+    except Exception:
+        if not best_effort:
             raise
-        else:
-            write_resource_group_artifact(state)
-    else:
-        try:
-            write_resource_group_artifact(state)
-        finally:
-            # Recovery-artifact failures must never prevent cloud cleanup.
-            try:
-                vault_dir = ""
-                # Local cleanup after confirmed cloud deletion needs no credentials.
-                if (state / "install.started").exists() and not (
-                    state / "destroy.succeeded"
-                ).exists():
-                    vault.init(mandatory_vaults=[IBM_CLOUD_VAULT])
-                    vault_dir = str(
-                        vault.get_vault_content_path(IBM_CLOUD_VAULT, "ibmcloud-api-key").parent
-                    )
-                    validate_vault_directory(vault_dir, for_create=False)
-                result = destroy_ibmcloud(state_dir=str(state), vault_dir=vault_dir)
-            except Exception:
-                try:
-                    ci_lib.add_notification_file(
-                        "ibmcloud-cleanup-failed",
-                        "IBM Cloud cleanup failed. Retain the job, PipelineRun, and private PVC "
-                        "state until cleanup is completed. The resource group is recorded in "
-                        "ibmcloud-resource-group.json when installer metadata is available.",
-                    )
-                except OSError:
-                    logger.warning(
-                        "Unable to write cleanup notification; preserving the original teardown error"
-                    )
-                raise
+        logger.warning(
+            "Unable to save resource-group recovery artifact; preserving the original installation error"
+        )
+
+
+def write_status_artifact(result: dict) -> None:
     (env.ARTIFACT_DIR / "ibmcloud-status.json").write_text(json.dumps(result, indent=2) + "\n")
+
+
+def create_cluster() -> int:
+    state = shared_state_directory()
+    vault.init(mandatory_vaults=[IBM_CLOUD_VAULT])
+    vault_dir = str(vault.get_vault_content_path(IBM_CLOUD_VAULT, "ibmcloud-api-key").parent)
+    settings = ClusterConfig.model_validate(config.project.get_config("ibmcloud"))
+    validate_vault_directory(vault_dir, for_create=True)
+    settings_file = state.parent / "ibmcloud-settings.yaml"
+    settings_file.write_text(yaml.safe_dump(settings.model_dump()))
+    try:
+        result = create_ibmcloud(
+            state_dir=str(state),
+            vault_dir=vault_dir,
+            settings_file_path=str(settings_file),
+            job_name=os.environ["FJOB_NAME"],
+        )
+        capture_cluster_state(
+            kubeconfig_path=str(state / "install" / "installer" / "auth" / "kubeconfig"),
+            expected_node_count=settings.control_plane.count + settings.workers.count,
+        )
+    except Exception:
+        handle_artifact_recovery(state, best_effort=True)
+        raise
+    handle_artifact_recovery(state)
+    write_status_artifact(result)
+    return 0
+
+
+def destroy_cloud_cluster(state: Path) -> dict:
+    try:
+        vault_dir = ""
+        # Local cleanup after confirmed cloud deletion needs no credentials.
+        if (state / "install.started").exists() and not (state / "destroy.succeeded").exists():
+            # The vault definition is complete; teardown validates only what it consumes.
+            vault.init(optional_vaults=[IBM_CLOUD_VAULT])
+            api_key_path = vault.get_vault_content_path(IBM_CLOUD_VAULT, "ibmcloud-api-key")
+            if api_key_path is None:
+                raise ValueError("The ibmcloud-ipi vault directory is required")
+            vault_dir = str(api_key_path.parent)
+            validate_vault_directory(vault_dir, for_create=False)
+        return destroy_ibmcloud(state_dir=str(state), vault_dir=vault_dir)
+    except Exception:
+        try:
+            ci_lib.add_notification_file(
+                "ibmcloud-cleanup-failed",
+                "IBM Cloud cleanup failed. Retain the job, PipelineRun, and private PVC "
+                "state until cleanup is completed. The resource group is recorded in "
+                "ibmcloud-resource-group.json when installer metadata is available.",
+            )
+        except OSError:
+            logger.warning(
+                "Unable to write cleanup notification; preserving the original teardown error"
+            )
+        raise
+
+
+def destroy_cluster() -> int:
+    state = shared_state_directory()
+    try:
+        handle_artifact_recovery(state)
+    finally:
+        # Attempt cloud cleanup even if the recovery artifact cannot be written.
+        result = destroy_cloud_cluster(state)
+    write_status_artifact(result)
     return 0
 
 
@@ -122,14 +149,14 @@ def main(ctx):
 @click.pass_context
 @ci_lib.safe_ci_entrypoint
 def create(ctx):
-    return lifecycle("create")
+    return create_cluster()
 
 
 @main.command("ibmcloud-destroy")
 @click.pass_context
 @ci_lib.safe_ci_entrypoint
 def destroy(ctx):
-    return lifecycle("destroy")
+    return destroy_cluster()
 
 
 main.add_command(

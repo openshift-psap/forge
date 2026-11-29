@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import yaml
 
+from projects.cluster.toolbox.capture_cluster_state import main as capture_cluster_state
 from projects.core.dsl import script_manager
 from projects.core.dsl.runtime import TaskExecutionError
 from projects.core.library import env
@@ -33,7 +34,7 @@ class WrapperTests(unittest.TestCase):
         # of pytest collection/execution order without reloading production modules.
         manager = script_manager.ScriptManager()
         self.enterContext(patch.object(script_manager, "_script_manager", manager))
-        for module in (main, destroy):
+        for module in (main, destroy, capture_cluster_state):
             for function in vars(module).values():
                 if getattr(function, "is_dsl_task", False):
                     info = dict(function._task_info)
@@ -72,18 +73,26 @@ class WrapperTests(unittest.TestCase):
         )
         self.settings["release"]["image"] = "quay.io/test/release@sha256:" + "a" * 64
         self.calls = []
+        self.capture_node_count = (
+            self.settings["control_plane"]["count"] + self.settings["workers"]["count"]
+        )
         for target, replacement in (
             ("prepare", lambda commit, destination: destination.mkdir()),
-            ("defaults", lambda source: {}),
+            ("release_environment_defaults", lambda source: {}),
         ):
             mock = patch.object(main.common, target, replacement)
             mock.start()
             self.addCleanup(mock.stop)
         self.enterContext(patch.object(main, "run_step_command", self.run_step_command))
         self.enterContext(patch.object(destroy, "run_step_command", self.run_step_command))
+        self.enterContext(patch.object(capture_cluster_state, "oc", self.run_capture_oc))
+        self.enterContext(patch.object(capture_cluster_state, "_capture", return_value="captured"))
+        self.enterContext(
+            patch.object(capture_cluster_state, "_capture_shell", return_value="captured")
+        )
 
-    def run_step_command(self, step, root, runtime, values):
-        self.calls.append((step, dict(values)))
+    def run_step_command(self, step, root, runtime, step_environment):
+        self.calls.append((step, dict(step_environment)))
         if step == "ibmcloud":
             (root / "shared/install-config.yaml").write_text(
                 yaml.safe_dump(
@@ -97,15 +106,23 @@ class WrapperTests(unittest.TestCase):
         if step == "install":
             assets = runtime / "installer"
             assets.mkdir()
+            auth = assets / "auth"
+            auth.mkdir()
+            (auth / "kubeconfig").write_text("private test kubeconfig")
             (assets / "metadata.json").write_text(
                 json.dumps(
                     {
-                        "clusterName": values["CLUSTER_NAME"],
-                        "ibmcloud": {"resourceGroupName": values["RESOURCE_GROUP"]},
+                        "clusterName": step_environment["CLUSTER_NAME"],
+                        "ibmcloud": {"resourceGroupName": step_environment["RESOURCE_GROUP"]},
                     }
                 )
             )
             (assets / "private-state").write_text("test-credential")
+
+    def run_capture_oc(self, *args, **kwargs):
+        if args[:2] == ("get", "nodes"):
+            return SimpleNamespace(stdout=json.dumps({"items": [{}] * self.capture_node_count}))
+        return SimpleNamespace(stdout="test-user")
 
     def run_action(self, action):
         if action == "destroy":
@@ -157,6 +174,9 @@ class WrapperTests(unittest.TestCase):
     def test_create_vault_contract_matches_bundle_and_rejects_missing_or_empty_files(self):
         definition = yaml.safe_load((env.FORGE_HOME / "vaults/ibmcloud-ipi.yaml").read_text())
         self.assertEqual(set(CREATE_VAULT_FILES), set(definition["content"]))
+        self.assertTrue(
+            all(not item.get("optional", False) for item in definition["content"].values())
+        )
         missing = self.vault_dir / "ibmcloud-machine-api-api-key"
         missing.unlink()
         with self.assertRaisesRegex(ValueError, missing.name):
@@ -169,6 +189,117 @@ class WrapperTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "nonempty"):
             validate_vault_directory(self.vault_dir, for_create=True)
 
+    def test_vault_read_error_is_reported_with_its_cause(self):
+        with (
+            patch.object(Path, "open", autospec=True, side_effect=PermissionError("read denied")),
+            self.assertRaisesRegex(ValueError, "readable ibmcloud-api-key") as error,
+        ):
+            validate_vault_directory(self.vault_dir, for_create=False)
+        self.assertIsInstance(error.exception.__cause__, PermissionError)
+
+    def test_capture_toolbox_verifies_target_and_restores_kubeconfig(self):
+        kubeconfig = self.directory / "private-kubeconfig"
+        kubeconfig.write_text("dummy kubeconfig")
+        commands = []
+
+        def fake_oc(*args, **kwargs):
+            self.assertEqual(os.environ["KUBECONFIG"], str(kubeconfig))
+            commands.append((args, kwargs))
+            if args[:2] == ("get", "nodes"):
+                return SimpleNamespace(stdout=json.dumps({"items": [{}, {}, {}]}))
+            return SimpleNamespace(stdout="test-user")
+
+        with (
+            patch.dict(os.environ, {"KUBECONFIG": "forge-cluster-kubeconfig"}),
+            patch.object(capture_cluster_state, "oc", side_effect=fake_oc),
+            patch.object(capture_cluster_state, "_capture", return_value="captured"),
+            patch.object(capture_cluster_state, "_capture_shell", return_value="captured"),
+        ):
+            capture_cluster_state.run(kubeconfig_path=str(kubeconfig), expected_node_count=3)
+            self.assertEqual(os.environ["KUBECONFIG"], "forge-cluster-kubeconfig")
+
+        self.assertEqual(
+            [command for command, _ in commands],
+            [
+                ("whoami",),
+                ("wait", "--for=condition=Ready", "nodes", "--all", "--timeout=10m"),
+                ("get", "nodes", "-o", "json"),
+                ("get", "pods", "-A", "-o", "name"),
+            ],
+        )
+        self.assertEqual(commands[1][1]["timeout_seconds"], 660)
+        self.assertFalse(commands[1][1]["log_stdout"])
+        self.assertFalse(commands[1][1]["log_stderr"])
+
+    def test_capture_toolbox_rejects_bad_node_count_and_restores_kubeconfig(self):
+        kubeconfig = self.directory / "private-kubeconfig"
+        kubeconfig.touch()
+
+        def fake_oc(*args, **kwargs):
+            if args[:2] == ("get", "nodes"):
+                return SimpleNamespace(stdout=json.dumps({"items": [{}, {}]}))
+            return SimpleNamespace(stdout="test-user")
+
+        with (
+            patch.dict(os.environ, {"KUBECONFIG": "forge-cluster-kubeconfig"}),
+            patch.object(capture_cluster_state, "oc", side_effect=fake_oc),
+            patch.object(capture_cluster_state, "_capture", return_value="captured"),
+            patch.object(capture_cluster_state, "_capture_shell", return_value="captured"),
+        ):
+            with self.assertRaisesRegex(TaskExecutionError, "has 2 nodes; expected 3"):
+                capture_cluster_state.run(kubeconfig_path=str(kubeconfig), expected_node_count=3)
+            self.assertEqual(os.environ["KUBECONFIG"], "forge-cluster-kubeconfig")
+
+    def test_capture_toolbox_keeps_default_best_effort_mode(self):
+        original_kubeconfig = os.environ.get("KUBECONFIG")
+        with patch.object(capture_cluster_state, "oc", side_effect=AssertionError("unexpected oc")):
+            capture_cluster_state.run()
+        self.assertEqual(os.environ.get("KUBECONFIG"), original_kubeconfig)
+
+    def test_capture_toolbox_requires_kubeconfig_for_strict_verification(self):
+        with self.assertRaisesRegex(ValueError, "kubeconfig_path is required"):
+            capture_cluster_state.run(expected_node_count=3)
+
+    def test_capture_toolbox_rejects_malformed_node_list(self):
+        with (
+            patch.object(
+                capture_cluster_state,
+                "oc",
+                return_value=SimpleNamespace(stdout=json.dumps({"items": {}})),
+            ),
+            self.assertRaisesRegex(RuntimeError, "Unable to read the cluster's node list"),
+        ):
+            capture_cluster_state._verify_expected_node_count(expected_node_count=3)
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("jsonpath_ng"), "Requires Forge config dependencies"
+    )
+    def test_ci_verification_failure_keeps_recovery_artifact(self):
+        from projects.ibmcloud_cluster.orchestration import ci
+
+        self.state = self.directory / "ibmcloud"
+        with (
+            patch.object(env, "FORGE_SHARED_DIR", self.directory),
+            patch.object(ci.config, "project", SimpleNamespace(get_config=lambda _: self.settings)),
+            patch.object(ci.vault, "init"),
+            patch.object(
+                ci.vault, "get_vault_content_path", return_value=self.vault_dir / "ibmcloud-api-key"
+            ),
+            patch.object(
+                capture_cluster_state,
+                "oc",
+                side_effect=RuntimeError("Cluster API verification failed"),
+            ),
+        ):
+            with self.assertRaisesRegex(TaskExecutionError, "Cluster API verification failed"):
+                ci.create_cluster()
+
+        self.assertEqual(
+            json.loads((self.public / "ibmcloud-resource-group.json").read_text()),
+            {"resourceGroupName": "test"},
+        )
+        self.assertFalse((self.public / "ibmcloud-status.json").exists())
+
     def test_invalid_job_name_is_rejected_before_provisioning(self):
         with patch.dict(os.environ, {"FJOB_NAME": "invalid job/name"}):
             with self.assertRaisesRegex(TaskExecutionError, "job_name"):
@@ -179,8 +310,12 @@ class WrapperTests(unittest.TestCase):
     def test_cluster_name_retains_job_identity_and_unique_suffix(self):
         for job_name in ("test", "ibmcloud-create-destroy-abcde", "job." + "x" * 200 + "-abcde"):
             with self.subTest(job_name=job_name):
-                first = main.environment(self.settings, self.state, self.vault_dir, job_name)
-                second = main.environment(self.settings, self.state, self.vault_dir, job_name)
+                first = main.prepare_install_environment(
+                    self.settings, self.state, self.vault_dir, job_name
+                )
+                second = main.prepare_install_environment(
+                    self.settings, self.state, self.vault_dir, job_name
+                )
                 self.assertEqual(first["JOB_NAME"], job_name)
                 self.assertLessEqual(len(first["CLUSTER_NAME"]), 27)
                 self.assertRegex(first["CLUSTER_NAME"], r"^[a-z0-9][a-z0-9-]*-[0-9a-f]{12}$")
@@ -189,6 +324,16 @@ class WrapperTests(unittest.TestCase):
                     first["CLUSTER_NAME"], f"{first['NAMESPACE']}-{first['UNIQUE_HASH']}"
                 )
                 self.assertNotEqual(first["CLUSTER_NAME"], second["CLUSTER_NAME"])
+
+    def test_install_environment_artifact_contains_no_vault_contents(self):
+        self.run_action("create")
+        artifact_path = next(self.public.rglob("install_env.txt"))
+        artifact = artifact_path.read_text()
+        self.assertIn("CLUSTER_NAME=", artifact)
+        self.assertIn("RESOURCE_GROUP=test", artifact)
+        self.assertNotIn("test-credential", artifact)
+        self.assertNotIn("ssh-ed25519 AAAADUMMY", artifact)
+        self.assertNotIn('"auth":"test-credential"', artifact)
 
     def test_destroy_requires_only_teardown_credentials(self):
         self.run_action("create")
@@ -213,7 +358,7 @@ class WrapperTests(unittest.TestCase):
             patch.object(ci.vault, "_vault_manager", None),
             patch.object(ci.vault, "_strict_validation_enabled", True),
         ):
-            self.assertEqual(ci.lifecycle("destroy"), 0)
+            self.assertEqual(ci.destroy_cluster(), 0)
         self.assertEqual(self.calls[-1][0], "destroy")
         self.assertTrue((self.state / "destroy.succeeded").is_file())
 
@@ -230,8 +375,8 @@ class WrapperTests(unittest.TestCase):
             patch.object(ci.vault, "_vault_manager", None),
             patch.object(ci.vault, "_strict_validation_enabled", True),
         ):
-            with self.assertRaisesRegex(ValueError, "ibmcloud-machine-api-api-key"):
-                ci.lifecycle("create")
+            with self.assertRaisesRegex(RuntimeError, "mandatory vaults failed validation"):
+                ci.create_cluster()
         self.assertFalse((self.directory / "ibmcloud").exists())
         self.assertEqual(self.calls, [])
 
@@ -255,8 +400,10 @@ class WrapperTests(unittest.TestCase):
                     patch.object(ci.vault, "_vault_manager", None),
                     patch.object(ci.vault, "_strict_validation_enabled", True),
                 ):
-                    with self.assertRaisesRegex(RuntimeError, "mandatory vaults failed validation"):
-                        ci.lifecycle("destroy")
+                    with self.assertRaisesRegex(
+                        ValueError, f"Vault requires a regular {name} file"
+                    ):
+                        ci.destroy_cluster()
                 self.assertFalse((self.state / "destroy.succeeded").exists())
                 credential.write_text(original_content)
         self.assertNotIn("destroy", [step for step, _ in self.calls])
@@ -276,8 +423,10 @@ class WrapperTests(unittest.TestCase):
             patch.object(ci.vault, "_vault_manager", None),
             patch.object(ci.vault, "_strict_validation_enabled", True),
         ):
-            with self.assertRaisesRegex(RuntimeError, "mandatory vaults failed validation"):
-                ci.lifecycle("destroy")
+            with self.assertRaisesRegex(
+                ValueError, "Vault requires a regular ibmcloud-api-key file"
+            ):
+                ci.destroy_cluster()
         self.assertEqual(
             json.loads((self.public / "ibmcloud-resource-group.json").read_text()),
             {"resourceGroupName": "test"},
@@ -488,7 +637,7 @@ class WrapperTests(unittest.TestCase):
             ),
         ):
             with self.assertRaisesRegex(OSError, "Test artifact failure"):
-                ci.lifecycle("destroy")
+                ci.destroy_cluster()
         self.assertEqual(self.calls[-1][0], "destroy")
         self.assertTrue((self.state / "destroy.succeeded").is_file())
 
@@ -512,7 +661,7 @@ class WrapperTests(unittest.TestCase):
             patch.object(main, "run_step_command", fail_install),
         ):
             with self.assertRaisesRegex(TaskExecutionError, "Test installation failure"):
-                ci.lifecycle("create")
+                ci.create_cluster()
         artifact_path = self.public / "ibmcloud-resource-group.json"
         self.assertEqual(json.loads(artifact_path.read_text()), {"resourceGroupName": "test"})
         self.assertTrue((self.state / "install/installer/metadata.json").is_file())
@@ -541,7 +690,7 @@ class WrapperTests(unittest.TestCase):
             self.assertLogs(ci.__name__, level="WARNING") as logs,
         ):
             with self.assertRaises(TaskExecutionError) as raised:
-                ci.lifecycle("create")
+                ci.create_cluster()
         self.assertIs(raised.exception.original_exception, failure)
         self.assertIn("preserving the original installation error", logs.output[0])
         self.assertNotIn("dummy-private-installer-output", "\n".join(logs.output))
@@ -563,9 +712,14 @@ class WrapperTests(unittest.TestCase):
             patch.object(
                 ci.vault, "get_vault_content_path", return_value=self.vault_dir / "ibmcloud-api-key"
             ),
+            patch.object(ci, "capture_cluster_state", wraps=ci.capture_cluster_state) as capture,
         ):
             with self.assertRaises(IsADirectoryError):
-                ci.lifecycle("create")
+                ci.create_cluster()
+        capture.assert_called_once_with(
+            kubeconfig_path=str(self.state / "install" / "installer" / "auth" / "kubeconfig"),
+            expected_node_count=6,
+        )
         self.assertEqual(self.calls[-1][0], "install")
         self.assertTrue((self.state / "install/installer/metadata.json").is_file())
         self.assertFalse((self.public / "ibmcloud-status.json").exists())
@@ -585,7 +739,7 @@ class WrapperTests(unittest.TestCase):
         with patch.object(env, "FORGE_SHARED_DIR", None), patch.object(ci.vault, "init") as init:
             ci.validate_spec({"pipeline": "forge-ibmcloud-create-destroy", "clusterless": True})
             with self.assertRaisesRegex(ValueError, "shared pipeline workspace"):
-                ci.lifecycle("create")
+                ci.create_cluster()
         init.assert_not_called()
 
     @unittest.skipUnless(
@@ -596,6 +750,7 @@ class WrapperTests(unittest.TestCase):
         from projects.ibmcloud_cluster.orchestration import ci
 
         self.state = self.directory / "ibmcloud"
+        self.capture_node_count = 3
         overrides = self.public / config.VARIABLE_OVERRIDES_FILENAME
         overrides.parent.mkdir(parents=True)
         overrides.write_text(
@@ -619,9 +774,14 @@ class WrapperTests(unittest.TestCase):
             patch.object(
                 ci.vault, "get_vault_content_path", return_value=self.vault_dir / "ibmcloud-api-key"
             ),
+            patch.object(ci, "capture_cluster_state", wraps=ci.capture_cluster_state) as capture,
         ):
             config.init(Path(ci.__file__).parent, apply_cluster_config=False)
-            self.assertEqual(ci.lifecycle("create"), 0)
+            self.assertEqual(ci.create_cluster(), 0)
+            capture.assert_called_once_with(
+                kubeconfig_path=str(self.state / "install" / "installer" / "auth" / "kubeconfig"),
+                expected_node_count=3,
+            )
             generated = yaml.safe_load((self.state / "shared/install-config.yaml").read_text())
             self.assertEqual(
                 generated["controlPlane"]["platform"]["ibmcloud"]["zones"], ["au-syd-2"]
@@ -637,7 +797,7 @@ class WrapperTests(unittest.TestCase):
             artifact_path.unlink()  # Destroy must also save it before removing private state.
             # Teardown must not depend on the current project configuration.
             config.project = None
-            self.assertEqual(ci.lifecycle("destroy"), 0)
+            self.assertEqual(ci.destroy_cluster(), 0)
             self.assertFalse((self.state / "install/installer/metadata.json").exists())
             self.assertEqual(json.loads(artifact_path.read_text()), {"resourceGroupName": "test"})
         self.assertEqual(
@@ -663,7 +823,7 @@ class WrapperTests(unittest.TestCase):
             patch.object(ci, "destroy_ibmcloud", side_effect=failure),
         ):
             with self.assertRaises(RuntimeError) as raised:
-                ci.lifecycle("destroy")
+                ci.destroy_cluster()
         self.assertIs(raised.exception, failure)
         self.assertEqual(
             json.loads((self.public / "ibmcloud-resource-group.json").read_text()),
@@ -700,7 +860,7 @@ class WrapperTests(unittest.TestCase):
             self.assertLogs(ci.__name__, level="WARNING") as logs,
         ):
             with self.assertRaises(TaskExecutionError) as raised:
-                ci.lifecycle("destroy")
+                ci.destroy_cluster()
         self.assertIs(raised.exception.original_exception, failure)
         self.assertIn("preserving the original teardown error", logs.output[0])
         self.assertNotIn("dummy-private-release-output", "\n".join(logs.output))
@@ -744,7 +904,7 @@ class WrapperTests(unittest.TestCase):
                 side_effect=AssertionError("Cloud teardown must not repeat"),
             ),
         ):
-            self.assertEqual(ci.lifecycle("destroy"), 0)
+            self.assertEqual(ci.destroy_cluster(), 0)
         self.assertEqual([name for name, _ in self.calls].count("destroy"), 1)
         self.assertFalse(remaining.exists())
         self.assertEqual({p.name for p in self.state.iterdir() if p.is_dir()}, {"release"})

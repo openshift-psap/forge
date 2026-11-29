@@ -41,16 +41,16 @@ def load_installer_state(args, ctx):
     """Load original inputs and verify the installer assets belong to this run."""
     if ctx.cloud_destroyed:
         return "Cloud teardown already completed; installer assets are no longer needed"
-    ctx.values = json.loads((ctx.state_dir / "inputs.json").read_text())
+    ctx.install_env = json.loads((ctx.state_dir / "inputs.json").read_text())
     assets = ctx.state_dir / "install" / "installer"
     if not (assets / "metadata.json").is_file():
         raise RuntimeError(
             "Install was attempted but metadata is missing; inspect internal state and IBM Cloud"
         )
     metadata = json.loads((assets / "metadata.json").read_text())
-    if metadata.get("clusterName") != ctx.values["CLUSTER_NAME"]:
+    if metadata.get("clusterName") != ctx.install_env["CLUSTER_NAME"]:
         raise ValueError("Installer metadata does not match this job")
-    ctx.values.update(SHARED_DIR=str(assets), CLUSTER_PROFILE_DIR=str(ctx.vault_dir))
+    ctx.install_env.update(SHARED_DIR=str(assets), CLUSTER_PROFILE_DIR=str(ctx.vault_dir))
     ctx.runtime = Path(tempfile.mkdtemp(prefix="destroy-", dir=ctx.state_dir))
     return "Original release inputs and installer assets loaded"
 
@@ -60,7 +60,7 @@ def destroy_cluster(args, ctx):
     """Run the saved upstream teardown script, preserving files on failure."""
     if ctx.cloud_destroyed:
         return "Cloud teardown already completed; no cloud operations needed"
-    run_step_command("destroy", ctx.state_dir, ctx.runtime, ctx.values)
+    run_step_command("destroy", ctx.state_dir, ctx.runtime, ctx.install_env)
     return "Cloud teardown completed"
 
 

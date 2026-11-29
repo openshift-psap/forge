@@ -87,13 +87,14 @@ def validate_vault_directory(vault_dir: str | Path, *, for_create: bool) -> Path
     path = Path(vault_dir).resolve()
     required = CREATE_VAULT_FILES if for_create else DESTROY_VAULT_FILES
     for name in required:
-        if not (path / name).is_file():
+        credential_path = path / name
+        if not credential_path.is_file():
             raise ValueError(f"Vault requires a regular {name} file")
         try:
-            with (path / name).open("rb") as credential:
-                if credential.read(1):
-                    continue
-        except OSError:
-            pass
-        raise ValueError(f"Vault requires a readable, nonempty {name} file") from None
+            with credential_path.open("rb") as credential_file:
+                has_content = bool(credential_file.read(1))
+        except OSError as error:
+            raise ValueError(f"Vault requires a readable {name} file") from error
+        if not has_content:
+            raise ValueError(f"Vault requires a nonempty {name} file")
     return path

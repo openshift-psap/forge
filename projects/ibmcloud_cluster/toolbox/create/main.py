@@ -2,6 +2,7 @@
 
 import json
 import re
+import shlex
 import shutil
 import uuid
 from pathlib import Path
@@ -13,6 +14,10 @@ from projects.core.dsl import entrypoint, execute_tasks, task
 from .. import common
 from ..common import run_step_command, state_directory
 from ..public import ClusterConfig, validate_vault_directory
+
+SENSITIVE_ENV_NAME_PATTERN = re.compile(
+    r"API[_-]?KEY|CREDENTIAL|PASSWORD|PASSWD|PRIVATE[_-]?KEY|SECRET|SSH[_-]?KEY|TOKEN", re.I
+)
 
 
 @entrypoint
@@ -57,9 +62,12 @@ def prepare_workspace(args, ctx):
 def prepare_release_scripts(args, ctx):
     """Fetch the pinned release steps and save non-secret inputs for teardown."""
     common.prepare(ctx.settings["release"]["commit"], ctx.state_dir / "release")
-    # Context is published by the DSL: store only paths and non-secret inputs.
-    ctx.values = environment(ctx.settings, ctx.state_dir, ctx.vault_dir, args.job_name)
-    (ctx.state_dir / "inputs.json").write_text(json.dumps(ctx.values))
+    # The DSL publishes task context, so keep the environment limited to non-secret values.
+    ctx.install_env = prepare_install_environment(
+        ctx.settings, ctx.state_dir, ctx.vault_dir, args.job_name
+    )
+    (ctx.state_dir / "inputs.json").write_text(json.dumps(ctx.install_env))
+    write_install_environment_artifact(args.artifact_dir, ctx.install_env)
     return "Release scripts and teardown inputs saved"
 
 
@@ -88,9 +96,9 @@ def configure_cluster(args, ctx):
         "conf",
         ctx.state_dir,
         ctx.runtime,
-        {**ctx.values, "CLUSTER_PROFILE_DIR": str(ctx.config_profile)},
+        {**ctx.install_env, "CLUSTER_PROFILE_DIR": str(ctx.config_profile)},
     )
-    run_step_command("ibmcloud", ctx.state_dir, ctx.runtime, ctx.values)
+    run_step_command("ibmcloud", ctx.state_dir, ctx.runtime, ctx.install_env)
     install_config_path = ctx.state_dir / "shared" / "install-config.yaml"
     try:
         install_config = yaml.safe_load(install_config_path.read_text())
@@ -101,13 +109,14 @@ def configure_cluster(args, ctx):
     # The upstream script emits this unquoted; YAML can coerce names such as "on".
     install_config["platform"]["ibmcloud"]["resourceGroupName"] = ctx.settings["resource_group"]
     install_config_path.write_text(yaml.safe_dump(install_config, sort_keys=False))
+    write_redacted_install_config_artifact(args.artifact_dir, install_config)
     return "Cluster installation configured"
 
 
 @task
 def configure_operator_credentials(args, ctx):
     """Run the release manual-credentials step inside private storage."""
-    run_step_command("credentials", ctx.state_dir, ctx.runtime, ctx.values)
+    run_step_command("credentials", ctx.state_dir, ctx.runtime, ctx.install_env)
     return "Operator credential manifests prepared internally"
 
 
@@ -115,29 +124,31 @@ def configure_operator_credentials(args, ctx):
 def install_cluster(args, ctx):
     """Run the release installer with its asset directory on the PVC."""
     (ctx.state_dir / "install.started").touch()
-    run_step_command("install", ctx.state_dir, ctx.runtime, ctx.values)
+    run_step_command("install", ctx.state_dir, ctx.runtime, ctx.install_env)
     ctx.result = {
         "status": "ready",
-        "cluster_name": ctx.values["CLUSTER_NAME"],
-        "job_name": ctx.values["JOB_NAME"],
+        "cluster_name": ctx.install_env["CLUSTER_NAME"],
+        "job_name": ctx.install_env["JOB_NAME"],
     }
     return "Cluster installation completed"
 
 
-def environment(settings: dict, root: Path, vault_dir: Path, job_name: str) -> dict:
+def prepare_install_environment(
+    settings: dict, state_dir: Path, vault_dir: Path, job_name: str
+) -> dict[str, str]:
     # Keep the generated name short; the full job name is retained in saved inputs.
     name_prefix = job_name.replace(".", "-")
     if len(name_prefix) > 14:
         name_prefix = f"{name_prefix[:8].rstrip('-')}-{name_prefix[-5:].lstrip('-')}"
     unique_hash = uuid.uuid4().hex[:12]
-    values = common.defaults(root / "release")
-    values.update(
+    install_env = common.release_environment_defaults(state_dir / "release")
+    install_env.update(
         {
             "CLUSTER_TYPE": "ibmcloud",
             "CLUSTER_PROFILE_DIR": str(vault_dir),
-            "SHARED_DIR": str(root / "shared"),
-            "ARTIFACT_DIR": str(root / "logs"),
-            "LEASE_PROXY_CLIENT_SH": str(root / "release" / "lease.sh"),
+            "SHARED_DIR": str(state_dir / "shared"),
+            "ARTIFACT_DIR": str(state_dir / "logs"),
+            "LEASE_PROXY_CLIENT_SH": str(state_dir / "release" / "lease.sh"),
             "LEASED_RESOURCE": settings["region"],
             "NAMESPACE": name_prefix,
             "UNIQUE_HASH": unique_hash,
@@ -161,7 +172,29 @@ def environment(settings: dict, root: Path, vault_dir: Path, job_name: str) -> d
             "KUBECONFIG": "/dev/null",
         }
     )
-    return values
+    return install_env
+
+
+def write_install_environment_artifact(artifact_dir: Path, install_env: dict[str, str]) -> None:
+    """Write a review copy of installer settings, redacting sensitive-named variables."""
+    artifact_path = artifact_dir / "artifacts" / "install_env.txt"
+    artifact_path.parent.mkdir(parents=True, exist_ok=True)
+    lines = []
+    for name, value in sorted(install_env.items()):
+        review_value = "<REDACTED>" if SENSITIVE_ENV_NAME_PATTERN.search(name) else value
+        lines.append(f"{name}={shlex.quote(review_value)}")
+    artifact_path.write_text("\n".join(lines) + "\n")
+
+
+def write_redacted_install_config_artifact(artifact_dir: Path, install_config: dict) -> None:
+    """Write the installer configuration for review without its pull secret or SSH key."""
+    redacted_config = install_config.copy()
+    for name in ("pullSecret", "sshKey"):
+        if name in redacted_config:
+            redacted_config[name] = "REDACTED"
+    artifact_path = artifact_dir / "artifacts" / "install-config.redacted.yaml"
+    artifact_path.parent.mkdir(parents=True, exist_ok=True)
+    artifact_path.write_text(yaml.safe_dump(redacted_config, sort_keys=False))
 
 
 if __name__ == "__main__":

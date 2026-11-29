@@ -17,6 +17,12 @@ and operator credentials, and running installation. `toolbox/destroy/main.py` pr
 separate DSL entrypoint for checking installation state, loading saved inputs,
 running teardown, and removing private outputs. Both use `@entrypoint`, `@task`,
 and `execute_tasks()` for normal Forge task logging and failure reporting.
+After installation, orchestration invokes the existing `capture_cluster_state` toolbox
+with the private kubeconfig and expected node count. In this explicit-target mode, the
+toolbox verifies authentication, waits for all nodes to become Ready, confirms the node
+count, and lists pods before capturing diagnostics in public artifacts. Its existing
+no-argument mode remains a best-effort capture of the current cluster. A failed check
+fails create, and Tekton's `finally` task still attempts cluster teardown.
 `toolbox/public.py` defines the public contract: `ClusterConfig` is a strict
 Pydantic model for the standalone settings YAML (the content of `ibmcloud`,
 without that outer key). Orchestration validates the configuration, writes

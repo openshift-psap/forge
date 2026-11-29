@@ -2,6 +2,9 @@
 
 ## ibmcloud
 
+- Verify the created cluster through the existing cluster-state toolbox when given an
+  explicit kubeconfig and expected node count.
+
 - Keep installation failures primary when recovery-artifact writing also fails,
   while reporting artifact failures after otherwise successful installation.
 
