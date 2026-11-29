@@ -240,5 +240,6 @@ class PipelineTests(unittest.TestCase):
         project = env.FORGE_HOME / "projects/ibmcloud_cluster"
         self.assertEqual(find_script(project, "ci"), project / "orchestration/ci.py")
 
+
 if __name__ == "__main__":
     unittest.main()
