@@ -8,7 +8,7 @@ from pathlib import Path
 
 import yaml
 
-from projects.core.library.status_to_html import convert_status_yaml_to_html
+from projects.caliper.orchestration.status_to_html import convert_status_yaml_to_html
 
 
 def _write_status(tmp_path: Path, status_data: dict) -> Path:

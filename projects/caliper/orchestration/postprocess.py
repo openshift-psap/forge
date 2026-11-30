@@ -1557,8 +1557,8 @@ class CaliperPostprocessOrchestrator:
         """Generate HTML reports."""
 
         # Import here to avoid circular imports
+        from projects.caliper.orchestration.reports_index import generate_caliper_reports_index
         from projects.core.library.postprocess import generate_postprocess_status_report
-        from projects.core.library.reports_index import generate_caliper_reports_index
 
         try:
             generate_caliper_reports_index(result, self.output_dir, "reports_index.html")

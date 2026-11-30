@@ -1,6 +1,6 @@
 """Tests for the Caliper reports index generation."""
 
-from projects.core.library.reports_index import generate_caliper_reports_index
+from projects.caliper.orchestration.reports_index import generate_caliper_reports_index
 
 
 def _make_output_dir(tmp_path):

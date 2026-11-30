@@ -184,11 +184,14 @@ def run_kpi_analysis(...) -> tuple[KpiAnalysisStatus, dict | None]:
 
 ```python
 def _save_postprocess_status_yaml(self, result: dict[str, Any]) -> None:
-    from projects.caliper.public.postprocess_models import PostprocessStatus, save_postprocess_status_yaml
-    
+    from projects.caliper.public.postprocess_models import (
+        PostprocessStatus,
+        save_postprocess_status_yaml,
+    )
+
     # Convert orchestration result to typed status
     status = PostprocessStatus.from_orchestration_result(result)
-    
+
     # Save as typed YAML
     save_postprocess_status_yaml(status, self.output_dir / "postprocess_status.yaml")
 ```

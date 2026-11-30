@@ -151,11 +151,14 @@ The orchestration layer automatically uses typed models for YAML generation:
 ```python
 # In postprocess.py - automatic conversion
 def _save_postprocess_status_yaml(self, result: dict[str, Any]) -> None:
-    from projects.caliper.public.postprocess_models import PostprocessStatus, save_postprocess_status_yaml
-    
+    from projects.caliper.public.postprocess_models import (
+        PostprocessStatus,
+        save_postprocess_status_yaml,
+    )
+
     # Convert dict result to typed status
     status = PostprocessStatus.from_orchestration_result(result)
-    
+
     # Save using typed YAML function
     save_postprocess_status_yaml(status, status_file)
 ```
@@ -314,7 +317,10 @@ Complete example showing generation and consumption:
 
 ```python
 # Generation (Orchestration)
-from projects.caliper.public.postprocess_models import PostprocessStatus, save_postprocess_status_yaml
+from projects.caliper.public.postprocess_models import (
+    PostprocessStatus,
+    save_postprocess_status_yaml,
+)
 
 # Orchestration creates result dict
 result = {
