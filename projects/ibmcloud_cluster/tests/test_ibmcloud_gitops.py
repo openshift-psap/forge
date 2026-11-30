@@ -9,7 +9,7 @@ WORKFLOWS = Path(__file__).resolve().parents[3] / "fournos/gitops/base/workflows
 
 
 class GitOpsPipelineTests(unittest.TestCase):
-    def test_pipeline_and_task_bind_internal_storage_and_destroy_in_finally(self):
+    def test_pipeline_binds_private_storage_and_exports_only_public_artifacts(self):
         pipeline_path = WORKFLOWS / "pipeline-ibmcloud-create-destroy.yaml"
         pipeline = yaml.safe_load(pipeline_path.read_text())["spec"]
         task = yaml.safe_load((WORKFLOWS / "task-forge-step.yaml").read_text())["spec"]
@@ -17,7 +17,9 @@ class GitOpsPipelineTests(unittest.TestCase):
 
         self.assertIn(pipeline_path.name, kustomization["resources"])
         self.assertEqual([step["name"] for step in pipeline["tasks"]], ["create"])
-        self.assertEqual([step["name"] for step in pipeline["finally"]], ["destroy"])
+        self.assertEqual(
+            [step["name"] for step in pipeline["finally"]], ["destroy", "export-artifacts"]
+        )
         # Fournos supplies its existing single volumeClaimTemplate workspace.
         self.assertEqual([w["name"] for w in pipeline["workspaces"]], ["artifacts"])
         internal = next(w for w in task["workspaces"] if w["name"] == "internal")
@@ -39,3 +41,13 @@ class GitOpsPipelineTests(unittest.TestCase):
             )
             self.assertNotIn("when", step)
             self.assertNotIn("$(tasks.", str(step))
+
+        export_step = pipeline["finally"][1]
+        self.assertEqual(export_step["taskRef"]["name"], "forge-step")
+        self.assertEqual(
+            {w["name"]: (w["workspace"], w["subPath"]) for w in export_step["workspaces"]},
+            {"artifacts": ("artifacts", "public")},
+        )
+        export_params = {param["name"]: param["value"] for param in export_step["params"]}
+        self.assertEqual(export_params["job-step"], "export-artifacts")
+        self.assertEqual(export_params["forge-wait-for-step"], "01__ibmcloud-destroy")
