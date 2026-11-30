@@ -77,7 +77,7 @@ def test_release_deployment_profiles_have_expected_shape() -> None:
             "RedHatAI/gemma-4-26B-A4B-it-FP8-dynamic",
             8,
             1,
-            61005,
+            60040,
         ),
     ],
 )
