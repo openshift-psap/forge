@@ -728,7 +728,10 @@ class WrapperTests(unittest.TestCase):
         from projects.ibmcloud_cluster.orchestration import ci
 
         settings = yaml.safe_load((Path(ci.__file__).parent / "config.yaml").read_text())
-        self.assertEqual(settings["vaults"]["all"], [ci.IBM_CLOUD_VAULT])
+        self.assertEqual(
+            settings["vaults"]["all"],
+            [ci.IBM_CLOUD_VAULT, "psap-forge-mlflow-export"],
+        )
 
     @unittest.skipUnless(
         importlib.util.find_spec("jsonpath_ng"), "Requires Forge config dependencies"
