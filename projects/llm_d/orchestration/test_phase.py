@@ -319,6 +319,7 @@ def run_finalizers(
     finalizer_exc: tuple[type[BaseException], BaseException, Any] | None,
     benchmark_times: tuple[datetime, datetime] | None = None,
     capture_session: Any = None,
+    profiler_deployed_by_this_run: bool = False,
 ) -> tuple[type[BaseException], BaseException, Any] | None:
     def _run_finalizer(
         description: str,
@@ -398,6 +399,7 @@ def run_finalizers(
         "tearing down the profiler injector",
         _teardown_profiler_injector,
         namespace=runtime_config.get_namespace(),
+        deployed_by_this_run=profiler_deployed_by_this_run,
     )
 
     return primary_exc, finalizer_exc
@@ -537,7 +539,18 @@ PROFILER_INJECTOR_LABELS = {
 }
 
 
-def deploy_profiler_injector_if_enabled(namespace: str) -> None:
+def _injector_already_deployed() -> bool:
+    """Check whether the env-injector webhook already exists on the cluster."""
+    from projects.core.dsl import shell as dsl_shell
+
+    result = dsl_shell.run(
+        "oc get mutatingwebhookconfiguration env-injector-webhook -o name",
+        check=False,
+    )
+    return result.returncode == 0
+
+
+def deploy_profiler_injector_if_enabled(namespace: str) -> bool:
     """Deploy the vLLM profiler env-injector for the test namespace.
 
     Runs from the test phase (not prepare): the injector is per-run test
@@ -545,9 +558,15 @@ def deploy_profiler_injector_if_enabled(namespace: str) -> None:
     phase's frequency with its teardown. On clusters where only prepare ran
     (the owner-installed-operators pattern), the first test run deploys it;
     subsequent runs reuse it idempotently.
+
+    Returns True when this run created the injector (it did not pre-exist),
+    False when the profiler is disabled or the injector was reused. The
+    teardown uses this to never remove what the current run did not deploy.
     """
     if not config.project.get_config("profiler.enabled", default_value=False):
-        return
+        return False
+
+    injector_pre_existed = _injector_already_deployed()
 
     from projects.kserve.toolbox.deploy_profiler_injector.main import (
         run as deploy_profiler_injector,
@@ -559,15 +578,27 @@ def deploy_profiler_injector_if_enabled(namespace: str) -> None:
         labels=PROFILER_INJECTOR_LABELS,
     )
 
+    if injector_pre_existed:
+        logger.info("Profiler injector pre-existed; this run reused it")
+        return False
+    return True
 
-def teardown_profiler_injector_if_configured(namespace: str) -> None:
+
+def teardown_profiler_injector_if_configured(
+    namespace: str, *, deployed_by_this_run: bool = False
+) -> None:
     """Remove the env-injector after the test when configured to do so.
 
     Runs from the test-phase finalizers so pipelines without a post-cleanup
     task (forge-test-only, forge-prepare-test) still tear it down. No-op
-    unless profiler.teardown_after_run is set; only touches resources
-    carrying the llm_d ownership labels.
+    unless profiler.teardown_after_run is set AND this run actually deployed
+    the injector — a run that reused a pre-existing injector must not remove
+    it. Only touches resources carrying the llm_d ownership labels.
     """
+    if not deployed_by_this_run:
+        logger.info("Injector was not deployed by this run, skipping teardown")
+        return
+
     if not config.project.get_config("profiler.teardown_after_run", default_value=False):
         return
 
@@ -576,9 +607,9 @@ def teardown_profiler_injector_if_configured(namespace: str) -> None:
     teardown(namespace=namespace, labels=PROFILER_INJECTOR_LABELS)
 
 
-def _teardown_profiler_injector(*, namespace: str) -> None:
+def _teardown_profiler_injector(*, namespace: str, deployed_by_this_run: bool = False) -> None:
     """Finalizer wrapper for teardown_profiler_injector_if_configured."""
-    teardown_profiler_injector_if_configured(namespace)
+    teardown_profiler_injector_if_configured(namespace, deployed_by_this_run=deployed_by_this_run)
 
 
 def do_test() -> int:
@@ -607,7 +638,7 @@ def do_test() -> int:
 
         # Deploy the profiler injector before any pods are created: the
         # webhook must be active to inject into labelled serving pods.
-        deploy_profiler_injector_if_enabled(namespace)
+        profiler_deployed_by_this_run = deploy_profiler_injector_if_enabled(namespace)
     endpoint_url: str | None = None
     benchmark_times: tuple[datetime, datetime] | None = None
     primary_exc: tuple[type[BaseException], BaseException, Any] | None = None
@@ -615,6 +646,7 @@ def do_test() -> int:
 
     actual_llmisvc_name = "llmisvc-na-not-computed"
     capture_session = None
+    profiler_deployed_by_this_run = False
     test_dir = env.ARTIFACT_DIR
     try:
         # Create test labels with actual model and profile information
@@ -694,6 +726,7 @@ def do_test() -> int:
                 finalizer_exc,
                 benchmark_times=benchmark_times,
                 capture_session=capture_session,
+                profiler_deployed_by_this_run=profiler_deployed_by_this_run,
             )
         elif capture_session is not None:
             _remove_trace_collector_without_capture(capture_session)

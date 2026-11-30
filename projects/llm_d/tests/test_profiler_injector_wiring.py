@@ -32,13 +32,16 @@ def test_profiler_config_keys_exist() -> None:
     assert core_config.project.get_config("profiler.teardown_after_run") is False
 
 
-def test_ci_post_cleanup_references_a_defined_helper() -> None:
-    """Guard against wiring drift: ci.py calls this helper by name."""
+def test_ci_post_cleanup_does_not_call_the_teardown() -> None:
+    """The finalizers are the single teardown path: post_cleanup runs in a
+    separate pod and cannot know whether this run deployed the injector,
+    so it must not call the teardown (it would bypass the deployed-by-this-run
+    guard)."""
     from projects.llm_d.orchestration import ci
 
     assert callable(test_phase.teardown_profiler_injector_if_configured)
     source = Path(ci.__file__).read_text()
-    assert "teardown_profiler_injector_if_configured" in source
+    assert "teardown_profiler_injector_if_configured" not in source
 
 
 def test_deploy_if_enabled_passes_labels(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -75,10 +78,26 @@ def test_teardown_skipped_when_not_configured(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(
         "projects.kserve.toolbox.teardown_profiler_injector.main.run", fail_teardown
     )
-    test_phase.teardown_profiler_injector_if_configured("ns-target")
+    test_phase.teardown_profiler_injector_if_configured("ns-target", deployed_by_this_run=True)
 
 
-def test_teardown_runs_when_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_teardown_skipped_when_not_deployed_by_this_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run that reused a pre-existing injector must not remove it."""
+    _init_project_config()
+    core_config.project.set_config("profiler.teardown_after_run", True)
+
+    def fail_teardown(**_kwargs):
+        raise AssertionError("teardown must not run when the injector was not deployed by this run")
+
+    monkeypatch.setattr(
+        "projects.kserve.toolbox.teardown_profiler_injector.main.run", fail_teardown
+    )
+    test_phase.teardown_profiler_injector_if_configured("ns-target", deployed_by_this_run=False)
+
+
+def test_teardown_runs_when_configured_and_deployed(monkeypatch: pytest.MonkeyPatch) -> None:
     _init_project_config()
     core_config.project.set_config("profiler.teardown_after_run", True)
 
@@ -90,7 +109,7 @@ def test_teardown_runs_when_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "projects.kserve.toolbox.teardown_profiler_injector.main.run", fake_teardown
     )
-    test_phase.teardown_profiler_injector_if_configured("ns-target")
+    test_phase.teardown_profiler_injector_if_configured("ns-target", deployed_by_this_run=True)
 
     assert captured["namespace"] == "ns-target"
     assert captured["labels"] == test_phase.PROFILER_INJECTOR_LABELS

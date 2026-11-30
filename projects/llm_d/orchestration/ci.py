@@ -213,12 +213,11 @@ def pre_cleanup(ctx) -> int:
 @agent_review_on_failure
 def post_cleanup(ctx) -> int:
     """Cleanup phase - Clean up resources and finalize."""
-    from projects.llm_d.orchestration import runtime_config, test_phase
+    from projects.llm_d.orchestration import runtime_config
 
     for run_spec in runtime_config.get_run_specs():
         with runtime_config.activate_run_spec(run_spec):
             cleanup_toolbox_run(namespace=run_spec.namespace)
-            test_phase.teardown_profiler_injector_if_configured(run_spec.namespace)
     cleanup_operators()
     return 0
 
