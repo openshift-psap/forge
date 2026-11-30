@@ -10,34 +10,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from projects.caliper.public import (
-    PostprocessClassification,
-    PostprocessOutcome,
-    PostprocessStatus,
-    StepStatus,
-)
-
-
-def postprocess_outcome_emoji(classification: PostprocessClassification) -> str:
-    """Emoji for a post-processing classification.
-
-    A regression is a red CI gate; an improvement or a warning is not a failure.
-    A failed test phase does not make the post-processing fail, but downgrades
-    the header from a success to a warning.
-    """
-    if classification.outcome in (
-        PostprocessOutcome.POSTPROCESS_FAILURE,
-        PostprocessOutcome.PERFORMANCE_REGRESSION,
-    ):
-        return "❌"
-    if classification.outcome in (
-        PostprocessOutcome.WARNING,
-        PostprocessOutcome.PERFORMANCE_INCREASE,
-    ):
-        return "⚠️"
-    if classification.test_failed:
-        return "⚠️"
-    return "✅"
+from projects.caliper.public.postprocess_models import PostprocessStatus, StepStatus
+from projects.core.library.postprocess_outcome import postprocess_outcome_emoji
 
 
 def format_postprocess_status_notification(

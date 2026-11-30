@@ -50,7 +50,7 @@ from projects.caliper.orchestration.step_logging import (
 )
 
 # Import step result dataclasses
-from projects.caliper.public import (
+from projects.caliper.public.postprocess_models import (
     AiDataStepResult,
     BaseStepResult,
     CsvExportStepResult,
@@ -1573,7 +1573,7 @@ class CaliperPostprocessOrchestrator:
     def _save_postprocess_status_yaml(self, result: dict[str, Any]) -> None:
         """Save postprocess status as YAML for GitHub notifications."""
         try:
-            from projects.caliper.public import (
+            from projects.caliper.public.postprocess_models import (
                 PostprocessStatus,
                 save_postprocess_status_yaml,
             )

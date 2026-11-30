@@ -10,16 +10,18 @@ from pathlib import Path
 
 import pytest
 
-from projects.caliper.public import (
-    FinalPostprocessStatus,
-    PostprocessOutcome,
+from projects.caliper.public.postprocess_models import (
     PostprocessStatus,
-    PostprocessTestPhase,
     PostprocessTestPhaseInfo,
     StepStatus,
-    classify_postprocess_outcome,
     load_postprocess_status_yaml,
     save_postprocess_status_yaml,
+)
+from projects.core.library.postprocess_outcome import (
+    FinalPostprocessStatus,
+    PostprocessOutcome,
+    PostprocessTestPhase,
+    classify_postprocess_outcome,
 )
 
 

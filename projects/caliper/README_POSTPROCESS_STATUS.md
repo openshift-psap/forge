@@ -184,7 +184,7 @@ def run_kpi_analysis(...) -> tuple[KpiAnalysisStatus, dict | None]:
 
 ```python
 def _save_postprocess_status_yaml(self, result: dict[str, Any]) -> None:
-    from projects.caliper.public import PostprocessStatus, save_postprocess_status_yaml
+    from projects.caliper.public.postprocess_models import PostprocessStatus, save_postprocess_status_yaml
     
     # Convert orchestration result to typed status
     status = PostprocessStatus.from_orchestration_result(result)
@@ -196,7 +196,8 @@ def _save_postprocess_status_yaml(self, result: dict[str, Any]) -> None:
 ### **Notification Layer (Consuming Status)**
 
 ```python
-from projects.caliper.public import load_postprocess_status_yaml, FinalPostprocessStatus
+from projects.caliper.public.postprocess_models import load_postprocess_status_yaml
+from projects.core.library.postprocess_outcome import FinalPostprocessStatus
 
 # Load typed status from YAML
 status = load_postprocess_status_yaml(Path("postprocess_status.yaml"))
@@ -323,7 +324,7 @@ python -m projects.caliper.tests.test_postprocess_integration
 
 # Test notifications with sample data
 python -c "
-from projects.caliper.public import *
+from projects.caliper.public.postprocess_models import *
 status = PostprocessStatus(
     final_status=FinalPostprocessStatus.SUCCESS,
     success=True,
@@ -342,7 +343,7 @@ python -m projects.caliper.notifications test_status.yaml
 
 ```python
 # Verify public API
-from projects.caliper.public import *
+from projects.caliper.public.postprocess_models import *
 
 print("✅ Status models imported successfully")
 

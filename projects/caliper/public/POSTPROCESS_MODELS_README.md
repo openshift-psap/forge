@@ -14,20 +14,37 @@ The postprocess status models provide:
 
 ## Public API
 
-All postprocess models are exposed in the `projects.caliper.public` module:
+The postprocess models are exposed in the `projects.caliper.public.postprocess_models`
+module — not the package root, which only re-exports the command status models so that
+the caliper engine can import it without depending on `projects/core`:
 
 ```python
-from projects.caliper.public import (
-    # Enums
-    FinalPostprocessStatus,
-    PostprocessTestPhase,
-    StepStatus,
+from projects.caliper.public.postprocess_models import (
     # Models
     PostprocessStatus,
     PostprocessTestPhaseInfo,
+    StepStatus,
     # I/O Functions
     save_postprocess_status_yaml,
     load_postprocess_status_yaml,
+)
+```
+
+The outcome vocabulary (`FinalPostprocessStatus`, `PostprocessTestPhase`,
+`PostprocessOutcome`, `classify_postprocess_outcome`, `postprocess_outcome_emoji`) is
+shared with `projects/core/library`, which reads the status files, and is therefore
+defined in the lower-layer module `projects.core.library.postprocess_outcome`:
+
+```python
+from projects.core.library.postprocess_outcome import (
+    # Enums
+    FinalPostprocessStatus,
+    PostprocessTestPhase,
+    PostprocessOutcome,
+    # Classification
+    PostprocessClassification,
+    classify_postprocess_outcome,
+    postprocess_outcome_emoji,
 )
 ```
 
@@ -101,7 +118,7 @@ success?"). A run whose *test* failed but whose post-processing succeeded gets
 itself fail?", use `classify()` / `classify_postprocess_outcome()`:
 
 ```python
-from projects.caliper.public import classify_postprocess_outcome
+from projects.core.library.postprocess_outcome import classify_postprocess_outcome
 
 classification = classify_postprocess_outcome(status_data)  # raw dict, missing keys tolerated
 classification.outcome  # PostprocessOutcome (see below)
@@ -134,7 +151,7 @@ The orchestration layer automatically uses typed models for YAML generation:
 ```python
 # In postprocess.py - automatic conversion
 def _save_postprocess_status_yaml(self, result: dict[str, Any]) -> None:
-    from projects.caliper.public import PostprocessStatus, save_postprocess_status_yaml
+    from projects.caliper.public.postprocess_models import PostprocessStatus, save_postprocess_status_yaml
     
     # Convert dict result to typed status
     status = PostprocessStatus.from_orchestration_result(result)
@@ -148,7 +165,10 @@ def _save_postprocess_status_yaml(self, result: dict[str, Any]) -> None:
 Notification systems can parse YAML files with full type safety:
 
 ```python
-from projects.caliper.public import load_postprocess_status_yaml, FinalPostprocessStatus
+from projects.caliper.public.postprocess_models import (
+    load_postprocess_status_yaml,
+)
+from projects.core.library.postprocess_outcome import FinalPostprocessStatus
 
 # Load typed status from YAML
 status = load_postprocess_status_yaml(Path("postprocess_status.yaml"))
@@ -186,7 +206,7 @@ match status.final_status:
 Example GitHub notification handler:
 
 ```python
-from projects.caliper.public import load_postprocess_status_yaml
+from projects.caliper.public.postprocess_models import load_postprocess_status_yaml
 
 
 class GitHubNotifier:
@@ -294,7 +314,7 @@ Complete example showing generation and consumption:
 
 ```python
 # Generation (Orchestration)
-from projects.caliper.public import PostprocessStatus, save_postprocess_status_yaml
+from projects.caliper.public.postprocess_models import PostprocessStatus, save_postprocess_status_yaml
 
 # Orchestration creates result dict
 result = {
@@ -310,7 +330,10 @@ status = PostprocessStatus.from_orchestration_result(result)
 save_postprocess_status_yaml(status, Path("postprocess_status.yaml"))
 
 # Consumption (Notifications)
-from projects.caliper.public import load_postprocess_status_yaml, FinalPostprocessStatus
+from projects.caliper.public.postprocess_models import (
+    load_postprocess_status_yaml,
+)
+from projects.core.library.postprocess_outcome import FinalPostprocessStatus
 
 # Load and use typed status
 status = load_postprocess_status_yaml(Path("postprocess_status.yaml"))
@@ -342,7 +365,7 @@ else:
 The models include comprehensive test coverage:
 
 ```bash
-python -c "from projects.caliper.public import *; print('✅ Import successful')"
+python -c "from projects.caliper.public.postprocess_models import *; from projects.core.library.postprocess_outcome import *; print('✅ Import successful')"
 ```
 
 See `notification_example.py` for complete usage examples with GitHub and Slack integrations.
