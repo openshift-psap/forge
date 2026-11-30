@@ -1,5 +1,5 @@
 vaults:
-  all: [ibmcloud-ipi]
+  all: [ibmcloud-ipi, psap-forge-mlflow-export]
 
 ibmcloud:
   region: au-syd
@@ -17,3 +17,19 @@ ibmcloud:
     image: ""
     # openshift/release scripts revision.
     commit: a77def4dd18734b8d6fa453ad5cdbf4744f7e98c
+
+caliper:
+  export:
+    from: null
+    verbose: true
+    dry_run: false
+    backend:
+      mlflow:
+        enabled: true
+        secrets:
+          vault:
+            name: psap-forge-mlflow-export
+            mlflow_secret: mlflow-secret.yaml
+        config:
+          workspace: forge-sandbox
+          experiment: forge-ibmcloud-cluster

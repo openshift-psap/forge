@@ -9,10 +9,16 @@ from pathlib import Path
 import click
 import yaml
 
+from projects.caliper.orchestration.export import ensure_mlflow_destination_marker
 from projects.cluster.toolbox.capture_cluster_state.main import run as capture_cluster_state
 from projects.core.ci_entrypoint.fournos_resolve import create_fournos_resolve_entrypoint
 from projects.core.library import ci as ci_lib
 from projects.core.library import config, env, run, vault
+from projects.core.library.export import (
+    caliper_export_entrypoint,
+    caliper_export_list_optional_vaults,
+    caliper_export_list_vaults,
+)
 from projects.ibmcloud_cluster.toolbox.create.main import run as create_ibmcloud
 from projects.ibmcloud_cluster.toolbox.destroy.main import run as destroy_ibmcloud
 from projects.ibmcloud_cluster.toolbox.public import ClusterConfig, validate_vault_directory
@@ -143,6 +149,9 @@ def main(ctx):
     # Teardown uses the saved configuration, even if current overrides are invalid.
     if ctx.invoked_subcommand != "ibmcloud-destroy":
         config.init(Path(__file__).parent, apply_cluster_config=False)
+    if ctx.invoked_subcommand == "export-artifacts":
+        vault.phase_vault_init(ctx.invoked_subcommand)
+        ensure_mlflow_destination_marker()
 
 
 @main.command("ibmcloud-create")
@@ -161,10 +170,15 @@ def destroy(ctx):
 
 main.add_command(
     create_fournos_resolve_entrypoint(
-        vault_list_funcs=[vault.phase_vault_list_all],
+        vault_list_funcs=[
+            vault.phase_vault_list_all,
+            caliper_export_list_vaults,
+            caliper_export_list_optional_vaults,
+        ],
         spec_resolver_func=validate_spec,
     )
 )
+main.add_command(caliper_export_entrypoint)
 
 
 if __name__ == "__main__":
