@@ -8,7 +8,7 @@ import pytest
 
 from projects.core.library import config as core_config
 from projects.core.library import env
-from projects.llm_d.orchestration import prepare_sequence
+from projects.llm_d.orchestration import test_phase
 
 PROJECT_ORCHESTRATION_DIR = Path(__file__).resolve().parents[1] / "orchestration"
 
@@ -36,23 +36,34 @@ def test_ci_post_cleanup_references_a_defined_helper() -> None:
     """Guard against wiring drift: ci.py calls this helper by name."""
     from projects.llm_d.orchestration import ci
 
-    assert callable(prepare_sequence.teardown_profiler_injector_if_configured)
+    assert callable(test_phase.teardown_profiler_injector_if_configured)
     source = Path(ci.__file__).read_text()
     assert "teardown_profiler_injector_if_configured" in source
 
 
-def test_deploy_passes_labels(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_deploy_if_enabled_passes_labels(monkeypatch: pytest.MonkeyPatch) -> None:
     _init_project_config()
+    core_config.project.set_config("profiler.enabled", True)
     captured = {}
 
     def fake_deploy(**kwargs):
         captured.update(kwargs)
 
     monkeypatch.setattr("projects.kserve.toolbox.deploy_profiler_injector.main.run", fake_deploy)
-    prepare_sequence.prepare_profiler_injector("ns-target")
+    test_phase.deploy_profiler_injector_if_enabled("ns-target")
 
     assert captured["namespace"] == "ns-target"
-    assert captured["labels"] == prepare_sequence.PROFILER_INJECTOR_LABELS
+    assert captured["labels"] == test_phase.PROFILER_INJECTOR_LABELS
+
+
+def test_deploy_skipped_when_profiler_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    _init_project_config()
+
+    def fail_deploy(**_kwargs):
+        raise AssertionError("deploy must not run when profiler.enabled is false")
+
+    monkeypatch.setattr("projects.kserve.toolbox.deploy_profiler_injector.main.run", fail_deploy)
+    test_phase.deploy_profiler_injector_if_enabled("ns-target")
 
 
 def test_teardown_skipped_when_not_configured(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -64,7 +75,7 @@ def test_teardown_skipped_when_not_configured(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(
         "projects.kserve.toolbox.teardown_profiler_injector.main.run", fail_teardown
     )
-    prepare_sequence.teardown_profiler_injector_if_configured("ns-target")
+    test_phase.teardown_profiler_injector_if_configured("ns-target")
 
 
 def test_teardown_runs_when_configured(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -79,10 +90,10 @@ def test_teardown_runs_when_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "projects.kserve.toolbox.teardown_profiler_injector.main.run", fake_teardown
     )
-    prepare_sequence.teardown_profiler_injector_if_configured("ns-target")
+    test_phase.teardown_profiler_injector_if_configured("ns-target")
 
     assert captured["namespace"] == "ns-target"
-    assert captured["labels"] == prepare_sequence.PROFILER_INJECTOR_LABELS
+    assert captured["labels"] == test_phase.PROFILER_INJECTOR_LABELS
 
 
 def test_test_phase_finalizers_reference_the_teardown_helper() -> None:

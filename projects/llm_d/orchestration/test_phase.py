@@ -531,7 +531,36 @@ def _current_test_id() -> str:
     return env.ARTIFACT_DIR.name
 
 
-def _teardown_profiler_injector(*, namespace: str) -> None:
+PROFILER_INJECTOR_LABELS = {
+    "app.kubernetes.io/managed-by": "forge",
+    "forge.openshift.io/project": "llm_d",
+}
+
+
+def deploy_profiler_injector_if_enabled(namespace: str) -> None:
+    """Deploy the vLLM profiler env-injector for the test namespace.
+
+    Runs from the test phase (not prepare): the injector is per-run test
+    machinery in the come-and-go model, so its deploy must share the test
+    phase's frequency with its teardown. On clusters where only prepare ran
+    (the owner-installed-operators pattern), the first test run deploys it;
+    subsequent runs reuse it idempotently.
+    """
+    if not config.project.get_config("profiler.enabled", default_value=False):
+        return
+
+    from projects.kserve.toolbox.deploy_profiler_injector.main import (
+        run as deploy_profiler_injector,
+    )
+
+    deploy_profiler_injector(
+        namespace=namespace,
+        profiling_ranges=config.project.get_config("profiler.ranges", default_value="500-503"),
+        labels=PROFILER_INJECTOR_LABELS,
+    )
+
+
+def teardown_profiler_injector_if_configured(namespace: str) -> None:
     """Remove the env-injector after the test when configured to do so.
 
     Runs from the test-phase finalizers so pipelines without a post-cleanup
@@ -539,10 +568,16 @@ def _teardown_profiler_injector(*, namespace: str) -> None:
     unless profiler.teardown_after_run is set; only touches resources
     carrying the llm_d ownership labels.
     """
-    from projects.llm_d.orchestration.prepare_sequence import (
-        teardown_profiler_injector_if_configured,
-    )
+    if not config.project.get_config("profiler.teardown_after_run", default_value=False):
+        return
 
+    from projects.kserve.toolbox.teardown_profiler_injector.main import run as teardown
+
+    teardown(namespace=namespace, labels=PROFILER_INJECTOR_LABELS)
+
+
+def _teardown_profiler_injector(*, namespace: str) -> None:
+    """Finalizer wrapper for teardown_profiler_injector_if_configured."""
     teardown_profiler_injector_if_configured(namespace)
 
 
@@ -569,6 +604,10 @@ def do_test() -> int:
         validate_user_workload_monitoring()
         validate_gpu_operator_dcgm.run()
         prepare_user_workload_monitoring(during="test")
+
+        # Deploy the profiler injector before any pods are created: the
+        # webhook must be active to inject into labelled serving pods.
+        deploy_profiler_injector_if_enabled(namespace)
     endpoint_url: str | None = None
     benchmark_times: tuple[datetime, datetime] | None = None
     primary_exc: tuple[type[BaseException], BaseException, Any] | None = None
