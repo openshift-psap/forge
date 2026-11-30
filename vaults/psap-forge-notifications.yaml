@@ -3,7 +3,7 @@ description: |
   Vault to send SLACK and Github notifications
 
 content:
-  topsail-bot.2024-09-18.private-key.pem:
+  topsail-bot.private-key.pem:
     description: |
       Private key to send github notifications
   topsail-bot.clientid:
