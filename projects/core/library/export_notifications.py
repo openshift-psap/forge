@@ -892,7 +892,10 @@ def _get_step_status_section(artifact_dir: Path | None, mlflow_run_url: str | No
         else:
             exit_status_emoji = "❌"
 
-        if step_dir.name.endswith("__export-artifacts"):
+        is_export_step = os.environ.get(
+            "FOURNOS_STEP"
+        ) == "export-artifacts" and step_dir.name == os.environ.get("FOURNOS_STEP_NAME", "")
+        if is_export_step:
             exit_status_emoji = "📤"
 
         exit_reason_suffix = ""
@@ -906,6 +909,11 @@ def _get_step_status_section(artifact_dir: Path | None, mlflow_run_url: str | No
 
         # Read step duration
         duration_str = _read_step_duration(step_dir)
+        if not duration_str and is_export_step:
+            # The export step records its duration only at completion, but this
+            # notification is built while it is still running — compute it live
+            # from the pod start time.
+            duration_str = _read_elapsed_since_pod_start(step_dir)
         duration_suffix = f" `{duration_str}`" if duration_str else ""
 
         mlflow_log_link = _create_mlflow_file_link(step_name, mlflow_run_url, step_dir / "run.log")
@@ -1614,6 +1622,44 @@ def _read_step_duration(step_dir: Path) -> str:
     except Exception as timing_error:
         logger.warning(f"Failed to read timing file {timing_file}: {timing_error}")
         return ""
+
+
+def _read_elapsed_since_pod_start(step_dir: Path) -> str:
+    """Compute elapsed time from the step pod start until now.
+
+    Reads the start timestamp from test_start.yaml (written at pod start) and
+    returns the time elapsed until datetime.now().
+    """
+
+    from datetime import datetime
+
+    start_file = step_dir / CI_METADATA_DIRNAME / "test_start.yaml"
+    if not start_file.exists():
+        return ""
+
+    try:
+        with open(start_file, encoding="utf-8") as f:
+            start_data = yaml.safe_load(f)
+
+        start_timestamp = start_data.get("start_time", {}).get("timestamp")
+        if start_timestamp is None:
+            return ""
+
+        elapsed_seconds = max(0, datetime.now().timestamp() - start_timestamp)
+    except Exception as start_error:
+        logger.warning(f"Failed to read start time file {start_file}: {start_error}")
+        return ""
+
+    hours = int(elapsed_seconds // 3600)
+    minutes = int((elapsed_seconds % 3600) // 60)
+    seconds = int(elapsed_seconds % 60)
+
+    if hours > 0:
+        return f"{hours}h {minutes}m {seconds}s"
+    elif minutes > 0:
+        return f"{minutes}m {seconds}s"
+    else:
+        return f"{seconds}s"
 
 
 def _read_total_duration(artifact_dir: Path | None) -> str:
