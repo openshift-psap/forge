@@ -1091,6 +1091,212 @@ def test_controller_url_is_not_repaired_or_given_a_guessed_port(kind):
     assert waiter._status_endpoint(primary) == url
 
 
+@pytest.fixture
+def controller_endpoint(monkeypatch, tmp_path):
+    primary = _manifest("LLMInferenceService")
+    primary["metadata"].update(namespace="target", uid="root")
+    primary["status"] = {"addresses": [{"url": "https://workload.target.svc.cluster.local/v1"}]}
+    service = _owned(
+        "Service",
+        "workload",
+        "service-uid",
+        owner_kind=primary["kind"],
+        owner_version=primary["apiVersion"],
+    )
+    service["spec"] = {"ports": [{"name": "https", "port": 8000, "targetPort": 8443}]}
+    calls = []
+
+    def get(resource, *, name=None, namespace, **kwargs):
+        calls.append((resource, name, namespace))
+        assert namespace == "target"
+        if resource == waiter.PRIMARY_RESOURCES[primary["kind"]]:
+            return primary
+        assert resource == "services"
+        if name is None:
+            return {"items": [service]}
+        assert name == "workload"
+        assert kwargs == {"ignore_not_found": True}
+        return service
+
+    monkeypatch.setattr(waiter, "oc_get_json", get)
+    monkeypatch.setattr(
+        waiter, "oc", lambda *a, **kw: pytest.fail("endpoint discovery must not mutate")
+    )
+    args = SimpleNamespace(
+        namespace="target",
+        kind=primary["kind"],
+        name="authored",
+        uid="root",
+        port=9999,
+        artifact_dir=tmp_path,
+    )
+    return SimpleNamespace(primary=primary, service=service, args=args, calls=calls)
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "workload.target.svc.cluster.local",
+        "workload.target.svc",
+        "workload.target.svc.cluster.local.",
+    ],
+)
+@pytest.mark.parametrize("explicit", [False, True])
+def test_internal_status_endpoint_uses_owned_service_port(controller_endpoint, host, explicit):
+    fixture = controller_endpoint
+    url = f"https://{host}" + (":8000" if explicit else "") + "/v1/models;revision"
+    fixture.primary["status"]["addresses"][0]["url"] = url
+    fixture.service["metadata"]["annotations"] = {"private": "do-not-publish"}
+    ctx = SimpleNamespace()
+    waiter.resolve_endpoint.original_func(fixture.args, ctx)
+    assert ctx.endpoint_url == f"https://{host}:8000/v1/models;revision"
+    assert ("services", "workload", "target") in fixture.calls
+    artifacts = fixture.args.artifact_dir / "artifacts"
+    assert (artifacts / "endpoint.url").read_text() == ctx.endpoint_url + "\n"
+    evidence = json.loads((artifacts / "endpoint-service.json").read_text())
+    assert evidence["controller_url"] == url
+    assert evidence["endpoint_url"] == ctx.endpoint_url
+    assert evidence["primary_uid"] == "root"
+    assert evidence["service"]["metadata"]["uid"] == "service-uid"
+    assert evidence["selected_port"] == {"name": "https", "port": 8000, "targetPort": 8443}
+    assert "do-not-publish" not in (artifacts / "endpoint-service.json").read_text()
+
+
+@pytest.mark.parametrize("kind", ["InferenceService", "LLMInferenceService"])
+def test_external_status_endpoint_does_not_read_backend_service(controller_endpoint, kind):
+    fixture = controller_endpoint
+    url = "https://controller.example/v1"
+    fixture.primary["kind"] = fixture.args.kind = kind
+    fixture.primary["status"] = (
+        {"url": url} if kind == "InferenceService" else {"addresses": [{"url": url}]}
+    )
+    fixture.primary["status"]["workloads"] = {"service": {"kind": "Service", "name": "workload"}}
+    ctx = SimpleNamespace()
+    waiter.resolve_endpoint.original_func(fixture.args, ctx)
+    assert ctx.endpoint_url == url
+    assert len(fixture.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "invalid", ["missing", "owner", "unowned", "namespace", "name", "cross-namespace"]
+)
+def test_internal_status_endpoint_rejects_unverified_service(controller_endpoint, invalid):
+    fixture = controller_endpoint
+    if invalid == "missing":
+        fixture.service.clear()
+    elif invalid == "owner":
+        fixture.service["metadata"]["ownerReferences"][0]["uid"] = "another-run"
+    elif invalid == "unowned":
+        fixture.service["metadata"]["ownerReferences"] = []
+    elif invalid == "cross-namespace":
+        fixture.primary["status"]["addresses"][0]["url"] = (
+            "https://workload.other.svc.cluster.local"
+        )
+    else:
+        fixture.service["metadata"][invalid] = "unrelated"
+    with pytest.raises(ValueError, match="Service.*(ownership|namespace)"):
+        waiter.resolve_endpoint.original_func(fixture.args, SimpleNamespace())
+    assert not (fixture.args.artifact_dir / "artifacts/endpoint.url").exists()
+
+
+@pytest.mark.parametrize(
+    "ports, suffix, expected",
+    [
+        (
+            [
+                {"name": "https", "port": 443},
+                {"name": "https-alt", "appProtocol": "https", "port": 8000},
+            ],
+            "",
+            "",
+        ),
+        ([{"name": "https", "port": 8000}, {"name": "http", "port": 80}], "", ":8000"),
+        ([{"name": "serving", "appProtocol": "https", "port": 8443}], "", ":8443"),
+        ([{"port": 8443}], ":8443", ":8443"),
+        (
+            [
+                {"name": "https", "port": 8000},
+                {"name": "https-alt", "appProtocol": "https", "port": 8443},
+            ],
+            ":8443",
+            ":8443",
+        ),
+    ],
+)
+def test_internal_status_endpoint_selects_port_from_url_and_service(
+    controller_endpoint, ports, suffix, expected
+):
+    fixture = controller_endpoint
+    fixture.service["spec"]["ports"] = ports
+    fixture.primary["status"]["addresses"][0]["url"] = f"https://workload.target.svc{suffix}/v1"
+    ctx = SimpleNamespace()
+    waiter.resolve_endpoint.original_func(fixture.args, ctx)
+    assert ctx.endpoint_url == f"https://workload.target.svc{expected}/v1"
+
+
+@pytest.mark.parametrize(
+    "ports, suffix",
+    [
+        ([{"name": "https", "port": 8000}], ":443"),
+        (
+            [
+                {"name": "https", "port": 8000},
+                {"name": "other", "appProtocol": "https", "port": 8443},
+            ],
+            "",
+        ),
+        ([{"name": "http", "port": 8000}], ""),
+        ([{"name": "https", "port": 8000, "protocol": "UDP"}], ""),
+        ([{"port": 8000}], ""),
+        ([], ""),
+    ],
+)
+def test_internal_status_endpoint_rejects_unsupported_or_ambiguous_ports(
+    controller_endpoint, ports, suffix
+):
+    fixture = controller_endpoint
+    fixture.service["spec"]["ports"] = ports
+    fixture.primary["status"]["addresses"][0]["url"] = f"https://workload.target.svc{suffix}"
+    with pytest.raises(ValueError, match="Service.*port"):
+        waiter.resolve_endpoint.original_func(fixture.args, SimpleNamespace())
+    assert not (fixture.args.artifact_dir / "artifacts/endpoint.url").exists()
+
+
+def test_controller_without_status_url_uses_owned_service(controller_endpoint):
+    fixture = controller_endpoint
+    fixture.primary["status"] = {}
+    ctx = SimpleNamespace()
+    waiter.resolve_endpoint.original_func(fixture.args, ctx)
+    assert ctx.endpoint_url == "https://workload.target.svc.cluster.local:8000"
+    assert ("services", None, "target") in fixture.calls
+
+
+def test_service_free_deployment_uses_owned_ready_pod(monkeypatch, tmp_path):
+    primary = _manifest("Deployment")
+    primary["metadata"].update(namespace="target", uid="root")
+    pod = _owned("Pod", "server", "pod", owner_kind="Deployment", owner_version="apps/v1")
+    pod["status"] = {"podIP": "10.0.0.5", "conditions": [{"type": "Ready", "status": "True"}]}
+
+    def get(resource, **kwargs):
+        if resource == waiter.PRIMARY_RESOURCES["Deployment"]:
+            return primary
+        assert resource == "pods"  # Service-free discovery never queries Services.
+        return {"items": [pod]}
+
+    monkeypatch.setattr(waiter, "oc_get_json", get)
+    args = SimpleNamespace(
+        namespace="target",
+        kind="Deployment",
+        name="authored",
+        uid="root",
+        port=8000,
+        artifact_dir=tmp_path,
+    )
+    ctx = SimpleNamespace()
+    waiter.resolve_endpoint.original_func(args, ctx)
+    assert ctx.endpoint_url == "http://10.0.0.5:8000"
+
+
 def _runtime_capture_objects(kind):
     primary = _manifest(kind)
     primary["metadata"].update(namespace="target", uid="root")

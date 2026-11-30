@@ -1,6 +1,8 @@
 """Observe an already-created recipe without modifying any serving resources."""
 
 import ipaddress
+import json
+import re
 from urllib.parse import urlparse
 
 from projects.core.dsl import entrypoint, execute_tasks, retry, task
@@ -153,7 +155,86 @@ def _status_endpoint(primary: dict) -> str | None:
         raise ValueError(
             "Recipe controller endpoint must be an unambiguous credential-free HTTP URL"
         )
-    return url  # Do not append a guessed port or change the controller URL.
+    return url  # Port reconciliation requires ownership-verified Service metadata.
+
+
+def _status_service_port(service: dict, scheme: str, port: int | None) -> dict:
+    """Honor an exposed URL port; infer a missing port only from protocol metadata."""
+    ports = [
+        entry
+        for entry in service.get("spec", {}).get("ports", [])
+        if entry.get("protocol", "TCP") == "TCP"
+        and type(entry.get("port")) is int
+        and 1 <= entry["port"] <= 65535
+    ]
+    effective_port = port if port is not None else {"http": 80, "https": 443}[scheme]
+    candidates = [entry for entry in ports if entry["port"] == effective_port]
+    if not candidates and port is None:
+        candidates = [
+            entry for entry in ports if entry.get("appProtocol", entry.get("name")) == scheme
+        ]
+    if len(candidates) != 1:
+        raise ValueError("Controller Service URL has unsupported or ambiguous ports")
+    selected = candidates[0]
+    protocol = selected.get("appProtocol", selected.get("name"))
+    if protocol in {"http", "https"} and protocol != scheme:
+        raise ValueError("Controller Service port protocol conflicts with URL scheme")
+    return selected
+
+
+def _resolve_status_endpoint(args, ctx, endpoint: str) -> None:
+    parsed = urlparse(endpoint)
+    # Only explicit Kubernetes Service DNS forms identify a Service. Do not map
+    # external gateway hosts to status.workloads.service or guess from a prefix.
+    match = re.fullmatch(r"([^.]+)\.([^.]+)\.svc(?:\.cluster\.local)?\.?", parsed.hostname)
+    if not match:
+        _record_endpoint(args, ctx, endpoint)
+        return
+    name, namespace = match.groups()
+    if namespace != args.namespace:
+        raise ValueError("Controller Service URL namespace differs from recipe namespace")
+    service = oc_get_json("services", name=name, namespace=namespace, ignore_not_found=True)
+    if (
+        not service
+        or service.get("metadata", {}).get("name") != name
+        or not owned_by(service, args.uid, args.namespace)
+    ):
+        raise ValueError("Controller Service URL ownership could not be verified")
+    selected = _status_service_port(service, parsed.scheme, parsed.port)
+    resolved = endpoint
+    if parsed.port is None and selected["port"] != {"http": 80, "https": 443}[parsed.scheme]:
+        resolved = parsed._replace(netloc=f"{parsed.netloc}:{selected['port']}").geturl()
+
+    # Retain the selected mapping after cleanup, without arbitrary annotations.
+    evidence = {
+        "controller_url": endpoint,
+        "endpoint_url": resolved,
+        "primary_uid": args.uid,
+        "service": {
+            "metadata": {
+                key: service["metadata"][key]
+                for key in ("name", "namespace", "uid", "resourceVersion", "ownerReferences")
+                if key in service["metadata"]
+            },
+            "ports": [
+                {
+                    key: entry[key]
+                    for key in ("name", "port", "targetPort", "protocol", "appProtocol")
+                    if key in entry
+                }
+                for entry in service.get("spec", {}).get("ports", [])
+            ],
+        },
+        "selected_port": {
+            key: selected[key]
+            for key in ("name", "port", "targetPort", "protocol", "appProtocol")
+            if key in selected
+        },
+    }
+    path = args.artifact_dir / "artifacts" / "endpoint-service.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
+    _record_endpoint(args, ctx, resolved)
 
 
 def _service_endpoint(service: dict, namespace: str, port: int | None) -> str | None:
@@ -196,7 +277,7 @@ def resolve_endpoint(args, ctx):
     primary = get_primary(args.namespace, args.kind, args.name, args.uid)
     endpoint = _status_endpoint(primary)
     if endpoint:
-        _record_endpoint(args, ctx, endpoint)
+        _resolve_status_endpoint(args, ctx, endpoint)
         return "Resolved controller-reported recipe endpoint"
     if args.kind not in {"Deployment", "LeaderWorkerSet"}:
         services = oc_get_json("services", namespace=args.namespace).get("items", [])
