@@ -34,3 +34,8 @@ caliper:
           workspace: forge-sandbox
           experiment: forge-ibmcloud-cluster
           run_name: null
+          description: "IBM Cloud cluster create/destroy artifact export"
+          source_script: ibmcloud_cluster project
+          tags: {}
+          parameters: {}
+          metrics: {}
