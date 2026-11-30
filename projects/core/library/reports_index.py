@@ -17,7 +17,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from projects.caliper.public import PostprocessOutcome, classify_postprocess_outcome
+from projects.core.library.postprocess_outcome import (
+    PostprocessOutcome,
+    classify_postprocess_outcome,
+)
 
 logger = logging.getLogger(__name__)
 

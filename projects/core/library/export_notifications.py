@@ -18,11 +18,15 @@ from projects.caliper.engine.constants import METADATA_FILE
 from projects.caliper.engine.kpi.dataclasses import CaliperTestMetadata
 from projects.caliper.orchestration.censoring import censor_text
 from projects.caliper.orchestration.postprocess import POSTPROCESS_STATUS_FILENAME
-from projects.caliper.public import PostprocessOutcome, classify_postprocess_outcome
 from projects.core.ci_entrypoint.prepare_ci import CI_METADATA_DIRNAME
 from projects.core.library import ci as ci_lib
 from projects.core.library import config, env
 from projects.core.library.ci import ExitStatus
+from projects.core.library.postprocess_outcome import (
+    PostprocessOutcome,
+    classify_postprocess_outcome,
+    postprocess_outcome_emoji,
+)
 from projects.core.library.step_status import StepStatus
 from projects.core.notifications.provider import NotificationContext
 from projects.core.notifications.send import send_notification
@@ -1342,9 +1346,6 @@ def _extract_postprocess_status_info(artifact_dir: Path, get_file_link=None) -> 
             # Classify post-processing health independently of the test-phase outcome:
             # a failed test must not report the post-processing as failed.
             classification = classify_postprocess_outcome(postprocess_data)
-
-            # Import inside the function to avoid circular imports
-            from projects.caliper.orchestration.notification import postprocess_outcome_emoji
 
             # Extract individual step statuses
             steps = postprocess_data.get("steps", [])
