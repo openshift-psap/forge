@@ -184,7 +184,8 @@ def transform_fournos_config_to_variable_overrides(fjob: dict) -> dict:
         - spec.executionEngine.forge.configOverrides entries are flattened directly
         - spec.exclusive -> ci_job.exclusive
         - spec.hardware -> ci_job.hardware
-        - spec.cluster -> ci_job.cluster
+        - status.cluster after admission -> ci_job.cluster
+        - spec.cluster before admission for a pinned job -> ci_job.cluster
         - spec.owner -> ci_job.owner
         - spec.displayName -> ci_job.display_name
     """
@@ -221,7 +222,17 @@ def transform_fournos_config_to_variable_overrides(fjob: dict) -> dict:
     if "hardware" in fjob_spec:
         variable_overrides["ci_job.hardware"] = fjob_spec["hardware"]
 
-    if "cluster" in fjob_spec:
+    status = fjob.get("status") or {}
+    assigned_cluster = status.get("cluster")
+    if fjob_spec.get("clusterless") or assigned_cluster == "[clusterless]":
+        variable_overrides.pop("ci_job.cluster", None)
+    elif assigned_cluster:
+        variable_overrides["ci_job.cluster"] = assigned_cluster
+    elif status.get("phase") in {"Admitted", "Running", "Stopping", "Succeeded"}:
+        raise ValueError("Admitted FournosJob has no assigned cluster")
+    elif fjob_spec.get("clusterPool"):
+        variable_overrides.pop("ci_job.cluster", None)
+    elif fjob_spec.get("cluster"):
         variable_overrides["ci_job.cluster"] = fjob_spec["cluster"]
 
     if "displayName" in fjob_spec:
@@ -406,12 +417,6 @@ def load_fjob_yaml(fjob_yaml_path):
         if not fjob:
             logger.warning(f"Empty or invalid FournosJob YAML: {fjob_yaml_path}")
             return None, None
-
-        # Remove status if present
-        try:
-            del fjob["status"]
-        except KeyError:
-            pass  # ignore
 
         logger.info(f"Loaded FournosJob YAML from {fjob_yaml_path}")
 
