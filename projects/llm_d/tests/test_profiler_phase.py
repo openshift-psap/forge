@@ -159,3 +159,75 @@ def test_pod_selector_targets_the_workload_pods() -> None:
         "app.kubernetes.io/name=llm-d-simple-tp1-x1,"
         "app.kubernetes.io/component=llminferenceservice-workload"
     )
+
+
+class _CopyResult:
+    def __init__(self, traces: list[Path]):
+        self.copied_traces = traces
+
+
+def _fake_phase_steps(
+    monkeypatch: pytest.MonkeyPatch, trace_name: str, tmp_path: Path
+) -> dict[str, object]:
+    """Stub out every phase step except the upload; capture the upload kwargs."""
+    trace = tmp_path / trace_name
+    trace.touch()
+
+    monkeypatch.setattr(profiler_phase, "verify_profiler_prereqs", lambda **_k: None)
+    monkeypatch.setattr(profiler_phase, "enable_profiler_gate", lambda **_k: None)
+    monkeypatch.setattr(profiler_phase, "run_guidellm_benchmark", lambda **_k: None)
+    monkeypatch.setattr(profiler_phase, "copy_profiler_traces", lambda **_k: _CopyResult([trace]))
+    monkeypatch.setattr(profiler_phase, "_benchconf_spec", lambda _cfg: BENCHCONF_SPEC)
+    monkeypatch.setattr(profiler_phase, "get_model_name", lambda: "openai/gpt-oss-120b")
+    monkeypatch.setattr(
+        profiler_phase.runtime_config, "get_benchmark_config", lambda: {"benchconf": "ref"}
+    )
+    monkeypatch.setattr(profiler_phase.runtime_config, "get_benchmark_keys", lambda: ["smoke"])
+    monkeypatch.setattr(
+        profiler_phase.runtime_config,
+        "get_deployment_profile",
+        lambda: {"tensor_parallelism": 1},
+    )
+
+    captured: dict[str, object] = {}
+
+    def fake_upload(traces, **kwargs):
+        captured.update(kwargs)
+        captured["_traces"] = list(traces)
+        return {"status": "success", "uploaded": len(traces)}
+
+    monkeypatch.setattr(
+        "projects.kserve.library.profiler_upload.upload_profiler_traces_to_s3", fake_upload
+    )
+    return captured
+
+
+def test_upload_receives_the_derived_gate_label(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The upload must match traces against the gate labels actually used,
+    including the benchconf-derived label when profiler.labels is empty."""
+    _init_project_config()
+
+    captured = _fake_phase_steps(monkeypatch, "trace_rank0_runisl1000_osl1000.json", tmp_path)
+
+    profiler_phase._run_profiler_phase(
+        endpoint_url="http://endpoint", llmisvc_name="llm-d-test", namespace="test-ns"
+    )
+
+    assert captured["profile_labels"] == ["isl1000_osl1000"]
+
+
+def test_upload_receives_explicit_labels_when_configured(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_project_config()
+    core_config.project.set_config("profiler.labels", ["isl512_osl512"])
+
+    captured = _fake_phase_steps(monkeypatch, "trace_rank0_runisl512_osl512.json", tmp_path)
+
+    profiler_phase._run_profiler_phase(
+        endpoint_url="http://endpoint", llmisvc_name="llm-d-test", namespace="test-ns"
+    )
+
+    assert captured["profile_labels"] == ["isl512_osl512"]

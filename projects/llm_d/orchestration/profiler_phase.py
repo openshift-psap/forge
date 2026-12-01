@@ -216,10 +216,15 @@ def _run_profiler_phase(*, endpoint_url: str, llmisvc_name: str, namespace: str)
         )
         trace_files = [Path(path) for path in copy_result.copied_traces]
 
-    _upload_profiler_traces(profiler_cfg, trace_files)
+    _upload_profiler_traces(profiler_cfg, trace_files, profile_labels=labels)
 
 
-def _upload_profiler_traces(profiler_cfg: dict[str, Any], trace_files: list[Path]) -> None:
+def _upload_profiler_traces(
+    profiler_cfg: dict[str, Any],
+    trace_files: list[Path],
+    *,
+    profile_labels: list[str],
+) -> None:
     from projects.kserve.library.profiler_upload import upload_profiler_traces_to_s3
 
     if not trace_files:
@@ -234,7 +239,7 @@ def _upload_profiler_traces(profiler_cfg: dict[str, Any], trace_files: list[Path
         accelerator=profiler_cfg.get("accelerator") or "unknown",
         tp_size=int(deployment_profile.get("tensor_parallelism", 1)),
         version=profiler_cfg.get("version", ""),
-        profile_labels=profiler_cfg.get("labels") or [],
+        profile_labels=profile_labels,
         s3_bucket=profiler_cfg.get("s3_bucket", ""),
         s3_prefix=profiler_cfg.get("s3_prefix", ""),
         vault_name=profiler_cfg.get("vault", ""),
