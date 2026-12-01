@@ -856,10 +856,8 @@ def do_test_praxis():
     workload_combos = compute_matrix(workload_config)
     deployment_combos = compute_matrix(deployment_config)
 
-    matrix_enabled = (
-        simulator_config.get("enabled")
-        or workload_config.get("enabled")
-        or deployment_config.get("enabled")
+    matrix_enabled = any(
+        level.get("dimensions") for level in (simulator_config, workload_config, deployment_config)
     )
     if matrix_enabled:
         _configure_matrix_visualization(matrix_cfg)
