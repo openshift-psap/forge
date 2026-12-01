@@ -1,0 +1,73 @@
+name: Require approved label
+
+# pull_request_target: the check definition comes from the base branch, so a PR
+# cannot bypass it by editing this workflow. No PR code is checked out here.
+on:
+  pull_request_target:
+    # 'closed' re-evaluates the head SHA when one of the PRs sharing it closes,
+    # so the remaining PRs' gate is not left stuck on a stale status.
+    types: [opened, reopened, synchronize, labeled, unlabeled, closed]
+
+permissions:
+  pull-requests: read
+  statuses: write
+
+jobs:
+  require-approved-label:
+    name: PR carries the 'approved' label
+    runs-on: ubuntu-latest
+    # FIFO serialization, nothing cancelled, so the run for the latest event
+    # publishes last. This alone is not enough: the script below must also read
+    # the live label state instead of the event payload, otherwise a stale
+    # label-event snapshot could still be published last.
+    concurrency:
+      group: label-gate-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Set the 'label-gate' commit status
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const hasLabel = (pr) => pr.labels.some((label) => label.name === 'approved');
+
+            // Live PR state, never the event payload: label events arriving
+            // close together must not publish a stale snapshot last.
+            const { data: pr } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: context.payload.pull_request.number,
+            });
+
+            // Commit statuses are keyed by head SHA, not by PR, and two PRs can
+            // share a head SHA (e.g. one fork branch targeting two base
+            // branches). The gate therefore covers every open PR on the head
+            // SHA: success is published only when all of them carry the label,
+            // so one PR's label cannot clear another PR's gate.
+            const { data: prsOnSha } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              commit_sha: pr.head.sha,
+            });
+
+            const openPrs = prsOnSha.filter((p) => p.state === 'open');
+            if (pr.state === 'open' && !openPrs.some((p) => p.number === pr.number)) {
+              openPrs.push(pr);
+            }
+
+            if (openPrs.length === 0) {
+              core.info('No open PR left on this head SHA, leaving the commit status unchanged.');
+              return;
+            }
+
+            const approved = openPrs.every(hasLabel);
+
+            await github.rest.repos.createCommitStatus({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              sha: pr.head.sha,
+              state: approved ? 'success' : 'pending',
+              context: 'label-gate',
+              description: approved
+                ? "Label 'approved' is present"
+                : "Waiting for the 'approved' label"
+            });
