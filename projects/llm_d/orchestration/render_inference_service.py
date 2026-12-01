@@ -227,6 +227,9 @@ def render_inference_service_from_parts(
     # Apply workload node selector if configured
     _apply_workload_node_selector(rendered_manifest, deployment_profile)
 
+    # Apply vLLM profiler label/annotation if enabled
+    _apply_profiler_annotations(rendered_manifest)
+
     # Apply hostpath model configuration if configured
     if model_hostpath:
         _apply_hostpath_model_configuration(rendered_manifest, model_hostpath, source_uri)
@@ -865,6 +868,31 @@ def _apply_workload_node_selector(
 
     for template in templates:
         template["nodeSelector"] = {**(template.get("nodeSelector") or {}), **node_selector}
+
+
+def _apply_profiler_annotations(manifest: dict[str, Any]) -> None:
+    """Label and annotate the workload pod templates for the vLLM profiler.
+
+    The env-injector webhook reads the profiler configuration from its
+    ConfigMap; the label and annotation document the opt-in on the pods and
+    carry the configured forward-pass ranges.
+
+    Args:
+        manifest: The rendered LLMInferenceService manifest to modify in-place.
+    """
+    if not config.project.get_config("profiler.enabled", default_value=False):
+        return
+
+    ranges = config.project.get_config("profiler.ranges", default_value="500-503")
+
+    templates = [manifest["spec"]["template"]]
+    if "prefill" in manifest["spec"]:
+        templates.append(manifest["spec"]["prefill"]["template"])
+
+    for template in templates:
+        metadata = template.setdefault("metadata", {})
+        metadata.setdefault("labels", {})["vllm-profiler/enabled"] = "true"
+        metadata.setdefault("annotations", {})["vllm.profiler/ranges"] = ranges
 
 
 def _apply_image_pull_secrets(
