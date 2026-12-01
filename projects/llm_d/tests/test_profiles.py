@@ -1159,3 +1159,30 @@ def test_tracing_smoke_preset_enables_tracing_over_the_shared_defaults() -> None
     assert settings.mode is TracingMode.STANDARD
     assert settings.sample_ratio == 1.0
     assert settings.collector_image == DEFAULT_COLLECTOR_IMAGE
+
+
+def test_render_adds_profiler_annotations_when_enabled() -> None:
+    _init_project_config()
+    core_config.project.set_config("model_cache.enabled", False)
+    core_config.project.set_config("runtime.model_name", "openai/gpt-oss-120b")
+    core_config.project.set_config("profiler.enabled", True)
+    core_config.project.set_config("profiler.ranges", "500-503")
+
+    manifest = _render_with_profile("simple-tp1-x1")
+
+    template_meta = manifest["spec"]["template"]["metadata"]
+    assert template_meta["labels"]["vllm-profiler/enabled"] == "true"
+    assert template_meta["annotations"]["vllm.profiler/ranges"] == "500-503"
+
+
+def test_render_omits_profiler_annotations_by_default() -> None:
+    _init_project_config()
+    core_config.project.set_config("model_cache.enabled", False)
+    core_config.project.set_config("runtime.model_name", "Qwen/Qwen3-0.6B")
+
+    manifest = _render_with_profile("simple-tp1-x1")
+
+    template = manifest["spec"]["template"]
+    assert "metadata" not in template or "vllm-profiler/enabled" not in template.get(
+        "metadata", {}
+    ).get("labels", {})
