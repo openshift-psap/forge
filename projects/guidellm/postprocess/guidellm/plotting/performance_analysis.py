@@ -23,6 +23,8 @@ from projects.caliper.postprocess.helpers.visualization_utils import (
     save_figure,
 )
 
+from .legend_style import config_color_map, sorted_config_names
+
 logger = logging.getLogger(__name__)
 
 # Plot configuration constants
@@ -235,14 +237,6 @@ def _safe_get_curve_value(curves: dict, metric_name: str, index: int, default: A
         return default
     except (IndexError, TypeError, ValueError):
         return default
-
-
-def _numeric_legend_sort_key(name: str) -> tuple[int, float | str]:
-    """Sort key that orders numeric values numerically, non-numeric last."""
-    try:
-        return (0, float(name))
-    except (ValueError, TypeError):
-        return (1, name)
 
 
 def _custom_configuration_sort_key(config_name: str) -> tuple[int, str]:
@@ -481,16 +475,15 @@ def create_throughput_scaling_plot(df: pd.DataFrame, title_context: str = ""):
         title = f"Request Throughput vs Concurrency by Configuration{title_context}"
 
         # Get ordered configuration list to maintain consistent legend order
-        config_order = sorted(
-            df["test_configuration"].drop_duplicates().tolist(),
-            key=_numeric_legend_sort_key,
-        )
+        config_names = df["test_configuration"].drop_duplicates().tolist()
+        config_order = sorted_config_names(config_names)
 
         fig = px.scatter(
             df,
             x="intended_concurrency",
             y="request_rate",
             color="test_configuration",
+            color_discrete_map=config_color_map(config_names),
             size="tokens_per_second",
             hover_data={
                 "strategy": True,
@@ -539,16 +532,15 @@ def create_latency_vs_throughput_plot(df: pd.DataFrame, title_context: str = "")
         title = f"Latency vs Throughput Trade-off{title_context}"
 
         # Get ordered configuration list to maintain consistent legend order
-        config_order = sorted(
-            df["test_configuration"].drop_duplicates().tolist(),
-            key=_numeric_legend_sort_key,
-        )
+        config_names = df["test_configuration"].drop_duplicates().tolist()
+        config_order = sorted_config_names(config_names)
 
         fig = px.scatter(
             df,
             x="request_rate",
             y="request_latency_median_s",
             color="test_configuration",
+            color_discrete_map=config_color_map(config_names),
             size="tokens_per_second",
             hover_data={
                 "strategy": True,
@@ -597,15 +589,10 @@ def _build_line_with_replica_scatter(
     When only one replica exists per concurrency level, behaves identically to
     a plain ``px.line`` call.
     """
-    import plotly.express as px
     import plotly.graph_objects as go
 
-    config_order = sorted(
-        df["test_configuration"].drop_duplicates().tolist(),
-        key=_numeric_legend_sort_key,
-    )
-    colors = px.colors.qualitative.Set1
-    color_map = {cfg: colors[i % len(colors)] for i, cfg in enumerate(config_order)}
+    config_order = sorted_config_names(df["test_configuration"].drop_duplicates().tolist())
+    color_map = config_color_map(df["test_configuration"].drop_duplicates().tolist())
 
     hover_cols = [(col, fmt) for col, fmt in extra_hover_cols.items() if col in df.columns]
     hover_col_names = [col for col, _ in hover_cols]
@@ -786,10 +773,8 @@ def create_cumulated_throughput_vs_concurrency_plot(df: pd.DataFrame, title_cont
             logger.info("   ⏩ Skipping cumulated plot — no multi-replica data")
             return None
 
-        config_order = sorted(
-            df["test_configuration"].drop_duplicates().tolist(),
-            key=_numeric_legend_sort_key,
-        )
+        config_names = df["test_configuration"].drop_duplicates().tolist()
+        config_order = sorted_config_names(config_names)
 
         cumulated = (
             df.groupby(["test_configuration", "intended_concurrency"], sort=False)
@@ -800,10 +785,7 @@ def create_cumulated_throughput_vs_concurrency_plot(df: pd.DataFrame, title_cont
             .reset_index()
         )
 
-        import plotly.express as px
-
-        colors = px.colors.qualitative.Set1
-        color_map = {cfg: colors[i % len(colors)] for i, cfg in enumerate(config_order)}
+        color_map = config_color_map(config_names)
 
         fig = go.Figure()
         for cfg in config_order:
@@ -950,7 +932,6 @@ def create_ttft_analysis_plot(df: pd.DataFrame, title_context: str = ""):
 def create_ttft_percentiles_plot(df: pd.DataFrame, title_context: str = ""):
     """Create TTFT percentiles plot showing P10-P90 distribution per concurrency level."""
     try:
-        import plotly.express as px
         import plotly.graph_objects as go
 
         if df.empty:
@@ -975,15 +956,8 @@ def create_ttft_percentiles_plot(df: pd.DataFrame, title_context: str = ""):
 
         fig = go.Figure()
 
-        configurations = sorted(
-            df["test_configuration"].drop_duplicates().tolist(),
-            key=_numeric_legend_sort_key,
-        )
-        available_colors = px.colors.qualitative.Set1
-        color_map = {
-            config: available_colors[i % len(available_colors)]
-            for i, config in enumerate(configurations)
-        }
+        configurations = sorted_config_names(df["test_configuration"].drop_duplicates().tolist())
+        color_map = config_color_map(df["test_configuration"].drop_duplicates().tolist())
 
         percentiles = [
             ("P10", "ttft_p10_s", {"width": 2, "dash": "longdash"}, 0.6),
@@ -1030,7 +1004,6 @@ def create_token_throughput_percentiles_plot(df: pd.DataFrame, title_context: st
     """Create token throughput percentiles plot."""
     try:
         logger.debug("📈 Creating token throughput percentiles distribution plot...")
-        import plotly.express as px
         import plotly.graph_objects as go
 
         if df.empty:
@@ -1073,18 +1046,12 @@ def create_token_throughput_percentiles_plot(df: pd.DataFrame, title_context: st
         fig = go.Figure()
 
         # Get unique configurations and colors - maintain custom sort order
-        configurations = sorted(
-            df["test_configuration"].drop_duplicates().tolist(),
-            key=_numeric_legend_sort_key,
-        )
+        config_names = df["test_configuration"].drop_duplicates().tolist()
+        configurations = sorted_config_names(config_names)
         logger.debug(
             f"   Plotting {len(configurations)} configurations with percentile distributions..."
         )
-        available_colors = px.colors.qualitative.Set1
-        color_map = {
-            config: available_colors[i % len(available_colors)]
-            for i, config in enumerate(configurations)
-        }
+        color_map = config_color_map(config_names)
 
         # Percentiles to plot
         percentiles = [
