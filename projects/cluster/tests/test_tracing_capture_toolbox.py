@@ -743,3 +743,67 @@ def test_window_with_no_assigned_spans_is_recorded_empty(tmp_path: Path):
     assert (tmp_path / "out" / "workload-a" / "traces" / "otlp.jsonl.gz").is_file()
     assert b["status"]["state"] == "empty"
     assert b["data"]["span_count"] == 0
+
+
+def test_toolbox_defaults_store_inputs_in_src_and_traces_in_artifact_dir(tmp_path: Path):
+    """When output_dir is None, src_windows_file is copied to src/ and bundles live in traces/."""
+    import yaml
+
+    from projects.caliper.engine.tracing.bundle import discover_bundles
+
+    test_dir = tmp_path / "001__llmd__short"
+    test_dir.mkdir()
+    (test_dir / "__caliper_test_metadata__.yaml").write_text(
+        yaml.safe_dump({"version": "1", "labels": {"test_id": "001__llmd__short"}}),
+        encoding="utf-8",
+    )
+    toolbox_dir = test_dir / "009__capture_traces"
+    toolbox_dir.mkdir()
+
+    src_windows = tmp_path / "staging-windows.json"
+    window = _window("001__llmd__short", 90, 150, "")
+    src_windows.write_text(json.dumps([window.to_dict()], indent=2), encoding="utf-8")
+
+    args = _Ctx(
+        artifact_dir=toolbox_dir,
+        src_windows_file=src_windows,
+        output_dir=None,
+        capture_id="cap-1",
+        namespace="ns",
+        project="llm_d",
+        job_id="job-1",
+        deployment_id="llmd-abc",
+        mode="standard",
+        sample_ratio=1.0,
+        collector_image="img",
+        instrumentation_roles="vllm",
+        interrupted=False,
+        settle_timeout_seconds=60,
+        max_bundle_bytes=1024 * 1024,
+    )
+    ctx = _Ctx()
+    capture_main.validate_inputs.__wrapped__(args, ctx)
+
+    assert ctx.output_dir == toolbox_dir / "traces"
+    saved_src = toolbox_dir / "src" / "trace-windows.json"
+    assert saved_src.is_file()
+    assert json.loads(saved_src.read_text(encoding="utf-8")) == [window.to_dict()]
+
+    spool = tmp_path / "raw-otlp.jsonl"
+    record = _record("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "llmd-abc-vllm", start_ns=100 * 10**9)
+    spool.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    ctx.local_spool = spool
+
+    capture_main.sanitize_and_publish.__wrapped__(args, ctx)
+    capture_main.write_capture_result.__wrapped__(args, ctx)
+    capture_main.cleanup_raw_spool.__wrapped__(args, ctx)
+
+    assert (toolbox_dir / "traces" / "otlp.jsonl.gz").is_file()
+    assert (toolbox_dir / "traces" / "trace-summary.json").is_file()
+    result = json.loads((toolbox_dir / "traces" / "trace-capture-result.json").read_text())
+    assert result == {"capture_id": "cap-1", "status": "collected", "published": 1}
+
+    bundles = discover_bundles(tmp_path)
+    assert len(bundles) == 1
+    assert bundles[0].test_dir == test_dir
+    assert bundles[0].bundle_dir == toolbox_dir / "traces"

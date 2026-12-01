@@ -1,19 +1,20 @@
 """Capture lifecycle composition for project orchestration.
 
-Resolves tracing settings, deploys the collector, persists benchmark windows,
+Resolves tracing settings, deploys the collector, records benchmark windows,
 captures traces, and removes the collector. Only orchestration calls this:
 it reads project configuration and hands explicit typed inputs to the toolbox
 commands. Shared helpers and toolbox commands never import project
 orchestration.
 
-Benchmark windows are persisted to a file as they are recorded, since the
-capture toolbox command reads them from there.
+Benchmark windows are passed to ``capture_traces`` via a temporary manifest,
+which the toolbox records under its own ``src/`` artifact directory.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import tempfile
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -32,7 +33,6 @@ from projects.cluster.toolbox.cleanup_trace_collector.main import (
 from projects.cluster.toolbox.deploy_trace_collector.main import (
     run as deploy_trace_collector,
 )
-from projects.core.library import env
 
 logger = logging.getLogger(__name__)
 
@@ -49,29 +49,12 @@ class CaptureSession:
 
     identity: CaptureIdentity
     settings: TracingSettings
-    output_root: Path = field(default_factory=Path)
     roles: list[str] = field(default_factory=list)
     windows: list[TraceWindow] = field(default_factory=list)
+    trace_dir: Path | None = None
 
     def add_window(self, window: TraceWindow) -> None:
         self.windows.append(window)
-        self.persist_windows()
-
-    def _windows_path(self) -> Path:
-        return self.output_root / WINDOWS_FILENAME
-
-    def persist_windows(self) -> None:
-        """Persist benchmark windows for the capture toolbox command."""
-        payload = [w.to_dict() for w in self.windows]
-        self._windows_path().parent.mkdir(parents=True, exist_ok=True)
-        self._windows_path().write_text(json.dumps(payload, indent=2), encoding="utf-8")
-
-    def windows_from_disk(self) -> list[TraceWindow]:
-        path = self._windows_path()
-        if not path.is_file():
-            return list(self.windows)
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        return [TraceWindow.from_dict(entry) for entry in raw]
 
 
 def resolve_settings() -> TracingSettings:
@@ -88,9 +71,8 @@ def start_capture(
     project: str,
     namespace: str,
     deployment_id: str,
-    output_root: Path | None = None,
     settings: TracingSettings | None = None,
-    roles: list[str] | None = None,
+    roles: list[str | None] | None = None,
 ) -> CaptureSession:
     """Deploy the collector and return a capture session.
 
@@ -109,13 +91,11 @@ def start_capture(
         namespace=namespace,
         deployment_id=deployment_id,
     )
-    output_root = output_root or env.ARTIFACT_DIR
 
     session = CaptureSession(
         identity=identity,
         settings=settings,
-        output_root=Path(output_root),
-        roles=list(roles or []),
+        roles=[r for r in (roles or []) if r],
     )
     try:
         _deploy_collector(identity, settings)
@@ -170,14 +150,14 @@ def record_window(
     test_id: str,
     start: datetime,
     end: datetime,
-    artifact_dir: Path,
+    artifact_dir: Path | None = None,
 ) -> TraceWindow:
     """Record a benchmark window for a test, in UTC."""
     window = TraceWindow(
         test_id=test_id,
         start=_utc_iso(start),
         end=_utc_iso(end),
-        artifact_dir=str(artifact_dir),
+        artifact_dir=str(artifact_dir) if artifact_dir is not None else "",
         project=session.identity.project,
         namespace=session.identity.namespace,
         deployment_id=session.identity.deployment_id,
@@ -194,28 +174,31 @@ def _utc_iso(value: datetime) -> str:
 
 def capture(session: CaptureSession) -> CollectionStatus:
     """Snapshot, transfer, sanitize, and publish bundles for every window."""
-    windows = session.windows_from_disk()
-    if not windows:
+    if not session.windows:
         logger.info("No trace windows recorded; nothing to capture")
         return CollectionStatus.EMPTY
 
-    capture_traces(
-        namespace=session.identity.namespace,
-        capture_id=session.identity.capture_id,
-        windows_file=str(session.output_root / WINDOWS_FILENAME),
-        output_dir=str(session.output_root),
-        project=session.identity.project,
-        job_id=session.identity.job_id,
-        deployment_id=session.identity.deployment_id,
-        mode=session.settings.mode.value,
-        sample_ratio=session.settings.sample_ratio,
-        collector_image=session.settings.collector_image,
-        instrumentation_roles=",".join(session.roles),
-        settle_timeout_seconds=session.settings.settle_timeout_seconds,
-        max_bundle_bytes=session.settings.max_bundle_bytes,
-    )
+    payload = [w.to_dict() for w in session.windows]
+    with tempfile.TemporaryDirectory(prefix="forge-trace-windows-") as temp_dir:
+        src_windows_file = Path(temp_dir) / WINDOWS_FILENAME
+        src_windows_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        trace_dir = capture_traces(
+            namespace=session.identity.namespace,
+            capture_id=session.identity.capture_id,
+            src_windows_file=str(src_windows_file),
+            project=session.identity.project,
+            job_id=session.identity.job_id,
+            deployment_id=session.identity.deployment_id,
+            mode=session.settings.mode.value,
+            sample_ratio=session.settings.sample_ratio,
+            collector_image=session.settings.collector_image,
+            instrumentation_roles=",".join(session.roles),
+            settle_timeout_seconds=session.settings.settle_timeout_seconds,
+            max_bundle_bytes=session.settings.max_bundle_bytes,
+        )
 
-    result_path = session.output_root / "trace-capture-result.json"
+    session.trace_dir = Path(trace_dir)
+    result_path = session.trace_dir / "trace-capture-result.json"
     if not result_path.is_file():
         raise TracingLifecycleError("capture did not produce a trace-capture-result.json")
     result = json.loads(result_path.read_text(encoding="utf-8"))

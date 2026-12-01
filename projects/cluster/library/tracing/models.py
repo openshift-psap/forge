@@ -188,25 +188,27 @@ class TraceWindow:
     test_id: str
     start: str  # ISO-8601 UTC
     end: str  # ISO-8601 UTC
-    artifact_dir: str
+    artifact_dir: str = ""
     project: str = ""
     namespace: str = ""
     deployment_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "test_id": self.test_id,
             "start": self.start,
             "end": self.end,
-            "artifact_dir": self.artifact_dir,
             "project": self.project,
             "namespace": self.namespace,
             "deployment_id": self.deployment_id,
         }
+        if self.artifact_dir:
+            payload["artifact_dir"] = self.artifact_dir
+        return payload
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> TraceWindow:
-        required = ("test_id", "start", "end", "artifact_dir")
+        required = ("test_id", "start", "end")
         missing = [key for key in required if not data.get(key)]
         if missing:
             raise TracingConfigError(
@@ -216,7 +218,7 @@ class TraceWindow:
             test_id=str(data["test_id"]),
             start=str(data["start"]),
             end=str(data["end"]),
-            artifact_dir=str(data["artifact_dir"]),
+            artifact_dir=str(data.get("artifact_dir") or ""),
             project=str(data.get("project", "")),
             namespace=str(data.get("namespace", "")),
             deployment_id=str(data.get("deployment_id", "")),

@@ -18,8 +18,8 @@ capture is visible.
 
 Can be run standalone:
     ./bin/run_toolbox cluster capture_traces \\
-        --namespace my-ns --capture-id cap-123 --windows-file /path/windows.json \\
-        --output-dir /path/out
+        --namespace my-ns --capture-id cap-123 \\
+        --src-windows-file /path/windows.json
 """
 
 from __future__ import annotations
@@ -86,8 +86,8 @@ class TraceCaptureError(RuntimeError):
 def run(
     namespace: str,
     capture_id: str,
-    windows_file: str | Path,
-    output_dir: str | Path,
+    src_windows_file: str | Path,
+    output_dir: str | Path | None = None,
     *,
     project: str = "",
     job_id: str = "",
@@ -99,15 +99,15 @@ def run(
     settle_timeout_seconds: int = DEFAULT_SETTLE_TIMEOUT_SECONDS,
     max_bundle_bytes: int = DEFAULT_MAX_BUNDLE_BYTES,
     interrupted: bool = False,
-) -> int:
+) -> Path:
     """
     Capture and publish trace bundles for a capture's benchmark windows.
 
     Args:
         namespace: Namespace holding the collector and spool
         capture_id: Capture identity to snapshot
-        windows_file: Persisted JSON manifest of benchmark windows (list of TraceWindow)
-        output_dir: Directory to publish bundles under (the test artifact root)
+        src_windows_file: Input JSON manifest of benchmark windows (list of TraceWindow)
+        output_dir: Directory to store traces under (defaults to ARTIFACT_DIR/traces)
         project: Owning FORGE project name
         job_id: FORGE job / local invocation identity
         deployment_id: Stable serving deployment identity
@@ -119,8 +119,8 @@ def run(
         max_bundle_bytes: Maximum archive size accepted before streaming is enforced
         interrupted: Set when a producer/collector interruption is known
     """
-    execute_tasks(locals())
-    return 0
+    ctx = execute_tasks(locals())
+    return ctx.output_dir
 
 
 def _spool_selector(capture_id: str) -> str:
@@ -200,11 +200,14 @@ def _spool_checksum(namespace: str, pod: str, byte_count: int) -> str:
 
 @task
 def validate_inputs(args, ctx):
-    """Validate inputs and load the persisted benchmark-window manifest."""
-    ctx.output_dir = Path(args.output_dir)
+    """Validate inputs, record the source windows manifest, and resolve output_dir."""
+    ctx.capture_id = args.capture_id
+    ctx.output_dir = (
+        Path(args.output_dir) if args.output_dir is not None else args.artifact_dir / "traces"
+    )
     ctx.output_dir.mkdir(parents=True, exist_ok=True)
 
-    windows_path = Path(args.windows_file)
+    windows_path = Path(args.src_windows_file)
     if not windows_path.is_file():
         raise FileNotFoundError(f"windows manifest not found: {windows_path}")
     try:
@@ -214,8 +217,15 @@ def validate_inputs(args, ctx):
     if not isinstance(raw, list) or not raw:
         raise ValueError("windows manifest must be a non-empty list")
 
+    artifact_dir = getattr(args, "artifact_dir", None)
+    if artifact_dir is not None:
+        src_dir = Path(artifact_dir) / "src"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        saved_windows = src_dir / "trace-windows.json"
+        if windows_path.resolve() != saved_windows.resolve():
+            shutil.copy2(windows_path, saved_windows)
+
     ctx.windows = [TraceWindow.from_dict(entry) for entry in raw]
-    ctx.capture_id = args.capture_id
     ctx.namespace = args.namespace
     ctx.project = args.project
     ctx.job_id = args.job_id
@@ -601,6 +611,10 @@ def _partition_spool(ctx, sanitized_path: Path, assignment) -> dict[str, Path]:
 
 
 def _bundle_dir(ctx, window: TraceWindow) -> Path:
+    if not window.artifact_dir:
+        if len(ctx.windows) == 1:
+            return ctx.output_dir
+        return ctx.output_dir / window.test_id
     test_dir = Path(window.artifact_dir)
     if not test_dir.is_absolute():
         test_dir = ctx.output_dir / test_dir
@@ -806,13 +820,20 @@ def write_capture_result(args, ctx):
     """Write the capture result even when publication failed."""
     if getattr(ctx, "local_spool", None) and ctx.local_spool.exists():
         ctx.local_spool.unlink(missing_ok=True)
+    output_dir = getattr(ctx, "output_dir", None)
+    if output_dir is None:
+        artifact_dir = getattr(args, "artifact_dir", None)
+        if artifact_dir is None:
+            return "No output directory available for capture result"
+        output_dir = Path(artifact_dir) / "traces"
+        output_dir.mkdir(parents=True, exist_ok=True)
     status = getattr(ctx, "status", None)
     result = {
-        "capture_id": ctx.capture_id,
+        "capture_id": getattr(ctx, "capture_id", None) or getattr(args, "capture_id", ""),
         "status": status.value if isinstance(status, CollectionStatus) else "failed",
         "published": getattr(ctx, "published", 0),
     }
-    write_json(ctx.output_dir / "trace-capture-result.json", result)
+    write_json(output_dir / "trace-capture-result.json", result)
     return "Wrote capture result"
 
 

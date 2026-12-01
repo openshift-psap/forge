@@ -86,7 +86,6 @@ def _start_trace_capture(*, deployment_name: str, namespace: str):
         project="rhaiis",
         namespace=namespace,
         deployment_id=deployment_name,
-        output_root=env.ARTIFACT_DIR,
         settings=settings,
         # Only standard vLLM is validated end-to-end for this project.
         roles=["vllm"],

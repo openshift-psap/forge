@@ -17,7 +17,7 @@ serving pods --OTLP--> OTel Collector --native file exporter--> sanitized
                                                                     |
                         capture toolbox drains/transfers/partitions per test
                                                                     |
-                        <test dir>/traces/otlp.jsonl.gz + trace-summary.json
+                        <NNN__capture_traces>/traces/otlp.jsonl.gz + trace-summary.json
                                                                     |
                         Caliper export: OTLP/JSON -> POST /v1/traces ->
                         link traces to the owning (child) MLflow run -> receipt
@@ -135,15 +135,20 @@ receive only explicit typed inputs.
 ```text
 <test directory>/                      # written by the test phase only
   __caliper_test_metadata__.yaml
-  traces/
-    otlp.jsonl.gz                      # sanitized native OTLP archive
-    trace-summary.json                 # identity, config, time, data, quality, status
+  <NNN__capture_traces>/
+    src/
+      trace-windows.json               # input benchmark windows
+    traces/
+      otlp.jsonl.gz                    # sanitized native OTLP archive
+      trace-summary.json               # identity, config, time, data, quality, status
+      trace-capture-result.json        # capture status summary
+    task.log
 
 <NNN__postprocessing>/reports/<test directory>/tracing/
   trace_distribution_report.html       # listed in the reports index and notification
   trace_report.json
 
-<export step directory>/trace_export_receipts/<test directory>/traces/
+<export step directory>/trace_export_receipts/<bundle directory>/
   mlflow-export.json                   # resumable native-export receipt
 ```
 

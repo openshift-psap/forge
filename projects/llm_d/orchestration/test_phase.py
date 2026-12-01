@@ -414,7 +414,6 @@ def _start_trace_capture(deployment_id: str, *, manifest_path: Path):
         project="llm_d",
         namespace=namespace,
         deployment_id=deployment_id,
-        output_root=env.ARTIFACT_DIR,
         settings=settings,
         roles=tracing_adapter.instrumentation_roles(manifest),
     )
@@ -454,7 +453,6 @@ def _capture_traces_finalizer(
             test_id=_current_test_id(),
             start=start_time,
             end=end_time,
-            artifact_dir=env.ARTIFACT_DIR,
         )
         status = lifecycle.capture(session)
     except Exception as exc:

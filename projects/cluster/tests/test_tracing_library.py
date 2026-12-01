@@ -488,7 +488,6 @@ def test_failed_collector_deploy_removes_the_collector(monkeypatch, tmp_path, er
             project="llm_d",
             namespace="ns",
             deployment_id="dep",
-            output_root=tmp_path,
             settings=TracingSettings(mode=TracingMode.STANDARD),
         )
 
@@ -496,7 +495,7 @@ def test_failed_collector_deploy_removes_the_collector(monkeypatch, tmp_path, er
     assert [identity.capture_id for identity in cleaned] == ["cap"]
 
 
-def test_failed_cleanup_keeps_the_deploy_error(monkeypatch, tmp_path):
+def test_failed_cleanup_keeps_the_deploy_error(monkeypatch):
     """A cleanup failure is notified; the caller still sees why the collector did not start."""
     from projects.cluster.library.tracing import lifecycle
     from projects.cluster.library.tracing.models import TracingSettings
@@ -522,11 +521,72 @@ def test_failed_cleanup_keeps_the_deploy_error(monkeypatch, tmp_path):
             project="llm_d",
             namespace="ns",
             deployment_id="dep",
-            output_root=tmp_path,
             settings=TracingSettings(mode=TracingMode.STANDARD),
         )
 
     assert notifications == ["tracing-cleanup-failed"]
+
+
+def test_lifecycle_capture_uses_toolbox_trace_dir_and_keeps_test_dir_clean(monkeypatch, tmp_path):
+    """Capture passes a temporary src_windows_file, leaves output_dir unset, and reads trace_dir."""
+    import json
+    from datetime import UTC, datetime
+    from pathlib import Path
+
+    from projects.cluster.library.tracing import lifecycle
+    from projects.cluster.library.tracing.models import (
+        CaptureIdentity,
+        CollectionStatus,
+        TracingSettings,
+    )
+
+    session = lifecycle.CaptureSession(
+        identity=CaptureIdentity(
+            job_id="job-1",
+            capture_id="cap-1",
+            project="llm_d",
+            namespace="ns",
+            deployment_id="dep",
+        ),
+        settings=TracingSettings(mode=TracingMode.STANDARD, sample_ratio=0.5),
+        roles=["vllm"],
+    )
+    lifecycle.record_window(
+        session,
+        test_id="001__llmd__short",
+        start=datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC),
+        end=datetime(2026, 1, 1, 0, 1, 0, tzinfo=UTC),
+    )
+
+    test_dir = tmp_path / "001__llmd__short"
+    test_dir.mkdir()
+    toolbox_dir = test_dir / "009__capture_traces"
+    captured_call: dict = {}
+
+    def fake_capture_traces(**kwargs):
+        captured_call.update(kwargs)
+        src_file = Path(kwargs["src_windows_file"])
+        captured_call["windows_payload"] = json.loads(src_file.read_text(encoding="utf-8"))
+        trace_dir = toolbox_dir / "traces"
+        trace_dir.mkdir(parents=True)
+        (trace_dir / "trace-capture-result.json").write_text(
+            json.dumps({"capture_id": "cap-1", "status": "collected", "published": 1}),
+            encoding="utf-8",
+        )
+        return trace_dir
+
+    monkeypatch.setattr(lifecycle, "capture_traces", fake_capture_traces)
+
+    status = lifecycle.capture(session)
+
+    assert status is CollectionStatus.COLLECTED
+    assert session.trace_dir == toolbox_dir / "traces"
+    assert "output_dir" not in captured_call
+    assert isinstance(captured_call["src_windows_file"], str)
+    assert captured_call["windows_payload"][0]["test_id"] == "001__llmd__short"
+    assert "artifact_dir" not in captured_call["windows_payload"][0]
+    assert not Path(captured_call["src_windows_file"]).exists()
+    assert [p.name for p in test_dir.iterdir()] == ["009__capture_traces"]
 
 
 @pytest.mark.parametrize(
