@@ -16,7 +16,10 @@ Covers:
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
+
+import yaml
 
 from projects.caliper.engine.file_export.censoring import (
     ArtifactCensor,
@@ -31,6 +34,8 @@ from projects.caliper.engine.file_export.censoring_rules import (
     KEYWORD_PATTERNS,
     matches_sensitive_filename,
 )
+from projects.caliper.orchestration.censoring import retrieve_vault_secrets
+from projects.core.library import vault
 
 # ---------------------------------------------------------------------------
 # _merge_overlapping_spans
@@ -727,3 +732,95 @@ class TestEndToEndDirectoryCensoring:
         content = f.read_text()
         assert "test123" not in content
         assert "über cool" in content
+
+
+# ---------------------------------------------------------------------------
+# retrieve_vault_secrets (orchestration-level)
+# ---------------------------------------------------------------------------
+
+
+class TestRetrieveVaultSecrets:
+    """Vault secret discovery for censoring.
+
+    Censoring must cover every vault mounted in the CI job (the fjob
+    secretRefs), not only the vaults the current step initialized.
+    """
+
+    ENV_KEY = "MYVAULT_SECRET_PATH"
+
+    @staticmethod
+    def _make_vault_manager(vaults_dir: Path) -> vault.VaultManager:
+        """Build a hermetic VaultManager with a single vault definition."""
+        vaults_dir.mkdir(parents=True, exist_ok=True)
+        (vaults_dir / "myvault.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "env_key": TestRetrieveVaultSecrets.ENV_KEY,
+                    "description": "Vault mounted in the CI job via secretRefs",
+                    "content": {
+                        "token": {"description": "A sensible token"},
+                        "endpoint": {
+                            "description": "A non-sensible endpoint",
+                            "sensible": False,
+                        },
+                    },
+                }
+            )
+        )
+        return vault.VaultManager(vaults_dir)
+
+    def test_uninitialized_vault_still_censored(self, monkeypatch, tmp_path, caplog):
+        """A vault mounted (env var set, secret dir on disk) but not initialized by
+        the current step still contributes its sensible content to the censoring set."""
+        secret_dir = tmp_path / "mounted"
+        secret_dir.mkdir()
+        (secret_dir / "token").write_text("hf_fake_token_VALUE")
+        (secret_dir / "endpoint").write_text("https://example.com")
+        monkeypatch.setenv(self.ENV_KEY, str(secret_dir))
+
+        manager = self._make_vault_manager(tmp_path / "vaults")
+        monkeypatch.setattr(vault, "_vault_manager", manager)
+        assert manager._initialized_vaults == set()  # the step did not request this vault
+
+        with caplog.at_level(logging.WARNING):
+            secrets, mapping, _ = retrieve_vault_secrets(verbose=True)
+
+        assert "hf_fake_token_VALUE" in secrets
+        assert mapping["hf_fake_token_VALUE"] == "myvault/token"
+        assert not [r for r in caplog.records if "Invalid vault" in r.getMessage()]
+
+    def test_genuinely_missing_content_warns(self, monkeypatch, tmp_path, caplog):
+        """When the content file is really absent from the mounted vault, the
+        (missing) warning must fire and the vault contributes nothing."""
+        secret_dir = tmp_path / "mounted"
+        secret_dir.mkdir()
+        monkeypatch.setenv(self.ENV_KEY, str(secret_dir))
+
+        manager = self._make_vault_manager(tmp_path / "vaults")
+        monkeypatch.setattr(vault, "_vault_manager", manager)
+
+        with caplog.at_level(logging.WARNING):
+            secrets, _, _ = retrieve_vault_secrets()
+
+        assert secrets == set()
+        assert any(
+            "Invalid vault found: myvault token (missing)" in r.getMessage() for r in caplog.records
+        )
+
+    def test_empty_content_warns(self, monkeypatch, tmp_path, caplog):
+        """An empty content file is reported as invalid and contributes nothing."""
+        secret_dir = tmp_path / "mounted"
+        secret_dir.mkdir()
+        (secret_dir / "token").write_text("   \n")
+        monkeypatch.setenv(self.ENV_KEY, str(secret_dir))
+
+        manager = self._make_vault_manager(tmp_path / "vaults")
+        monkeypatch.setattr(vault, "_vault_manager", manager)
+
+        with caplog.at_level(logging.WARNING):
+            secrets, _, _ = retrieve_vault_secrets()
+
+        assert secrets == set()
+        assert any(
+            "Invalid vault found: myvault token (empty)" in r.getMessage() for r in caplog.records
+        )
