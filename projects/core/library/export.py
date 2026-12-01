@@ -23,7 +23,7 @@ from projects.caliper.orchestration.export import (
 )
 from projects.caliper.orchestration.postprocess import POSTPROCESS_STATUS_FILENAME
 from projects.core.library import ci as ci_lib
-from projects.core.library import config, env, run
+from projects.core.library import config, env
 from projects.core.library.ci import ExitCategory
 from projects.core.library.export_notifications import (
     BackendResult,
@@ -35,6 +35,7 @@ from projects.core.library.export_notifications import (
     _create_mlflow_url,
     send_completion_notifications,
 )
+from projects.core.library.fournos_status import patch_fjob_status
 
 logger = logging.getLogger(__name__)
 
@@ -54,70 +55,24 @@ def _update_fjob_export_status(status: ExportStatus):
     if not env.running_inside_fournos():
         return
 
-    # Unset KUBECONFIG to use the pod SA access
-    original_kubeconfig = os.environ.get("KUBECONFIG")
-    if "KUBECONFIG" in os.environ:
-        del os.environ["KUBECONFIG"]
-
     try:
-        import json
-
         fjob_name = os.environ["FJOB_NAME"]
         namespace = os.environ["FOURNOS_WORKLOAD_NAMESPACE"]
-
-        # Get current fjob status
-        get_cmd = f"oc get fjob/{fjob_name} -n {namespace} -ojson"
-        result = run.run(get_cmd, capture_stdout=True, check=False)
-
-        if result.returncode != 0:
-            logger.warning(f"Failed to get fjob/{fjob_name}")
-            return
-
-        fjob_data = json.loads(result.stdout)
-
-        # Initialize status.engine.status if it doesn't exist
-        if "status" not in fjob_data:
-            fjob_data["status"] = {}
-        if "engineStatus" not in fjob_data["status"]:
-            fjob_data["status"]["engineStatus"] = {}
-        if "forge" not in fjob_data["status"]["engineStatus"]:
-            fjob_data["status"]["engineStatus"]["forge"] = {}
-        if "status" not in fjob_data["status"]["engineStatus"]["forge"]:
-            fjob_data["status"]["engineStatus"]["forge"]["status"] = {}
-
-        # Update with export-artifacts status
-        fjob_data["status"]["engineStatus"]["forge"]["exportArtifacts"] = status.to_dict()
-
-        # Patch the fjob
-        patch_data = {"status": fjob_data["status"]}
-        patch_cmd = f"oc patch fjob/{fjob_name} -n {namespace} --type=merge --subresource=status -p '{json.dumps(patch_data)}'"
-
-        patch_result = run.run(patch_cmd, check=False)
-        if patch_result.returncode == 0:
-            logger.info(f"Updated fjob/{fjob_name} status with export artifacts status")
-
-            # Save a copy of the updated fjob to metadata directory
-            try:
-                metadata_dir = ci_lib.get_ci_metadata_dir_location()
-                fournos_fjob_path = metadata_dir / "fournos_fjob.yaml"
-                fournos_fjob_path.parent.mkdir(parents=True, exist_ok=True)
-
-                with open(fournos_fjob_path, "w", encoding="utf-8") as f:
-                    yaml.dump(fjob_data, f, indent=2, default_flow_style=False)
-
-                logger.info(f"Saved updated fjob copy to {fournos_fjob_path}")
-
-            except Exception as e:
-                logger.warning(f"Failed to save fjob copy to metadata directory: {e}")
-        else:
-            logger.warning(f"Failed to update fjob status: {patch_cmd}")
-
-    except Exception as e:
-        logger.warning(f"Failed to update fjob status: {e}")
-    finally:
-        # Restore KUBECONFIG if it was set
-        if original_kubeconfig is not None:
-            os.environ["KUBECONFIG"] = original_kubeconfig
+        fjob_data = patch_fjob_status(
+            fjob_name,
+            namespace,
+            {"status": {"engineStatus": {"forge": {"exportArtifacts": status.to_dict()}}}},
+            action="publish artifact export",
+            return_job=True,
+        )
+        fournos_fjob_path = ci_lib.get_ci_metadata_dir_location() / "fournos_fjob.yaml"
+        fournos_fjob_path.parent.mkdir(parents=True, exist_ok=True)
+        fournos_fjob_path.write_text(yaml.safe_dump(fjob_data), encoding="utf-8")
+    except Exception:
+        logger.exception("Could not publish Fournos artifact export status")
+        ci_lib.add_notification_file(
+            "fournos-export-status", "Could not publish Fournos artifact export status."
+        )
 
 
 def _process_caliper_postprocess_status(
@@ -239,7 +194,6 @@ def _inject_fournos_job_tags():
 def run_caliper_orchestration_export(
     *, artifact_dir: Path, disable_censoring: bool = False, disable_file_export: bool = False
 ):
-
     # Use FJOB_NAME as fallback for mlflow run_name if not configured
     run_name = config.project.get_config(
         "caliper.export.backend.mlflow.config.run_name", None, print=False, warn=False

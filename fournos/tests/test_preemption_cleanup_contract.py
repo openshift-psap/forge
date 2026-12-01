@@ -16,16 +16,23 @@ TASK_PATH = FORGE_ROOT / "fournos/gitops/base/workflows/task-forge-step.yaml"
 
 
 @pytest.mark.parametrize(
-    ("project", "pod_remains", "expected_result"),
+    ("project", "test_started", "preflight_proof", "pod_remains", "expected_result"),
     [
-        ("rhaiis", False, True),
-        ("rhaiis", True, False),
-        ("llm_d", True, False),
-        (None, False, False),  # PR-checkout runs have no cleanup contract.
+        ("rhaiis", False, False, False, True),
+        ("rhaiis", False, False, True, False),
+        ("rhaiis", True, False, False, False),
+        ("rhaiis", True, True, False, True),  # Interrupted before deploying resources.
+        ("llm_d", False, False, True, False),
+        (None, False, False, False, False),  # PR-checkout runs have no cleanup contract.
     ],
 )
 def test_shared_post_cleanup_result_requires_verified_rhaiis_resources(
-    tmp_path: Path, project: str | None, pod_remains: bool, expected_result: bool
+    tmp_path: Path,
+    project: str | None,
+    test_started: bool,
+    preflight_proof: bool,
+    pod_remains: bool,
+    expected_result: bool,
 ) -> None:
     task = yaml.safe_load(TASK_PATH.read_text())
     script = next(
@@ -45,9 +52,14 @@ def test_shared_post_cleanup_result_requires_verified_rhaiis_resources(
             "fournos.dev/preemption-cleanup-project": project,
             "fournos.dev/preemption-cleanup-task": "04-post-cleanup",
         }
-    (tmp_path / "pipelinerun.json").write_text(
-        json.dumps({"metadata": {"annotations": annotations}}), encoding="utf-8"
-    )
+    children = [{"kind": "TaskRun", "pipelineTaskName": "03-test"}] if test_started else []
+    pipeline_run = {
+        "metadata": {"annotations": annotations},
+        "status": {"childReferences": children},
+    }
+    (tmp_path / "pipelinerun.json").write_text(json.dumps(pipeline_run), encoding="utf-8")
+    if preflight_proof:
+        (tmp_path / ".rhaiis-no-target-resources").touch()
     kubeconfig = tmp_path / "kubeconfig"
     kubeconfig.touch()
     fake_oc = fake_bin / "oc"
@@ -55,6 +67,7 @@ def test_shared_post_cleanup_result_requires_verified_rhaiis_resources(
         """#!/bin/sh
 case "$2" in
     pipelinerun/example-job) cat "$FAKE_PIPELINERUN_JSON" ;;
+    pipelineruns.tekton.dev/example-job) exit 1 ;;
     pod)
         if [ "$FAKE_POD_REMAINS" = 1 ]; then
             printf 'pod/example-job-gpu\\n'

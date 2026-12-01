@@ -24,7 +24,9 @@ def delete_inference_service(args, context):
         "-n",
         args.namespace,
         "--ignore-not-found",
-        check=False,
+        "--cascade=foreground",
+        "--wait=true",
+        "--timeout=240s",
     )
     return f"Deleted InferenceService {args.name}"
 

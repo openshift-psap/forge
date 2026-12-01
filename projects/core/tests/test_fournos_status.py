@@ -84,3 +84,28 @@ def test_patch_fjob_status_is_skipped_outside_fournos(monkeypatch) -> None:
     monkeypatch.setattr(fournos_status.run, "run", fail_if_called)
 
     fournos_status.patch_fjob_relevant_deployments("", "psap-automation", None)
+
+
+def test_artifact_export_sends_a_narrow_patch_and_saves_updated_job(monkeypatch, tmp_path) -> None:
+    from projects.core.library import export
+
+    _enable_fournos(monkeypatch)
+    monkeypatch.setenv("FJOB_NAME", "rhaiis-job")
+    monkeypatch.setenv("FOURNOS_WORKLOAD_NAMESPACE", "psap-automation")
+    monkeypatch.setattr(export.ci_lib, "get_ci_metadata_dir_location", lambda: tmp_path)
+    artifacts = {"url": "https://example.test/artifacts"}
+    job = {"status": {"phase": "Running"}}
+
+    def fake_run(command, **kwargs):
+        args = shlex.split(command)
+        assert args[:3] == ["oc", "patch", "fournosjob"]
+        assert json.loads(args[args.index("-p") + 1]) == {
+            "status": {"engineStatus": {"forge": {"exportArtifacts": artifacts}}}
+        }
+        assert kwargs["capture_stdout"]
+        return SimpleNamespace(returncode=0, stdout=json.dumps(job))
+
+    monkeypatch.setattr(fournos_status.run, "run", fake_run)
+    export._update_fjob_export_status(SimpleNamespace(to_dict=lambda: artifacts))
+
+    assert (tmp_path / "fournos_fjob.yaml").read_text() == "status:\n  phase: Running\n"

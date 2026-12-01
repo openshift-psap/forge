@@ -1,4 +1,4 @@
-"""Publish active deployment references on FournosJob status."""
+"""Publish Forge updates on FournosJob status."""
 
 from __future__ import annotations
 
@@ -32,8 +32,25 @@ def patch_fjob_relevant_deployments(
     reference: dict | None,
 ) -> None:
     """Patch only the Forge deployment reference in FournosJob status."""
+    patch_fjob_status(
+        job_name,
+        namespace,
+        relevant_deployments_status_patch(reference),
+        action="clear" if reference is None else "publish",
+    )
+
+
+def patch_fjob_status(
+    job_name: str,
+    namespace: str,
+    patch: dict,
+    *,
+    action: str,
+    return_job: bool = False,
+) -> dict | None:
+    """Send a narrow status patch to the management cluster."""
     if not env.running_inside_fournos():
-        return
+        return None
 
     if not job_name:
         raise ValueError("FournosJob name is required")
@@ -48,13 +65,15 @@ def patch_fjob_relevant_deployments(
         "--type=merge",
         "--subresource=status",
         "-p",
-        json.dumps(relevant_deployments_status_patch(reference)),
+        json.dumps(patch),
     ]
+    if return_job:
+        command.extend(["-o", "json"])
     management_env = {key: value for key, value in os.environ.items() if key != "KUBECONFIG"}
-    action = "clear" if reference is None else "publish"
     result = run.run(
         shlex.join(command),
         check=False,
+        capture_stdout=return_job,
         capture_stderr=True,
         timeout=10,
         env=management_env,
@@ -62,8 +81,9 @@ def patch_fjob_relevant_deployments(
 
     if result.returncode != 0:
         raise RuntimeError(
-            f"Could not {action} deployment reference on FournosJob {job_name} "
+            f"Could not {action} status on FournosJob {job_name} "
             f"(exit={result.returncode}): {(result.stderr or '').strip()[:500]}"
         )
 
-    logger.info("%s deployment reference on FournosJob %s", action.title(), job_name)
+    logger.info("%s status on FournosJob %s", action.title(), job_name)
+    return json.loads(result.stdout) if return_job else None

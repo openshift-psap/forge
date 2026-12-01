@@ -13,6 +13,7 @@ from projects.guidellm.toolbox.run_guidellm_benchmark import main as guidellm
 from projects.rhaiis.orchestration import prepare_rhaiis, verify_cleanup
 
 FJOB = "forge-rhaiis-233319"
+KSERVE_TYPES = "\n".join(verify_cleanup.KSERVE_RESOURCES.values())
 
 
 def test_job_resources_selects_only_explicit_fjob_label(monkeypatch) -> None:
@@ -44,6 +45,8 @@ def test_job_cleanup_propagates_delete_errors(monkeypatch) -> None:
     monkeypatch.setattr(prepare_rhaiis.runtime_config, "get_namespace", lambda: "test-ns")
 
     def fail_delete(*args, **kwargs):
+        if args[0] == "api-resources":
+            return SimpleNamespace(stdout=KSERVE_TYPES)
         if args[0] == "delete":
             raise subprocess.CalledProcessError(1, ["oc", *args])
         return SimpleNamespace(stdout="inferenceservice.serving.kserve.io/model-233319\n")
@@ -60,6 +63,8 @@ def test_job_cleanup_refuses_success_when_resource_remains(monkeypatch) -> None:
     deletes = []
 
     def fake_oc(*args, **kwargs):
+        if args[0] == "api-resources":
+            return SimpleNamespace(stdout=KSERVE_TYPES)
         if args[0] == "delete":
             deletes.append(args)
             return SimpleNamespace(stdout="")
@@ -82,6 +87,8 @@ def test_job_cleanup_completes_after_labelled_resource_disappears(monkeypatch) -
     present = {"inferenceservice.serving.kserve.io/model-233319"}
 
     def fake_oc(*args, **kwargs):
+        if args[0] == "api-resources":
+            return SimpleNamespace(stdout=KSERVE_TYPES)
         if args[0] == "delete":
             present.discard(args[1])
             return SimpleNamespace(stdout="")
@@ -93,6 +100,26 @@ def test_job_cleanup_completes_after_labelled_resource_disappears(monkeypatch) -
     prepare_rhaiis.cleanup()
 
     assert not present
+
+
+def test_cleanup_waits_for_copy_pod_before_deleting_pvc_owner(monkeypatch) -> None:
+    remaining = {"deployment": "deployment/model", "pod": "pod/bench-copy", "job": "job/bench"}
+    deleted = []
+
+    def fake_oc(command, *args, **kwargs):
+        if command == "delete":
+            resource = args[0]
+            kind = resource.split("/", 1)[0]
+            del remaining[kind]
+            deleted.append(resource)
+            return SimpleNamespace(stdout="")
+        return SimpleNamespace(stdout=remaining.get(args[0], ""))
+
+    monkeypatch.setattr(prepare_rhaiis, "oc", fake_oc)
+
+    prepare_rhaiis._delete_job_resources("test-ns", FJOB)
+
+    assert deleted == ["deployment/model", "pod/bench-copy", "job/bench"]
 
 
 def test_guidellm_fjob_label_reaches_job_pods() -> None:
@@ -183,7 +210,7 @@ def test_stable_verifier_catches_old_pr_job_with_truncated_suffix(monkeypatch, t
     job_name = "guidellm-bench-long-workload-long-model-name"
     _write_manifest(tmp_path, "guidellm-job.yaml", "Job", job_name)
 
-    def fake_oc_names(*args):
+    def fake_oc_names(*args, **kwargs):
         if args[:3] == ("get", "pod", "-n"):
             return [f"pod/{job_name}-abcde"]
         return []
@@ -192,6 +219,44 @@ def test_stable_verifier_catches_old_pr_job_with_truncated_suffix(monkeypatch, t
 
     with pytest.raises(RuntimeError, match="pod"):
         verify_cleanup.verify_cleanup(tmp_path, FJOB)
+
+
+def test_stable_verifier_waits_for_terminating_kserve_descendant(monkeypatch, tmp_path) -> None:
+    _write_manifest(tmp_path, "inferenceservice.yaml", "InferenceService", "model")
+    waiting_pods = ["pod/model-predictor-abc"]
+    waits = []
+
+    def fake_oc_names(*args, **kwargs):
+        if args[0] == "api-resources":
+            return list(verify_cleanup.KSERVE_RESOURCES.values())
+        if args[:3] == ("get", "pod", "-n"):
+            return list(waiting_pods)
+        if args[0] == "wait":
+            waits.append(args)
+            waiting_pods.clear()
+        return []
+
+    monkeypatch.setattr(verify_cleanup, "_oc_names", fake_oc_names)
+
+    verify_cleanup.verify_cleanup(tmp_path, FJOB)
+
+    assert waits == [
+        ("wait", "--for=delete", "--timeout=150s", "-n", "test-ns", "pod/model-predictor-abc")
+    ]
+
+
+def test_stable_verifier_accepts_standalone_analysis_without_kserve(monkeypatch, tmp_path) -> None:
+    test_dir = tmp_path / "03__test"
+    test_dir.mkdir()
+    (tmp_path / verify_cleanup.NO_TARGET_RESOURCES_MARKER).touch()
+
+    def fake_oc_names(*args):
+        assert args[1] not in verify_cleanup.KSERVE_RESOURCES
+        return []
+
+    monkeypatch.setattr(verify_cleanup, "_oc_names", fake_oc_names)
+
+    verify_cleanup.verify_cleanup(tmp_path, FJOB, test_started=True)
 
 
 def test_stable_verifier_passes_when_manifest_resources_are_gone(monkeypatch, tmp_path) -> None:

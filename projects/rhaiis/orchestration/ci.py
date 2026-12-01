@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 
 import logging
+import os
 import types
+from pathlib import Path
 
 import click
 import prepare_rhaiis
@@ -17,6 +19,7 @@ from projects.core.library import env, vault
 from projects.core.library.ci import ensure_kubeconfig_works
 from projects.core.library.export import caliper_export_entrypoint
 from projects.rhaiis.orchestration import runtime_config
+from projects.rhaiis.orchestration.verify_cleanup import NO_TARGET_RESOURCES_MARKER
 
 logger = logging.getLogger(__name__)
 
@@ -111,9 +114,10 @@ def post_cleanup(ctx):
 @click.pass_context
 @ci_lib.safe_ci_entrypoint
 def preflight(ctx) -> int:
-    """Preflight check phase - Validate that the cluster if ready for testing."""
-
-    logger.info("Nothing so far for the preflight check")
+    """Record that the test has yet to create target workloads."""
+    shared_artifacts = os.environ.get("ARTIFACT_BASE_DIR")
+    if env.running_inside_fournos() and shared_artifacts:
+        (Path(shared_artifacts) / NO_TARGET_RESOURCES_MARKER).touch()
 
     return 0
 

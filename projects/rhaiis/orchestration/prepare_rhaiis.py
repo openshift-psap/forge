@@ -3,20 +3,10 @@ import os
 
 from projects.core.dsl.utils.k8s import oc
 from projects.rhaiis.orchestration import runtime_config
+from projects.rhaiis.orchestration.verify_cleanup import KSERVE_API_GROUP, cleanup_resource_types
 
 logger = logging.getLogger(__name__)
 FOURNOS_JOB_LABEL = "fournos.dev/job-name"
-JOB_RESOURCE_TYPES = (
-    "inferenceservice",
-    "servingruntime",
-    "job",
-    "pod",
-    "pvc",
-    "deployment",
-    "replicaset",
-    "service",
-    "secret",
-)
 
 
 def prepare():
@@ -65,7 +55,12 @@ def _job_resources(resource_type: str, ns: str, fjob: str) -> list[str]:
 
 
 def _delete_job_resources(ns: str, fjob: str) -> None:
-    for resource_type in JOB_RESOURCE_TYPES:
+    discovery = oc(
+        "api-resources", f"--api-group={KSERVE_API_GROUP}", "-o", "name", log_stdout=False
+    )
+    resource_types = cleanup_resource_types(discovery.stdout.splitlines())
+    # Delete standalone Pods before waiting on Jobs that own their PVCs.
+    for resource_type in resource_types:
         for name in _job_resources(resource_type, ns, fjob):
             oc(
                 "delete",
@@ -81,7 +76,7 @@ def _delete_job_resources(ns: str, fjob: str) -> None:
 
     remaining = {
         resource_type: len(resources)
-        for resource_type in JOB_RESOURCE_TYPES
+        for resource_type in resource_types
         if (resources := _job_resources(resource_type, ns, fjob))
     }
     if remaining:

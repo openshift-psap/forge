@@ -12,6 +12,7 @@ from projects.core.library import env
 from projects.core.library.fournos_status import patch_fjob_relevant_deployments
 from projects.core.library.postprocess import create_test_metadata, run_and_postprocess
 from projects.rhaiis.orchestration import runtime_config
+from projects.rhaiis.orchestration.verify_cleanup import NO_TARGET_RESOURCES_MARKER
 from projects.rhaiis.postprocess.csv_dashboard import serialize_env_vars
 
 logger = logging.getLogger(__name__)
@@ -193,7 +194,7 @@ def _run_test(
                     f"rhaiis.run-uuid={run_uuid}",
                     "--overwrite",
                 ],
-                check=False,
+                check=True,
                 capture_output=True,
                 timeout=10,
                 env=mgmt_env,
@@ -305,6 +306,9 @@ def _run_test(
         _write_manifest(sr_manifest, sr_file)
         _write_manifest(isvc_manifest, isvc_file)
 
+        shared_artifacts = os.environ.get("ARTIFACT_BASE_DIR")
+        if fjob_name and shared_artifacts:
+            (Path(shared_artifacts) / NO_TARGET_RESOURCES_MARKER).unlink(missing_ok=True)
         deploy_kserve_isvc(
             namespace=namespace,
             servingruntime_file=str(sr_file),

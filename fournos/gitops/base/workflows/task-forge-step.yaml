@@ -91,7 +91,7 @@ spec:
         fi
         PREEMPTION_CLEANUP_TASK=""
         PREEMPTION_CLEANUP_PROJECT=""
-        if [[ "$TASK_SERVICE_ACCOUNT" == fournos-pipeline-readonly ]]; then
+        if [[ "$TASK_SERVICE_ACCOUNT" == fournos-pipeline ]]; then
           # Fournos snapshots the contract onto the PipelineRun only for a
           # deployed-image run. Check it before any PR source can be used.
           pipeline_run_json=$(oc get "pipelinerun/$FJOB_NAME" -n "$FOURNOS_WORKLOAD_NAMESPACE" -o json)
@@ -136,6 +136,12 @@ spec:
             KUBECONFIG|TARGET_KUBECONFIG|KUBECONFIG_SECRET_PARAM|FJOB_NAME|FOURNOS_WORKLOAD_NAMESPACE|FOURNOS_STEP|FOURNOS_STEP_NAME|CLUSTERLESS_MODE|ARTIFACT_BASE_DIR|ARTIFACT_DIR|FORGE_HOME|PATH|HOME|FOURNOS_SECRETS|FOURNOS_CI|FORGE_PROJECT|TASK_SERVICE_ACCOUNT|PREEMPTION_CLEANUP_TASK|PREEMPTION_CLEANUP_PROJECT|PSAP_FORGE_WAIT_FOR_STEP|PSAP_FORGE_ALWAYS_SEND_NOTIFICATION)
               echo "ERROR: spec.env cannot override Forge control variable $var_name"
               exit 1
+              ;;
+            BASH_ENV|LD_PRELOAD|PYTHONPATH|PYTHONSTARTUP)
+              if [[ -n "$PREEMPTION_CLEANUP_TASK" ]]; then
+                echo "ERROR: spec.env cannot override $var_name on a cleanup-verified PipelineRun"
+                exit 1
+              fi
               ;;
           esac
           local value=$(cat "$ARTIFACT_DIR/fournos_fjob.yaml" | yq -r ".spec.env.${var_name}")
@@ -215,20 +221,11 @@ spec:
         if [[ "$contract_project" != rhaiis || "$contract_task" != 04-post-cleanup ]]; then
           exit 0
         fi
-        unset pipeline_run_json
 
-        # PipelineRun status is held by the hub and cannot be changed by the
-        # PR's container. It tells the verifier whether the test Task started
-        # even if PR code removed the shared artifact directory.
-        if ! test_task_ref=$(oc get "pipelineruns.tekton.dev/$FJOB_NAME" -n "$FOURNOS_WORKLOAD_NAMESPACE" \
-          -o jsonpath='{.status.childReferences[?(@.pipelineTaskName=="03-test")].name}' 2>/dev/null); then
-          echo "Could not inspect test Task status; no cleanup result emitted"
-          exit 0
-        fi
-        test_started=false
-        if [[ -n "$test_task_ref" ]]; then
-          test_started=true
-        fi
+        # Record whether Tekton created the test TaskRun even if its artifact
+        # directory is missing.
+        test_started=$(jq -r 'any(.status.childReferences[]?; .pipelineTaskName == "03-test")' <<< "$pipeline_run_json")
+        unset pipeline_run_json
 
         if [[ "$KUBECONFIG_SECRET_PARAM" == fournos-clusterless-placeholder || ! -f "$TARGET_KUBECONFIG" ]]; then
           echo "RHAIIS cleanup verification requires the target kubeconfig; no result emitted"
