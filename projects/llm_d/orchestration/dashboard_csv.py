@@ -27,8 +27,9 @@ EXCLUDED_COLUMNS = ("turn_index", "turns")
 RUN_ID_COLUMN = "uuid"
 
 MAX_WRITE_ATTEMPTS = 5
-# S3 answers a conditional write that lost the race with one of these.
-WRITE_CONFLICT_CODES = ("PreconditionFailed", "ConditionalRequestConflict")
+# S3 answers a conditional write that lost the race with one of these. NoSuchKey
+# is the IfMatch answer when the object was deleted after we read it.
+WRITE_CONFLICT_CODES = ("PreconditionFailed", "ConditionalRequestConflict", "NoSuchKey")
 
 
 class DashboardCsvError(RuntimeError):

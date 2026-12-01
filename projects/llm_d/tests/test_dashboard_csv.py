@@ -171,8 +171,9 @@ class _FakeS3:
             "Exceptions", (), {"NoSuchKey": _NoSuchKey, "ClientError": _ClientError}
         )
         self.put_calls: list[dict] = []
-        # Contents written by "another job" right before each of our next puts.
-        self.concurrent_writes: list[str] = []
+        # Contents written by "another job" right before each of our next puts
+        # (None: the other job deleted the object).
+        self.concurrent_writes: list[str | None] = []
 
     def _etag(self) -> str:
         return f'"v{self.version}"'
@@ -187,7 +188,9 @@ class _FakeS3:
         if self.concurrent_writes:
             self.content = self.concurrent_writes.pop(0)
             self.version += 1
-        if "IfMatch" in kwargs and (self.content is None or kwargs["IfMatch"] != self._etag()):
+        if "IfMatch" in kwargs and self.content is None:
+            raise _NoSuchKey()
+        if "IfMatch" in kwargs and kwargs["IfMatch"] != self._etag():
             raise _ClientError("PreconditionFailed")
         if kwargs.get("IfNoneMatch") == "*" and self.content is not None:
             raise _ClientError("PreconditionFailed")
@@ -286,6 +289,35 @@ def test_sync_creation_race_appends_to_the_file_the_other_job_created(sync_setup
 
     assert dashboard_csv.sync_dashboard_csv(csv_path) == 1
     assert [row["uuid"] for row in _rows(fake_s3.content)] == ["run-other", "run-1"]
+
+
+def test_sync_recreates_the_file_deleted_during_the_append(sync_setup, tmp_path) -> None:
+    fake_s3 = sync_setup(existing=_staging_csv("run-0"))
+    fake_s3.concurrent_writes.append(None)
+    csv_path = tmp_path / "dashboard.csv"
+    csv_path.write_text(_dashboard_csv({"uuid": "run-1"}), encoding="utf-8")
+
+    assert dashboard_csv.sync_dashboard_csv(csv_path) == 1
+
+    assert "IfMatch" in fake_s3.put_calls[0]
+    assert fake_s3.put_calls[1]["IfNoneMatch"] == "*"
+    assert [row["uuid"] for row in _rows(fake_s3.content)] == ["run-1"]
+
+
+def test_sync_does_not_retry_unrelated_errors(sync_setup, tmp_path) -> None:
+    fake_s3 = sync_setup(existing=_staging_csv("run-0"))
+
+    def _denied(**kwargs) -> None:
+        fake_s3.put_calls.append(kwargs)
+        raise _ClientError("AccessDenied")
+
+    fake_s3.put_object = _denied
+    csv_path = tmp_path / "dashboard.csv"
+    csv_path.write_text(_dashboard_csv({"uuid": "run-1"}), encoding="utf-8")
+
+    with pytest.raises(_ClientError, match="AccessDenied"):
+        dashboard_csv.sync_dashboard_csv(csv_path)
+    assert len(fake_s3.put_calls) == 1
 
 
 def test_sync_gives_up_when_the_file_keeps_changing(sync_setup, tmp_path) -> None:
