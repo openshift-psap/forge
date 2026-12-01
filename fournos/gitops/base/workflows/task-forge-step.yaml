@@ -28,7 +28,7 @@ spec:
 
   results:
     - name: preemption-cleanup-verified
-      description: Set to true when the deployed-image post-cleanup finishes and any project verifier succeeds.
+      description: Set to true when the RHAIIS verifier confirms that the job's resources are gone from the target cluster.
 
   steps:
     - name: forge
@@ -212,17 +212,10 @@ spec:
         fi
         contract_project=$(jq -r '.metadata.annotations["fournos.dev/preemption-cleanup-project"] // ""' <<< "$pipeline_run_json")
         contract_task=$(jq -r '.metadata.annotations["fournos.dev/preemption-cleanup-task"] // ""' <<< "$pipeline_run_json")
-        if [[ -z "$contract_project" || "$contract_task" != 04-post-cleanup ]]; then
+        if [[ "$contract_project" != rhaiis || "$contract_task" != 04-post-cleanup ]]; then
           exit 0
         fi
         unset pipeline_run_json
-
-        # A successful forge step in this TaskRun is the common cleanup
-        # contract. Projects can add a stronger target-resource verifier here.
-        if [[ "$contract_project" != rhaiis ]]; then
-          printf 'true' > "$(results.preemption-cleanup-verified.path)"
-          exit 0
-        fi
 
         # PipelineRun status is held by the hub and cannot be changed by the
         # PR's container. It tells the verifier whether the test Task started
