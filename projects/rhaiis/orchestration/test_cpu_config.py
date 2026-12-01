@@ -154,6 +154,18 @@ def test_omp_threads_default_and_invalid_request() -> None:
     )
 
 
+def test_exit_code_normalizes_caliper_tuple() -> None:
+    from projects.core.library.ci import ExitCategory
+    from projects.rhaiis.orchestration.cli import _exit_code
+
+    # Caliper warnings-only postprocess returns a tuple; the numeric code wins.
+    assert _exit_code((0, ExitCategory.SUCCESS, "")) == 0
+    assert _exit_code((1, ExitCategory.INTERNAL_ERROR, "boom")) == 1
+    assert _exit_code(0) == 0
+    assert _exit_code(None) == 0
+    print("  exit code normalization  OK")
+
+
 if __name__ == "__main__":
     runtime_config.init()
     failures: list[str] = []
@@ -169,6 +181,7 @@ if __name__ == "__main__":
         test_omp_threads_from_cpu_request,
         test_omp_threads_explicit_env_wins,
         test_omp_threads_default_and_invalid_request,
+        test_exit_code_normalizes_caliper_tuple,
     ]
     for t in tests:
         print(f"Running {t.__name__}…")

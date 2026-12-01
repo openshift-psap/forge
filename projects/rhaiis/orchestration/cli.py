@@ -52,7 +52,7 @@ def cli(ctx):
 @click.option("--deployment-name", default=None, help="Deployment name (defaults to model name)")
 @click.option(
     "--accelerator",
-    type=click.Choice(["nvidia", "amd", "cpu", "l40s"]),
+    type=click.Choice(["nvidia", "amd", "cpu"]),
     default=None,
 )
 @click.option(
@@ -141,10 +141,22 @@ def test(
         click.echo(f"Run failed: {exc}")
         raise SystemExit(1) from exc
 
-    if ret != 0:
-        raise SystemExit(ret)
+    exit_code = _exit_code(ret)
+    if exit_code != 0:
+        raise SystemExit(exit_code)
 
     click.echo("Benchmark completed successfully.")
+
+
+def _exit_code(ret) -> int:
+    """Normalize a test-phase result to a numeric exit code.
+
+    Caliper postprocessing returns an ``(exit_code, ExitCategory, reason)``
+    tuple; passing that tuple to ``SystemExit`` would make Python exit with 1.
+    """
+    if isinstance(ret, tuple):
+        return int(ret[0])
+    return int(ret or 0)
 
 
 def _apply_cli_overrides(
@@ -262,7 +274,7 @@ def _print_dry_run(
     "--models",
     "-m",
     default=None,
-    help="Comma-separated model keys (e.g. tinyllama-cpu,qwen3-0-6b-cpu)",
+    help="Comma-separated model keys (default: preset/config tests.rhaiis.model_key)",
 )
 @click.option(
     "--cpu-requests",
@@ -314,7 +326,6 @@ def concurrent_load(
 
     from projects.rhaiis.orchestration.cpu_concurrent_load_phase import (
         DEFAULT_CPU_REQUESTS,
-        DEFAULT_MODEL_KEYS,
         DEFAULT_WORKLOAD_KEYS,
     )
 
@@ -326,7 +337,9 @@ def concurrent_load(
                 param_hint="'--models'",
             )
     else:
-        model_keys = DEFAULT_MODEL_KEYS
+        # Respect the model selected by an applied preset or config override
+        # (e.g. `--preset cpu-balanced` selects llama31-8b-w8a8-cpu).
+        model_keys = [runtime_config.get_test_model_key()]
 
     if cpu_requests:
         cpu_request_list = [x.strip() for x in cpu_requests.split(",") if x.strip()]
@@ -380,8 +393,9 @@ def concurrent_load(
         click.echo(f"Run failed: {exc}")
         raise SystemExit(1) from exc
 
-    if ret != 0:
-        raise SystemExit(ret)
+    exit_code = _exit_code(ret)
+    if exit_code != 0:
+        raise SystemExit(exit_code)
 
     click.echo("Concurrent load benchmark completed successfully.")
 

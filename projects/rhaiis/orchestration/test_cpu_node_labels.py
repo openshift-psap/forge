@@ -171,6 +171,23 @@ def test_compute_node_labels_with_tier() -> None:
     print("  compute_node_labels (tier-filtered)  OK")
 
 
+def test_label_state_roundtrip() -> None:
+    import tempfile
+
+    from projects.rhaiis.toolbox.diagnose_cpu_cluster.main import (
+        _read_label_state,
+        _write_label_state,
+    )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = f"{tmp}/label_state.json"
+        assert _read_label_state(path) is None
+
+        _write_label_state(path, {"worker-1": [LABEL_CPU_BENCHMARK]})
+        assert _read_label_state(path) == {"worker-1": [LABEL_CPU_BENCHMARK]}
+    print("  label state ledger  OK")
+
+
 def test_build_inferenceservice_node_selector() -> None:
     manifest = build_inferenceservice(
         deployment_name="tinyllama",
@@ -204,6 +221,7 @@ if __name__ == "__main__":
         test_select_benchmark_tier,
         test_count_benchmark_eligible_nodes,
         test_find_managed_labels_on_node,
+        test_label_state_roundtrip,
         test_build_inferenceservice_node_selector,
     ]
     for test in tests:

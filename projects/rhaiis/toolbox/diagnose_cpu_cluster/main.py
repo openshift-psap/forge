@@ -11,6 +11,7 @@ Optionally apply or remove rhaiis.io/* node labels for CPU scheduling
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from projects.core.dsl import (
     entrypoint,
@@ -63,6 +64,7 @@ def run(
     workers_only: bool = True,
     rhaiis_cpu_image: str | None = None,
     vanilla_cpu_image: str | None = None,
+    label_state_path: str | None = None,
 ):
     """Diagnose OpenShift cluster suitability for CPU vLLM benchmarking.
 
@@ -75,6 +77,9 @@ def run(
         workers_only: Skip control-plane nodes for checks and labeling.
         rhaiis_cpu_image: Optional RHAIIS CPU image override for display.
         vanilla_cpu_image: Optional vanilla CPU image override for display.
+        label_state_path: JSON ledger of labels newly applied by --apply-labels.
+            When set, --remove-labels removes only the recorded keys, leaving
+            labels that pre-existed (e.g. applied by an operator) untouched.
     """
     if apply_labels and remove_labels:
         raise ValueError("Cannot use --apply-labels and --remove-labels together")
@@ -101,6 +106,21 @@ def _remove_node_label_keys(node: str, keys: list[str], *, dry_run: bool) -> Non
             f"Failed to remove labels from node {node}: {result.stderr or result.stdout}"
         )
     print(f"  {node}: removed {', '.join(sorted(keys))}")
+
+
+def _write_label_state(path: str, applied: dict[str, list[str]]) -> None:
+    """Record the label keys newly applied to each node."""
+    state_path = Path(path)
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps(applied, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _read_label_state(path: str) -> dict[str, list[str]] | None:
+    """Read the ledger of newly applied labels, or None when absent."""
+    state_path = Path(path)
+    if not state_path.exists():
+        return None
+    return json.loads(state_path.read_text(encoding="utf-8"))
 
 
 @task
@@ -318,6 +338,8 @@ def apply_node_labels(args, context):
     if not planned:
         raise RuntimeError("No worker nodes found to label")
 
+    newly_applied: dict[str, list[str]] = {}
+
     for node, labels in planned:
         # Reconcile: remove managed keys absent from newly computed labels.
         current_managed = find_managed_labels_on_node(context.node_labels.get(node, {}))
@@ -330,6 +352,11 @@ def apply_node_labels(args, context):
         if not labels:
             print(f"  {node}: no rhaiis labels (missing AVX2 or insufficient CPU)")
             continue
+
+        before = context.node_labels.get(node, {})
+        new_keys = sorted(key for key in labels if key not in before)
+        if new_keys:
+            newly_applied[node] = new_keys
 
         label_args = " ".join(f"{key}={value}" for key, value in sorted(labels.items()))
         cmd = f"oc label node {node} {label_args} --overwrite"
@@ -348,6 +375,11 @@ def apply_node_labels(args, context):
             raise RuntimeError(f"Failed to label node {node}: {result.stderr or result.stdout}")
         print(f"  {node}: {', '.join(sorted(labels.keys()))}")
 
+        # Persist incrementally so a later node failure still leaves cleanup
+        # knowing which labels this run added.
+        if args.label_state_path:
+            _write_label_state(args.label_state_path, newly_applied)
+
     mode = "dry-run" if args.dry_run else "applied"
     benchmark_nodes = sum(1 for _, labels in planned if labels.get(LABEL_CPU_BENCHMARK) == "true")
     print(
@@ -363,12 +395,23 @@ def remove_node_labels(args, context):
         print("  (skipped — pass --remove-labels to clear rhaiis.io/* node labels)")
         return "Node label removal skipped"
 
+    recorded = _read_label_state(args.label_state_path) if args.label_state_path else None
+    if args.label_state_path and recorded is None:
+        print("  no recorded label state — leaving pre-existing node labels in place")
+        return "Node label removal skipped (no recorded labels)"
+    if recorded is not None and not any(recorded.values()):
+        print("  recorded label state is empty — nothing to remove")
+        return "Node label removal skipped (nothing recorded)"
+
     if not context.nodes:
         raise RuntimeError("No worker nodes found to clean labels from")
 
     removed_nodes = 0
     for node in context.nodes:
-        keys = find_managed_labels_on_node(context.node_labels.get(node, {}))
+        if recorded is not None:
+            keys = recorded.get(node, [])
+        else:
+            keys = find_managed_labels_on_node(context.node_labels.get(node, {}))
         if not keys:
             print(f"  {node}: no rhaiis.io CPU labels present")
             continue

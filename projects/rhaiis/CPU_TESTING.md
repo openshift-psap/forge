@@ -71,8 +71,9 @@ Labels written:
 | `rhaiis.io/cpu-manager-static=true` | kubelet CPU manager policy is `static` |
 | `rhaiis.io/cpu-benchmark=true` | AVX2 + allocatable CPU ≥ 8 cores (composite) |
 
-CI preflight runs diagnose-only (no labeling) so shared clusters are not
-modified automatically. Override the benchmark threshold with
+CI preflight applies the `rhaiis.io/*` labels and records which keys it added,
+so post-cleanup removes only those and leaves labels applied ahead of time by
+an operator in place. Override the benchmark threshold with
 `--min-benchmark-cpu 16` if your smoke preset requests 16 vCPU.
 
 To disable scheduling constraints for a one-off test, clear the selector in
@@ -275,7 +276,7 @@ flavor (and KV=24) without explicit `--cpu-flavor` or `--models` flags.
 
 | Dimension | Default | Notes |
 |---|---|---|
-| `--models` | `tinyllama-cpu` | See CPU models below |
+| `--models` | preset/config `tests.rhaiis.model_key` | Falls back to `tinyllama-cpu` when unset; see CPU models below |
 | `--cpu-requests` | `8,16,32` | Limit to 8,16 on nodes with <24 vCPUs |
 | `--workloads` | `cpu-balanced` | Safe with all models; add decode/prefill-heavy explicitly for capable models |
 | `--cpu-flavor` | config default (`vanilla`) | Pass explicitly to override; omitting preserves preset value |
@@ -365,6 +366,11 @@ python -m projects.rhaiis.orchestration.cli cleanup \
   --deployment-name <name> \
   --namespace forge-rhaiis
 ```
+
+CI post-cleanup only removes CPU resources that preflight created: `diagnose_cpu_cluster`
+writes a ledger of newly applied label keys, and preflight records when it creates the
+`storage-config` Secret. A Secret or set of node labels that was already in place is
+left untouched.
 
 ## Troubleshooting
 

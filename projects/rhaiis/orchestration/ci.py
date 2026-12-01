@@ -3,7 +3,6 @@
 import base64
 import json
 import logging
-import os
 import types
 from pathlib import Path
 
@@ -25,73 +24,6 @@ from projects.rhaiis.orchestration import runtime_config
 logger = logging.getLogger(__name__)
 
 
-def _check_pipeline_failure_and_notify() -> None:
-    """Detect early pipeline failures (e.g. image pull errors) and send a Slack alert.
-
-    Runs in the post-cleanup finally step. Checks whether prior steps
-    produced FAILURE artifacts or the test step was skipped entirely.
-    """
-    try:
-        base_dir_env = os.environ.get("ARTIFACT_BASE_DIR", "")
-        if not base_dir_env:
-            return
-        base_dir = Path(base_dir_env)
-        if not base_dir.is_dir():
-            return
-
-        test_dir = base_dir / "03__test"
-        test_ran = test_dir.exists()
-
-        # Skip steps already handled by do_test's exception handler
-        failure_files = sorted(f for f in base_dir.glob("*/FAILURE") if f.parent.name != "03__test")
-
-        if not failure_files and test_ran:
-            return
-
-        errors = []
-        for f in failure_files:
-            step_name = f.parent.name
-            content = f.read_text().strip()
-            summary = content[:300] if content else "unknown error"
-            errors.append(f"[{step_name}] {summary}")
-
-        if not test_ran and not errors:
-            errors.append(
-                "Test step was skipped — likely an earlier pipeline step failed (e.g. image pull timeout)"
-            )
-
-        error_text = "\n".join(errors)
-
-        from projects.core.library import config as _cfg
-        from projects.rhaiis.postprocess.regression import send_failure_notification
-
-        model_key = _cfg.project.get_config("tests.rhaiis.model_key", "unknown")
-        try:
-            model_cfg = runtime_config.get_model(model_key)
-            model_name = model_cfg.get("hf_model_id", model_key)
-        except Exception:
-            model_name = model_key
-
-        accelerator = runtime_config.get_accelerator()
-        gpu_type = runtime_config.get_gpu_type(accelerator) or accelerator
-        cluster_tag = _cfg.project.get_config("rhaiis.cluster_tag", "")
-        accelerator_key = f"{gpu_type}_{cluster_tag}".upper() if cluster_tag else gpu_type.upper()
-
-        send_failure_notification(
-            error=error_text,
-            model=model_name,
-            accelerator=accelerator_key,
-            job_id=os.environ.get("FJOB_NAME", ""),
-            slack_user=_cfg.project.get_config("tests.rhaiis.slack_user", ""),
-            owner=_cfg.project.get_config("ci_job.owner", "") or "",
-            notification_vault="psap-forge-notifications",
-            version=_cfg.project.get_config("tests.rhaiis.version", ""),
-            cluster=cluster_tag,
-        )
-    except Exception:
-        logger.warning("Failed to check/send pipeline failure notification", exc_info=True)
-
-
 def list_vaults() -> list[str]:
     test_rhaiis.init()
     return runtime_config.get_vaults()
@@ -103,16 +35,13 @@ def resolve_hardware_request(hardware_spec: dict) -> dict:
     if hardware_spec.get("gpuType"):
         return hardware_spec
 
-    # No hardware section in the FournosJob → CPU/no-hardware job, don't add GPU resources.
-    # GPU jobs submitted via fournos_launcher always have both gpuCount and gpuType set
-    # (enforced by submit.py pair validation), so they always hit the gpuType check above.
-    if not hardware_spec:
-        return {}
-
+    # CPU jobs never get a GPU reservation.
     accelerator = runtime_config.get_accelerator()
     if accelerator == "cpu":
         return {}
 
+    # GPU job without an explicit hardware section (e.g. `/test` without `/gpu`):
+    # infer the GPU type and count from the model and preset configuration.
     from projects.core.library import config as _cfg
 
     model_key = runtime_config.get_test_model_key()
@@ -181,6 +110,55 @@ def pre_cleanup(ctx):
     return 0
 
 
+_CPU_LABEL_STATE_FILE = "cpu_label_state.json"
+_CPU_CREATED_SECRET_MARKER = "cpu_created_storage_config"
+
+
+def _cpu_label_state_path() -> Path:
+    return env.BASE_ARTIFACT_DIR / _CPU_LABEL_STATE_FILE
+
+
+def _cpu_created_secret_marker() -> Path:
+    return env.BASE_ARTIFACT_DIR / _CPU_CREATED_SECRET_MARKER
+
+
+def _cleanup_cpu_resources() -> None:
+    """Remove only the CPU resources preflight created.
+
+    Preflight may reuse a pre-existing ``storage-config`` Secret or node labels
+    applied by an operator. Removing those would break other benchmarks sharing
+    the namespace or worker nodes, so cleanup is driven by the state preflight
+    recorded (label ledger file, secret marker file).
+    """
+    label_state_path = _cpu_label_state_path()
+    if label_state_path.exists():
+        from projects.rhaiis.toolbox.diagnose_cpu_cluster.main import (
+            run as diagnose_cpu_cluster,
+        )
+
+        diagnose_cpu_cluster(remove_labels=True, label_state_path=str(label_state_path))
+    else:
+        logger.info("No CPU labels recorded by preflight; leaving node labels in place")
+
+    marker = _cpu_created_secret_marker()
+    if not marker.exists():
+        logger.info("storage-config secret was not created by preflight; leaving it in place")
+        return
+
+    namespace = marker.read_text().strip() or runtime_config.get_namespace()
+    oc(
+        "delete",
+        "secret",
+        "storage-config",
+        "-n",
+        namespace,
+        "--ignore-not-found",
+        check=False,
+        log_stdout=False,
+    )
+    marker.unlink()
+
+
 @main.command()
 @click.pass_context
 @ci_lib.safe_ci_entrypoint
@@ -189,24 +167,8 @@ def post_cleanup(ctx):
     cleanup_result = None
     try:
         if runtime_config.get_accelerator() == "cpu":
-            from projects.rhaiis.toolbox.diagnose_cpu_cluster.main import (
-                run as diagnose_cpu_cluster,
-            )
-
-            diagnose_cpu_cluster(remove_labels=True)
-            ns = runtime_config.get_namespace()
-            oc(
-                "delete",
-                "secret",
-                "storage-config",
-                "-n",
-                ns,
-                "--ignore-not-found",
-                check=False,
-                log_stdout=False,
-            )
+            _cleanup_cpu_resources()
     finally:
-        _check_pipeline_failure_and_notify()
         cleanup_result = prepare_rhaiis.cleanup()
     return cleanup_result
 
@@ -241,6 +203,11 @@ def _ensure_storage_config_secret(namespace: str) -> None:
     oc("apply", "-f", "-", input_text=json.dumps(manifest), handled_secretly=True)
     logger.info("Created storage-config secret in %s", namespace)
 
+    # Record ownership so post-cleanup only deletes the Secret created here.
+    marker = _cpu_created_secret_marker()
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(f"{namespace}\n")
+
 
 def _verify_model_pvc(namespace: str, pvc_name: str) -> None:
     """Warn when the model-cache PVC is missing (GPU clusters pre-provision it manually)."""
@@ -268,7 +235,10 @@ def preflight(ctx) -> int:
         )
 
         namespace = runtime_config.get_namespace()
-        diagnose_cpu_cluster(apply_labels=True)
+        diagnose_cpu_cluster(
+            apply_labels=True,
+            label_state_path=str(_cpu_label_state_path()),
+        )
         diagnose_cpu_cluster(strict=True)
 
         _ensure_storage_config_secret(namespace)
