@@ -76,3 +76,20 @@ sim_inter_token_latency:
   test.matrix_benchmarking.visualization:
     legend_keys: [itl]
     group_keys: []
+
+
+
+cutoff_level:
+  test.endpoints: [maas/praxis]
+  test.sweep: large
+  workloads.sweeps.large: [128, 192, 256, 320, 384, 448, 512]
+  workloads.replica_count: 4
+  platform.praxis.auth_timeout: "10s"
+  prom.capture.enabled: false
+  test.matrix_benchmarking.deployment_level.dimensions:
+    platform.praxis.extproc_max_requests: [256, 300]
+  test.matrix_benchmarking.deployment_level.labels:
+    platform.praxis.extproc_max_requests: max_requests
+  test.matrix_benchmarking.visualization:
+    legend_keys: [max_requests]
+    group_keys: []
