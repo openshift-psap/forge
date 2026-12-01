@@ -93,3 +93,20 @@ cutoff_level:
   test.matrix_benchmarking.visualization:
     legend_keys: [max_requests]
     group_keys: []
+
+
+cutoff_level2:
+  test.endpoints: [maas/praxis]
+  test.sweep: large
+  workloads.sweeps.large: [256, 350]
+  workloads.replica_count: 4
+  platform.praxis.auth_timeout: "10s"
+  prom.capture.enabled: false
+
+
+  test.matrix_benchmarking.deployment_level.dimensions:
+    platform.praxis.extproc_max_requests: [256, 512, 1024]
+
+  test.matrix_benchmarking.visualization:
+    legend_keys: [extproc_max_requests]
+    group_keys: []
