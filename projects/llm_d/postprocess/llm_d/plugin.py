@@ -28,7 +28,7 @@ from projects.llm_d.orchestration.runtime_config import deep_merge
 # Analysis configuration for KPI regression testing
 analysis_config = AnalysisConfig(
     comparison_labels=["product_version"],
-    ignored_labels=["cluster"],
+    ignored_labels=["cluster", "run_uuid"],  # run_uuid is unique per job
     sorting_labels=["product_version"],
     regression_config={
         "SCALAR_RELATIVE_CHANGE": {

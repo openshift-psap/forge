@@ -104,6 +104,7 @@ def test_llmd_plugin_exports_dashboard_compatible_csv(tmp_path):
             "labels": {
                 "load_shape": "concurrent-1k-1k",
                 "model_name": "RedHatAI/Llama-3.3-70B-Instruct-FP8-dynamic",
+                "run_uuid": "forge-job-uuid",
             },
             "kpi_labels": {
                 "gpu_type": "H200",
@@ -128,6 +129,9 @@ def test_llmd_plugin_exports_dashboard_compatible_csv(tmp_path):
         reader = csv.DictReader(output)
         rows = list(reader)
         assert reader.fieldnames == DASHBOARD_FIELDNAMES
+    # The dashboard CSV sync rejects rows without a uuid; all the rows of a job share it.
+    assert rows
+    assert {row["uuid"] for row in rows} == {"forge-job-uuid"}
     return
     assert len(rows) == 1
     row = rows[0]
@@ -142,7 +146,7 @@ def test_llmd_plugin_exports_dashboard_compatible_csv(tmp_path):
     assert row["router_config"] == '{"config":"precise"}'
     assert row["prompt toks"] == "1000"
     assert row["successful_requests"] == "80.0"
-    assert row["uuid"] == "guidellm-run-1"
+    assert row["uuid"] == "forge-job-uuid"
     assert row["ttft_median"] == "10.0"
     assert row["runtime_args"] == "--enable-prefix-caching"
 
