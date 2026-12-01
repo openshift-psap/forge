@@ -46,28 +46,6 @@ PODMONITOR_NAME = "praxis-extproc-payload"
 GATEWAY_PODMONITOR_NAME = "praxis-gateway-envoy"
 
 
-def _find_gateway_authpolicy(gateway_name, ingress_namespace):
-    """Name of the AuthPolicy owned by the given Gateway (e.g. maas-gateway-auth).
-
-    The policy name is derived from the gateway by maas-controller, not by a
-    stable rule, so it is discovered through the ownerReference instead.
-    """
-    result = oc(
-        "get",
-        "authpolicy",
-        "-n",
-        ingress_namespace,
-        "-o",
-        "json",
-        log_stdout=False,  # parsed for ownerReferences only: don't log the JSON blob
-    )
-    for item in json.loads(result.stdout).get("items", []):
-        for owner in item.get("metadata", {}).get("ownerReferences", []):
-            if owner.get("kind") == "Gateway" and owner.get("name") == gateway_name:
-                return item["metadata"]["name"]
-    return None
-
-
 def _deployment_env_entry(deployment: dict, name: str):
     """The env entry with this name on any container of the deployment, else None."""
     containers = (
@@ -284,8 +262,10 @@ def run(
             authorino's per-request metric-label evaluation (~38% of its CPU per auth;
             the labels feed usage metering that is broken on streamed /v1/responses
             anyway). True restores it for metering-focused runs. None keeps the
-            controller default. Verified against the AuthPolicy and the generated
-            AuthConfigs (see verify_identity_metrics).
+            controller default. Enforced after the hot-path waits, self-healing, by
+            ensure_identity_metrics (see its docstring for why enforcing earlier is
+            reverted), and re-enforced after model registration by the orchestration
+            (the toolbox command ensure_identity_metrics).
         auth_timeout: Timeout of the kuadrant wasm shim's auth-service hop to
             authorino, in Envoy duration format (e.g. "200ms", "2s", "1m"). RHCL
             configures the shim with a 200ms default and failureMode deny
@@ -528,64 +508,6 @@ def delete_podmonitors(args, ctx):
             "--ignore-not-found",
         )
     return f"Deleted PodMonitors {PODMONITOR_NAME}, {GATEWAY_PODMONITOR_NAME} from {args.ingress_namespace}"
-
-
-@task
-def set_identity_metrics(args, ctx):
-    """Set the identity-metrics flag on the gateway AuthPolicy.
-
-    maas-controller hardcodes `metrics: true` on the identity response filter.
-    With it on, authorino re-compiles and re-evaluates the filter's CEL label
-    expressions on every request (metricLabels, 72-88% of its CPU in pprof
-    profiles); turning it off cut authorino CPU per successful auth by ~38%.
-    The labels feed usage metering that is broken on streamed /v1/responses
-    anyway (token metering fails open -- Finding 2 of
-    maas-praxis-500-ext-proc-overflow.md).
-
-    The patch targets the AuthPolicy owned by the gateway; kuadrant propagates
-    it to the generated AuthConfigs (verified by verify_identity_metrics).
-    """
-    if not args.activate:
-        return "Skipped: praxis is being deactivated (policy left as-is)"
-    if args.identity_metrics is None:
-        return "Skipped: no identity_metrics configured, keeping controller default"
-
-    policy_name = _find_gateway_authpolicy(args.gateway_name, args.ingress_namespace)
-    if policy_name is None:
-        raise RuntimeError(
-            f"No AuthPolicy owned by Gateway/{args.gateway_name} found in "
-            f"{args.ingress_namespace} -- cannot set identity metrics"
-        )
-
-    from projects.ag_praxis.toolbox.capture_maas_praxis.main import identity_metrics_entries
-
-    policy = oc_get_json("authpolicy", name=policy_name, namespace=args.ingress_namespace)
-    entries = identity_metrics_entries(policy.get("spec"))
-    if not entries:
-        raise RuntimeError(
-            f"AuthPolicy {policy_name} has no identity filter with a metrics field "
-            "-- policy layout changed?"
-        )
-
-    already = all(value is args.identity_metrics for _, value in entries)
-    if already:
-        return f"identity metrics already {args.identity_metrics} on {policy_name}"
-
-    ops = [{"op": "replace", "path": path, "value": args.identity_metrics} for path, _ in entries]
-    oc(
-        "patch",
-        "authpolicy",
-        policy_name,
-        "-n",
-        args.ingress_namespace,
-        "--type",
-        "json",
-        "-p",
-        json.dumps(ops),
-    )
-    return (
-        f"Set identity metrics={args.identity_metrics} on {policy_name} ({len(entries)} filter(s))"
-    )
 
 
 @retry(attempts=10, delay=20, backoff=1.0)
@@ -894,63 +816,43 @@ def verify_extproc_limits(args, ctx):
 
 @retry(attempts=30, delay=10, backoff=1.0)
 @task
-def verify_identity_metrics(args, ctx):
-    """Verify the identity-metrics flag on the AuthPolicy and its generated AuthConfigs.
+def ensure_identity_metrics(args, ctx):
+    """Enforce the identity-metrics flag on the gateway AuthPolicy, self-healing.
 
-    Ground truth is both layers: the AuthPolicy itself (maas-controller
-    regenerates it from its template on reconciles, e.g. model registration,
-    which reverts a manual patch) and the AuthConfigs kuadrant derives from it
-    (what authorino actually evaluates). Fails the run if the flag never takes
-    effect, instead of silently benchmarking with the expensive per-request
-    metric-label evaluation on.
+    maas-controller hardcodes `metrics: true` on the identity response filter
+    (with it on, authorino re-compiles and re-evaluates the filter's CEL label
+    expressions on every request: metricLabels, 72-88% of its CPU in pprof
+    profiles; turning it off cut authorino CPU per successful auth by ~38%) and
+    regenerates the whole AuthPolicy from its template when its platform
+    reconcile completes. Enforcing this late -- after wait_for_deployment_images
+    and the readiness waits -- is what makes the patch stick: the payload
+    deployment roll those waits observe is downstream of the AuthPolicy
+    rewrite, so once they pass, the ipp->praxis transition that toggle_annotation
+    started is done (observed 2026-12-01: a patch applied right after the
+    toggle was reverted ~4 minutes later, when the controller's platform
+    reconcile -- itself delayed by an IPP-writer termination -- regenerated the
+    policy).
+
+    The loop still re-applies the patch on every mismatch, so a later
+    maas-controller reconcile reverting the flag mid-verification is healed
+    instead of failing the run; model registration, which rewrites the policy
+    again, is covered by the orchestration re-invoking ensure_identity_metrics
+    after _register_maas_model. Fails the run only if the flag never takes
+    effect on both the AuthPolicy and the kuadrant-derived AuthConfigs, instead
+    of silently benchmarking with the expensive per-request metric-label
+    evaluation on.
     """
     if not args.activate or args.identity_metrics is None:
-        return "Skipped: no identity metrics to verify"
+        return "Skipped: no identity metrics to enforce"
 
-    from projects.ag_praxis.toolbox.capture_maas_praxis.main import identity_metrics_entries
+    from projects.ag_praxis.toolbox.ensure_identity_metrics.main import enforce_once
 
-    policy_name = _find_gateway_authpolicy(args.gateway_name, args.ingress_namespace)
-    if policy_name is None:
-        return False, f"No AuthPolicy owned by Gateway/{args.gateway_name} yet"
-
-    policy = oc_get_json("authpolicy", name=policy_name, namespace=args.ingress_namespace)
-    entries = identity_metrics_entries(policy.get("spec"))
-    if not entries:
-        return False, f"AuthPolicy {policy_name} has no identity filter with a metrics field yet"
-
-    mismatched = [path for path, value in entries if value is not args.identity_metrics]
-    if mismatched:
-        return (
-            False,
-            f"AuthPolicy {policy_name} reverted (metrics != {args.identity_metrics}): {mismatched}",
-        )
-
-    result = oc(
-        "get",
-        "authconfig",
-        "-n",
-        args.kuadrant_namespace,
-        "-o",
-        "json",
-        log_stdout=False,  # parsed for identity filters only: don't log the JSON blob
+    ok, message = enforce_once(
+        args.gateway_name, args.ingress_namespace, args.kuadrant_namespace, args.identity_metrics
     )
-    total = matching = 0
-    for authconfig in json.loads(result.stdout).get("items", []):
-        for _, value in identity_metrics_entries(authconfig.get("spec")):
-            total += 1
-            matching += value is args.identity_metrics
-
-    if total == 0:
-        return False, "No AuthConfigs with an identity filter yet (kuadrant lag)"
-    if matching < total:
-        return (
-            False,
-            f"AuthConfigs not propagated yet: {matching}/{total} match {args.identity_metrics}",
-        )
-
-    return (
-        f"identity metrics={args.identity_metrics} on {policy_name} and {total}/{total} AuthConfigs"
-    )
+    if not ok:
+        return False, message
+    return message
 
 
 @retry(attempts=30, delay=10, backoff=1.0)

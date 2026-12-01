@@ -388,6 +388,30 @@ def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
         )
 
 
+def _reensure_identity_metrics(maas_cfg):
+    """Re-enforce the identity-metrics flag after model registration.
+
+    maas-controller regenerates the gateway AuthPolicy from its template when a
+    model is registered (the MaaSAuthPolicy reconcile rewrites the gateway
+    policy under a second after the MaaSModelRef creation), reverting the flag
+    enforced during praxis activation -- which cannot cover this, since
+    registration runs after enable_maas_praxis, right here. Without this
+    re-enforcement the benchmark would silently run with authorino's expensive
+    per-request metric-label evaluation back on.
+    """
+    identity_metrics = config.project.get_config("platform.praxis").get("identity_metrics")
+    if identity_metrics is None:
+        return
+
+    from projects.ag_praxis.toolbox.ensure_identity_metrics import main as ensure_command
+
+    ensure_command.run(
+        gateway_name=maas_cfg["gateway"]["name"],
+        ingress_namespace=maas_cfg["gateway"]["namespace"],
+        desired=identity_metrics,
+    )
+
+
 def _test_endpoint(
     ep_name,
     ep_url,
@@ -439,6 +463,8 @@ def _test_endpoint(
 
         if ep_name.startswith("maas"):
             _register_maas_model(test_namespace, maas_cfg, model_name)
+            if ep_name == "maas/praxis":
+                _reensure_identity_metrics(maas_cfg)
             maas_gateway_url, maas_curl_connect_to = _resolve_maas_gateway_url()
             llmisvc_name = maas_cfg["llmisvc_name"]
             subscription_name = f"{test_namespace}-{llmisvc_name}-subscription"
