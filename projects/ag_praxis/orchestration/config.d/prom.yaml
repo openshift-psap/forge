@@ -67,6 +67,12 @@ capture:
         variables:
           NAMESPACE: "kuadrant-system"
           POD_NAME: ".*"
+      resource_gateway_infra:
+        enabled: true
+        files: [resource_cpu, resource_memory, resource_network, resource_limits, resource_open_fds, workload]
+        variables:
+          NAMESPACE: "redhat-ai-gateway-infra"
+          POD_NAME: ".*"
       worker_node:
         enabled: true
         files: [worker_node]
