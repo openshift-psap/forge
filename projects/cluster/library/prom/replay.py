@@ -14,6 +14,9 @@ from pathlib import Path
 import yaml
 
 from projects.cluster.library.prom import metrics as prom_metrics
+from projects.cluster.toolbox.capture_prometheus_db.public import (
+    copy_openmetrics_with_quoted_labels,
+)
 from projects.core.library import config
 
 logger = logging.getLogger(__name__)
@@ -62,25 +65,27 @@ def _read_saved_variables(capture_dir: Path) -> dict[str, str]:
 
 
 def _decompress_openmetrics(gz_path: Path, output_path: Path) -> None:
-    """Decompress an open_metrics.gz file."""
+    """Decompress a dump, quoting label names emitted verbatim by older promtool."""
     with gzip.open(gz_path, "rb") as f_in, output_path.open("wb") as f_out:
-        shutil.copyfileobj(f_in, f_out)
+        copy_openmetrics_with_quoted_labels(f_in, f_out)
 
 
 def _import_to_tsdb(openmetrics_path: Path, tsdb_dir: Path) -> None:
     """Import an OpenMetrics text file into a Prometheus TSDB."""
-    result = subprocess.run(
-        [
-            "promtool",
-            "tsdb",
-            "create-blocks-from",
-            "openmetrics",
-            str(openmetrics_path),
-            str(tsdb_dir),
-        ],
-        capture_output=True,
-        text=True,
-    )
+    cmd = [
+        "promtool",
+        "tsdb",
+        "create-blocks-from",
+        "openmetrics",
+        str(openmetrics_path),
+        str(tsdb_dir),
+    ]
+    logger.info("Running: %s", " ".join(cmd))
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.stdout:
+        logger.info("promtool stdout:\n%s", result.stdout.rstrip())
+    if result.stderr:
+        logger.info("promtool stderr:\n%s", result.stderr.rstrip())
     if result.returncode != 0:
         raise RuntimeError(f"promtool tsdb create-blocks-from failed: {result.stderr}")
     logger.info("Imported OpenMetrics data into TSDB at %s", tsdb_dir)

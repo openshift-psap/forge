@@ -17,7 +17,7 @@ from projects.caliper.engine.model import (
 )
 
 from .ai_eval import GuideLLMAIEvaluator
-from .dashboard import enrich_guidellm_parse_result
+from .dashboard import enrich_guidellm_parse_result, is_benchmarks_artifact
 from .kpi_handler import GuideLLMKpiHandler
 from .parsing.parsers import GuideLLMParser
 
@@ -80,7 +80,7 @@ class _PlotRegistry:
                 "kwargs": {
                     "report_title": "GuideLLM Request Scatter",
                 },
-                "description": "per-request latency over time scatter plot colored by concurrency level",
+                "description": "per-request latency and output tokens per response over time, colored by concurrency level",
             },
         }
         return self._registry
@@ -199,8 +199,19 @@ class GuideLLMPlugin(PostProcessingPlugin):
         report_ids: list[str] | None,
         group_id: str | None,
         visualize_config: dict[str, Any] | None,
+        plugin_settings: dict[str, Any] | None = None,
     ) -> list[ReportFile]:
-        """Generate visualization reports for GuideLLM benchmarks."""
+        """Generate visualization reports for GuideLLM benchmarks.
+
+        Accepted plugin_settings keys:
+            legend_keys: list[str] | None
+                Label keys to order first in chart legends. All varying label
+                keys appear in legends; these are merely placed first.
+                When None, varying parameters are sorted alphabetically.
+            group_keys: list[str] | None
+                Label keys to group records into navigation sections.
+                When None, falls back to guidellm_loadshape grouping.
+        """
         source_dir = output_dir / "global" / "guidellm"
         source_dir.mkdir(parents=True, exist_ok=True)
         reports: list[ReportFile] = []
@@ -215,6 +226,10 @@ class GuideLLMPlugin(PostProcessingPlugin):
         if not guidellm_records:
             return reports
 
+        settings = plugin_settings or {}
+        legend_keys = settings.get("legend_keys")
+        group_keys = settings.get("group_keys")
+
         invalid_reports: list[str] = []
         report_counter = 0
 
@@ -227,6 +242,15 @@ class GuideLLMPlugin(PostProcessingPlugin):
             plot_config = PLOT_REGISTRY[report_name]
             function = plot_config["function"]
             kwargs = plot_config.get("kwargs", {}).copy()
+
+            if function is not None:
+                import inspect
+
+                sig = inspect.signature(function)
+                if legend_keys is not None and "legend_keys" in sig.parameters:
+                    kwargs["legend_keys"] = legend_keys
+                if group_keys is not None and "group_keys" in sig.parameters:
+                    kwargs["group_keys"] = group_keys
 
             if plot_config["type"] == "report":
                 kwargs["report_number"] = report_counter
@@ -363,7 +387,9 @@ class GuideLLMPlugin(PostProcessingPlugin):
 
         # GuideLLM benchmark results - search within this test directory only
         benchmark_pattern = "**/*__run_guidellm_benchmark/results/benchmarks*.json"
-        benchmark_matches = list(test_dir.glob(benchmark_pattern))
+        benchmark_matches = [
+            match for match in test_dir.glob(benchmark_pattern) if is_benchmarks_artifact(match)
+        ]
 
         if benchmark_matches:
             logger.debug(f"Found {len(benchmark_matches)} GuideLLM benchmark files in {test_dir}")
