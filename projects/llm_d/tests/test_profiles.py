@@ -1224,9 +1224,10 @@ def test_render_adds_profiler_annotations_when_enabled() -> None:
 
     manifest = _render_with_profile("simple-tp1-x1")
 
-    template_meta = manifest["spec"]["template"]["metadata"]
-    assert template_meta["labels"]["vllm-profiler/enabled"] == "true"
-    assert template_meta["annotations"]["vllm.profiler/ranges"] == "500-503"
+    # The CRD propagates spec.labels/spec.annotations to the workload pods
+    # (spec.template has no metadata field).
+    assert manifest["spec"]["labels"]["vllm-profiler/enabled"] == "true"
+    assert manifest["spec"]["annotations"]["vllm.profiler/ranges"] == "500-503"
 
 
 def test_render_omits_profiler_annotations_by_default() -> None:
@@ -1236,7 +1237,4 @@ def test_render_omits_profiler_annotations_by_default() -> None:
 
     manifest = _render_with_profile("simple-tp1-x1")
 
-    template = manifest["spec"]["template"]
-    assert "metadata" not in template or "vllm-profiler/enabled" not in template.get(
-        "metadata", {}
-    ).get("labels", {})
+    assert "vllm-profiler/enabled" not in manifest["spec"].get("labels", {})
