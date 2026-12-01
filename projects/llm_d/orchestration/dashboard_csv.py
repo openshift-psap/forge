@@ -40,6 +40,12 @@ def is_enabled() -> bool:
     return bool(config.project.get_config(f"{CONFIG_KEY}.enabled", False))
 
 
+def _is_dry_run() -> bool:
+    return config.project.get_config(f"{CONFIG_KEY}.dry_run", False) or config.project.get_config(
+        "caliper.export.dry_run", False
+    )
+
+
 def list_vaults() -> list[str]:
     """Vaults needed to sync the dashboard CSV (for the Fournos vault resolution)."""
     if not is_enabled():
@@ -114,10 +120,6 @@ def sync_dashboard_csv(csv_path: Path) -> int:
     s3_key = config.project.get_config(f"{CONFIG_KEY}.s3_key")
     destination = f"s3://{bucket}/{s3_key}"
 
-    if config.project.get_config("caliper.export.dry_run", False):
-        logger.info("Dry run: would append %s to %s", csv_path, destination)
-        return 0
-
     vault_name = config.project.get_config(f"{CONFIG_KEY}.vault.name")
     credentials_file = config.project.get_config(f"{CONFIG_KEY}.vault.credentials_file")
     credentials_path = get_aws_credentials(vault_name, credentials_file)
@@ -143,6 +145,18 @@ def sync_dashboard_csv(csv_path: Path) -> int:
         merged_csv, rows_added = merge_rows(existing_csv, new_csv)
         if not rows_added:
             logger.info("No new rows to append to %s", destination)
+            return 0
+
+        if _is_dry_run():
+            run_ids = sorted({row[RUN_ID_COLUMN] for row in csv.DictReader(io.StringIO(new_csv))})
+            logger.info(
+                "Dry run: would append %d rows (uuid=%s) from %s to %s (%s)",
+                rows_added,
+                ", ".join(run_ids),
+                csv_path,
+                destination,
+                write_condition,
+            )
             return 0
 
         try:

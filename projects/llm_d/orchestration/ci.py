@@ -62,6 +62,8 @@ def init_vaults_for_phase(phase: str):
     extra_mandatory = []
     if phase == "prepare":
         extra_mandatory.extend(rhoai_list_mandatory_vaults())
+    elif phase == "test":
+        extra_mandatory.extend(dashboard_csv.list_vaults())
 
     vault.phase_vault_init(phase, extra_mandatory=(extra_mandatory or None))
 

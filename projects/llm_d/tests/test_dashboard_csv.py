@@ -170,6 +170,7 @@ class _FakeS3:
         self.exceptions = type(
             "Exceptions", (), {"NoSuchKey": _NoSuchKey, "ClientError": _ClientError}
         )
+        self.get_calls: list[tuple[str, str]] = []
         self.put_calls: list[dict] = []
         # Contents written by "another job" right before each of our next puts
         # (None: the other job deleted the object).
@@ -179,6 +180,7 @@ class _FakeS3:
         return f'"v{self.version}"'
 
     def get_object(self, *, Bucket: str, Key: str) -> dict:
+        self.get_calls.append((Bucket, Key))
         if self.content is None:
             raise _NoSuchKey()
         return {"Body": io.BytesIO(self.content.encode()), "ETag": self._etag()}
@@ -210,12 +212,18 @@ class _FakeProject:
 def sync_setup(monkeypatch, tmp_path):
     from projects.caliper.cli import s3_export
 
-    def _install(*, existing: str | None, dry_run: bool = False) -> _FakeS3:
+    def _install(
+        *,
+        existing: str | None,
+        dry_run: bool = False,
+        csv_dry_run: bool = False,
+    ) -> _FakeS3:
         fake_s3 = _FakeS3(existing)
         project = _FakeProject(
             {
                 "caliper.postprocess.csv_dashboard.bucket": "bucket",
                 "caliper.postprocess.csv_dashboard.s3_key": "staging/llmd.csv",
+                "caliper.postprocess.csv_dashboard.dry_run": csv_dry_run,
                 "caliper.postprocess.csv_dashboard.vault.name": "vault",
                 "caliper.postprocess.csv_dashboard.vault.credentials_file": "aws.credentials",
                 "caliper.export.dry_run": dry_run,
@@ -260,12 +268,35 @@ def test_sync_does_not_upload_when_nothing_is_new(sync_setup, tmp_path) -> None:
     assert fake_s3.put_calls == []
 
 
-def test_sync_dry_run_does_not_touch_s3(sync_setup, tmp_path) -> None:
-    fake_s3 = sync_setup(existing=_staging_csv(), dry_run=True)
+@pytest.mark.parametrize("flag", ["csv_dry_run", "dry_run"])
+def test_sync_dry_run_validates_against_s3_without_writing(
+    sync_setup, tmp_path, caplog, flag
+) -> None:
+    fake_s3 = sync_setup(existing=_staging_csv("run-0"), **{flag: True})
+    csv_path = tmp_path / "dashboard.csv"
+    csv_path.write_text(_dashboard_csv({"uuid": "run-1"}, {"uuid": "run-1"}), encoding="utf-8")
+
+    with caplog.at_level("INFO", logger=dashboard_csv.__name__):
+        assert dashboard_csv.sync_dashboard_csv(csv_path) == 0
+
+    assert fake_s3.get_calls == [("bucket", "staging/llmd.csv")]
+    assert fake_s3.put_calls == []
+    assert (
+        f"Dry run: would append 2 rows (uuid=run-1) from {csv_path} "
+        "to s3://bucket/staging/llmd.csv ({'IfMatch': '\"v0\"'})"
+    ) in caplog.text
+
+
+def test_sync_dry_run_catches_column_mismatch_against_s3(sync_setup, tmp_path) -> None:
+    fake_s3 = sync_setup(
+        existing=_staging_csv("run-0").replace("notes", "comments", 1),
+        csv_dry_run=True,
+    )
     csv_path = tmp_path / "dashboard.csv"
     csv_path.write_text(_dashboard_csv({"uuid": "run-1"}), encoding="utf-8")
 
-    assert dashboard_csv.sync_dashboard_csv(csv_path) == 0
+    with pytest.raises(dashboard_csv.DashboardCsvError, match="do not match"):
+        dashboard_csv.sync_dashboard_csv(csv_path)
     assert fake_s3.put_calls == []
 
 

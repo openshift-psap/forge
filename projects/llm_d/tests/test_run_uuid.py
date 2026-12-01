@@ -47,7 +47,8 @@ def test_run_uuid_uses_the_configured_value(project) -> None:
 
 def test_test_labels_carry_the_job_run_uuid(project, monkeypatch, tmp_path) -> None:
     project("configured-uuid")
-    monkeypatch.setattr(test_phase.env, "ARTIFACT_DIR", tmp_path, raising=False)
+    monkeypatch.setenv("ARTIFACT_DIR", str(tmp_path))
+    test_phase.env.init()
     monkeypatch.setattr(test_phase.runtime_config, "get_model_name", lambda: "model")
     monkeypatch.setattr(test_phase.runtime_config, "get_deployment_profile_name", lambda: "prof")
     monkeypatch.setattr(test_phase.runtime_config, "get_benchmark_keys", lambda: [])

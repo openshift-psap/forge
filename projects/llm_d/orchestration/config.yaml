@@ -74,6 +74,7 @@ caliper:
     # Append the dashboard CSV rows to the consolidated staging dashboard CSV
     csv_dashboard:
       enabled: false
+      dry_run: false
       bucket: psap-dashboard-data
       s3_key: staging/llmd-dashboard/llmd-dashboard.csv
       vault:
