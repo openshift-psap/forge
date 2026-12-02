@@ -106,8 +106,8 @@ def verify_cluster_access(args, ctx):
         "--for=condition=Ready",
         "nodes",
         "--all",
-        "--timeout=10m",
-        timeout_seconds=660,
+        "--timeout=1h",
+        timeout_seconds=3660,
         log_stdout=False,
         log_stderr=False,
     )

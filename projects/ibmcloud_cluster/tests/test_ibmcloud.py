@@ -235,12 +235,12 @@ class WrapperTests(unittest.TestCase):
             [command for command, _ in commands],
             [
                 ("whoami",),
-                ("wait", "--for=condition=Ready", "nodes", "--all", "--timeout=10m"),
+                ("wait", "--for=condition=Ready", "nodes", "--all", "--timeout=1h"),
                 ("get", "nodes", "-o", "json"),
                 ("get", "pods", "-A", "-o", "name"),
             ],
         )
-        self.assertEqual(commands[1][1]["timeout_seconds"], 660)
+        self.assertEqual(commands[1][1]["timeout_seconds"], 3660)
         self.assertFalse(commands[1][1]["log_stdout"])
         self.assertFalse(commands[1][1]["log_stderr"])
 
