@@ -1097,7 +1097,7 @@ def _should_run_burnin() -> bool:
     if not burnin_cfg.get("enabled", False):
         return False
 
-    if profiler_phase.is_enabled():
+    if profiler_phase.workload_completed():
         logger.info("Burn-in phase skipped: the profiler phase already drove the model")
         return False
 
