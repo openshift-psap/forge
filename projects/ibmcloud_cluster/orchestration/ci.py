@@ -88,6 +88,7 @@ def create_cluster() -> int:
             vault_dir=vault_dir,
             settings_file_path=str(settings_file),
             job_name=os.environ["FJOB_NAME"],
+            job_owner=config.project.get_config("ci_job.owner", "", warn=False, print=False) or "",
         )
         capture_cluster_state(
             kubeconfig_path=str(state / "install" / "installer" / "auth" / "kubeconfig"),

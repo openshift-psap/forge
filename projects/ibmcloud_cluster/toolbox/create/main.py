@@ -1,6 +1,7 @@
 """Create an IBM Cloud cluster using release scripts and Forge DSL tasks."""
 
 import json
+import logging
 import re
 import shlex
 import shutil
@@ -18,15 +19,19 @@ from ..public import ClusterConfig, validate_vault_directory
 SENSITIVE_ENV_NAME_PATTERN = re.compile(
     r"API[_-]?KEY|CREDENTIAL|PASSWORD|PASSWD|PRIVATE[_-]?KEY|SECRET|SSH[_-]?KEY|TOKEN", re.I
 )
+logger = logging.getLogger("DSL")
 
 
 @entrypoint
-def run(*, state_dir: str, vault_dir: str, settings_file_path: str, job_name: str) -> dict:
+def run(
+    *, state_dir: str, vault_dir: str, settings_file_path: str, job_name: str, job_owner: str = ""
+) -> dict:
     """Create a cluster, retaining installer assets in the internal workspace.
 
     Args:
         state_dir: Private persistent directory unique to this pipeline run.
         job_name: FournosJob name, or an explicit standalone run identifier.
+        job_owner: Optional FournosJob owner used in the generated cluster name.
         vault_dir: Read-only directory satisfying toolbox.public.CREATE_VAULT_FILES.
         settings_file_path: YAML matching toolbox.public.ClusterConfig (no outer key).
     """
@@ -41,6 +46,9 @@ def validate_inputs(args, ctx):
     ctx.state_dir = state_directory(args.state_dir)
     ctx.settings = ClusterConfig.from_yaml(args.settings_file_path).model_dump()
     ctx.vault_dir = validate_vault_directory(args.vault_dir, for_create=True)
+    settings_artifact = Path(args.artifact_dir) / "src" / "ibmcloud-settings.yaml"
+    settings_artifact.parent.mkdir(parents=True, exist_ok=True)
+    settings_artifact.write_text(yaml.safe_dump(ctx.settings))
     return "Cluster inputs validated"
 
 
@@ -61,10 +69,23 @@ def prepare_workspace(args, ctx):
 @task
 def prepare_release_scripts(args, ctx):
     """Fetch the pinned release steps and save non-secret inputs for teardown."""
-    common.prepare(ctx.settings["release"]["commit"], ctx.state_dir / "release")
+    commit = ctx.settings["release"]["commit"]
+    release_dir = ctx.state_dir / "release"
+    logger.info(
+        "Fetching release scripts from https://github.com/openshift/release/commit/%s", commit
+    )
+    common.prepare(commit, release_dir)
+    scripts_dir = Path(args.artifact_dir) / "scripts"
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+    for step in common.STEPS:
+        for suffix in common.STEP_FILE_SUFFIXES:
+            filename = f"{step}-{suffix}"
+            shutil.copyfile(release_dir / filename, scripts_dir / filename)
+    shutil.copyfile(release_dir / "lease.sh", scripts_dir / "lease.sh")
+
     # The DSL publishes task context, so keep the environment limited to non-secret values.
     ctx.install_env = prepare_install_environment(
-        ctx.settings, ctx.state_dir, ctx.vault_dir, args.job_name
+        ctx.settings, ctx.state_dir, ctx.vault_dir, args.job_name, job_owner=args.job_owner
     )
     (ctx.state_dir / "inputs.json").write_text(json.dumps(ctx.install_env))
     write_install_environment_artifact(args.artifact_dir, ctx.install_env)
@@ -134,11 +155,14 @@ def install_cluster(args, ctx):
 
 
 def prepare_install_environment(
-    settings: dict, state_dir: Path, vault_dir: Path, job_name: str
+    settings: dict, state_dir: Path, vault_dir: Path, job_name: str, *, job_owner: str = ""
 ) -> dict[str, str]:
     # Keep the generated name short; the full job name is retained in saved inputs.
     name_prefix = job_name.replace(".", "-")
-    if len(name_prefix) > 14:
+    owner_prefix = re.sub(r"[^a-z0-9]+", "-", job_owner.lower()).strip("-")[:8].rstrip("-")
+    if owner_prefix:
+        name_prefix = f"{owner_prefix}-{name_prefix[-5:].lstrip('-')}"
+    elif len(name_prefix) > 14:
         name_prefix = f"{name_prefix[:8].rstrip('-')}-{name_prefix[-5:].lstrip('-')}"
     unique_hash = uuid.uuid4().hex[:12]
     install_env = common.release_environment_defaults(state_dir / "release")
@@ -177,7 +201,7 @@ def prepare_install_environment(
 
 def write_install_environment_artifact(artifact_dir: Path, install_env: dict[str, str]) -> None:
     """Write a review copy of installer settings, redacting sensitive-named variables."""
-    artifact_path = artifact_dir / "artifacts" / "install_env.txt"
+    artifact_path = artifact_dir / "src" / "install_env.txt"
     artifact_path.parent.mkdir(parents=True, exist_ok=True)
     lines = []
     for name, value in sorted(install_env.items()):
@@ -192,7 +216,7 @@ def write_redacted_install_config_artifact(artifact_dir: Path, install_config: d
     for name in ("pullSecret", "sshKey"):
         if name in redacted_config:
             redacted_config[name] = "REDACTED"
-    artifact_path = artifact_dir / "artifacts" / "install-config.redacted.yaml"
+    artifact_path = artifact_dir / "src" / "install-config.redacted.yaml"
     artifact_path.parent.mkdir(parents=True, exist_ok=True)
     artifact_path.write_text(yaml.safe_dump(redacted_config, sort_keys=False))
 

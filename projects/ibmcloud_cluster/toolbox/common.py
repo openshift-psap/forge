@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shlex
 import subprocess
 import urllib.request
 from pathlib import Path
@@ -20,7 +21,7 @@ STEPS = {
 }
 STEP_FILE_SUFFIXES = ("commands.sh", "ref.yaml")
 ROOT = "ci-operator/step-registry/"
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("DSL")
 
 # Only paths used by the supported IBM/public-cluster branch are relocated.
 # Exact occurrence counts fail closed if a new upstream revision changes them.
@@ -150,10 +151,16 @@ def run_step_command(step: str, root: Path, runtime: Path, step_environment: dic
     }
     log_path = root / "logs" / f"{runtime.name}-{step}.log"
     script_path = root / "release" / f"{step}-commands.sh"
+    command = ["bash", str(script_path)]
     with log_path.open("w") as log:
-        logger.info("Running release/%s-commands.sh", step)
+        logger.info(
+            "Running release/%s-commands.sh: %s (stdout and stderr saved to %s)",
+            step,
+            shlex.join(command),
+            log_path,
+        )
         result = subprocess.run(
-            ["bash", str(script_path)],
+            command,
             cwd=runtime,
             env=child_env,
             stdout=log,

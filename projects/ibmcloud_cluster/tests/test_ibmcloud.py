@@ -77,7 +77,7 @@ class WrapperTests(unittest.TestCase):
             self.settings["control_plane"]["count"] + self.settings["workers"]["count"]
         )
         for target, replacement in (
-            ("prepare", lambda commit, destination: destination.mkdir()),
+            ("prepare", self.prepare_release_scripts),
             ("release_environment_defaults", lambda source: {}),
         ):
             mock = patch.object(main.common, target, replacement)
@@ -90,6 +90,13 @@ class WrapperTests(unittest.TestCase):
         self.enterContext(
             patch.object(capture_cluster_state, "_capture_shell", return_value="captured")
         )
+
+    def prepare_release_scripts(self, _commit, destination):
+        destination.mkdir()
+        for step in main.common.STEPS:
+            for suffix in main.common.STEP_FILE_SUFFIXES:
+                (destination / f"{step}-{suffix}").write_text(f"{step}-{suffix}\n")
+        (destination / "lease.sh").write_text("# Mock lease helper\n")
 
     def run_step_command(self, step, root, runtime, step_environment):
         self.calls.append((step, dict(step_environment)))
@@ -280,7 +287,7 @@ class WrapperTests(unittest.TestCase):
         self.state = self.directory / "ibmcloud"
         with (
             patch.object(env, "FORGE_SHARED_DIR", self.directory),
-            patch.object(ci.config, "project", SimpleNamespace(get_config=lambda _: self.settings)),
+            patch.object(ci.config, "project", SimpleNamespace(get_config=self.get_config)),
             patch.object(ci.vault, "init"),
             patch.object(
                 ci.vault, "get_vault_content_path", return_value=self.vault_dir / "ibmcloud-api-key"
@@ -308,22 +315,32 @@ class WrapperTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     def test_cluster_name_retains_job_identity_and_unique_suffix(self):
-        for job_name in ("test", "ibmcloud-create-destroy-abcde", "job." + "x" * 200 + "-abcde"):
-            with self.subTest(job_name=job_name):
+        for job_name, job_owner, namespace in (
+            ("test", "", "test"),
+            ("ibmcloud-create-destroy-abcde", "", "ibmcloud-abcde"),
+            ("job." + "x" * 200 + "-abcde", "", "job-xxxx-abcde"),
+            ("ibmcloud-create-destroy-vj48z", "ashtarkb", "ashtarkb-vj48z"),
+            ("ibmcloud-create-destroy-vj48z", " Team.Owner ", "team-own-vj48z"),
+            ("ibmcloud-create-destroy-vj48z", "---", "ibmcloud-vj48z"),
+        ):
+            with self.subTest(job_name=job_name, job_owner=job_owner):
                 first = main.prepare_install_environment(
-                    self.settings, self.state, self.vault_dir, job_name
+                    self.settings, self.state, self.vault_dir, job_name, job_owner=job_owner
                 )
                 second = main.prepare_install_environment(
-                    self.settings, self.state, self.vault_dir, job_name
+                    self.settings, self.state, self.vault_dir, job_name, job_owner=job_owner
                 )
                 self.assertEqual(first["JOB_NAME"], job_name)
                 self.assertLessEqual(len(first["CLUSTER_NAME"]), 27)
                 self.assertRegex(first["CLUSTER_NAME"], r"^[a-z0-9][a-z0-9-]*-[0-9a-f]{12}$")
-                self.assertTrue(first["NAMESPACE"].endswith(job_name[-5:]))
+                self.assertEqual(first["NAMESPACE"], namespace)
                 self.assertEqual(
                     first["CLUSTER_NAME"], f"{first['NAMESPACE']}-{first['UNIQUE_HASH']}"
                 )
                 self.assertNotEqual(first["CLUSTER_NAME"], second["CLUSTER_NAME"])
+
+    def get_config(self, key, default=None, **_):
+        return {"ibmcloud": self.settings, "ci_job.owner": "ashtarkb"}.get(key, default)
 
     def test_install_environment_artifact_contains_no_vault_contents(self):
         self.run_action("create")
@@ -334,6 +351,16 @@ class WrapperTests(unittest.TestCase):
         self.assertNotIn("test-credential", artifact)
         self.assertNotIn("ssh-ed25519 AAAADUMMY", artifact)
         self.assertNotIn('"auth":"test-credential"', artifact)
+        scripts_dir = artifact_path.parent.parent / "scripts"
+        self.assertEqual(
+            {script.name: script.read_bytes() for script in scripts_dir.iterdir()},
+            {script.name: script.read_bytes() for script in (self.state / "release").iterdir()},
+        )
+        commit = self.settings["release"]["commit"]
+        self.assertIn(
+            f"https://github.com/openshift/release/commit/{commit}",
+            (scripts_dir.parent / "task.log").read_text(),
+        )
 
     def test_destroy_requires_only_teardown_credentials(self):
         self.run_action("create")
@@ -371,7 +398,7 @@ class WrapperTests(unittest.TestCase):
                 os.environ, {"FOURNOS_CI": "true", "IBMCLOUD_IPI_PROFILE_PATH": str(self.vault_dir)}
             ),
             patch.object(env, "FORGE_SHARED_DIR", self.directory),
-            patch.object(ci.config, "project", SimpleNamespace(get_config=lambda _: self.settings)),
+            patch.object(ci.config, "project", SimpleNamespace(get_config=self.get_config)),
             patch.object(ci.vault, "_vault_manager", None),
             patch.object(ci.vault, "_strict_validation_enabled", True),
         ):
@@ -653,7 +680,7 @@ class WrapperTests(unittest.TestCase):
 
         with (
             patch.object(env, "FORGE_SHARED_DIR", self.directory),
-            patch.object(ci.config, "project", SimpleNamespace(get_config=lambda _: self.settings)),
+            patch.object(ci.config, "project", SimpleNamespace(get_config=self.get_config)),
             patch.object(ci.vault, "init"),
             patch.object(
                 ci.vault, "get_vault_content_path", return_value=self.vault_dir / "ibmcloud-api-key"
@@ -681,7 +708,7 @@ class WrapperTests(unittest.TestCase):
 
         with (
             patch.object(env, "FORGE_SHARED_DIR", self.directory),
-            patch.object(ci.config, "project", SimpleNamespace(get_config=lambda _: self.settings)),
+            patch.object(ci.config, "project", SimpleNamespace(get_config=self.get_config)),
             patch.object(ci.vault, "init"),
             patch.object(
                 ci.vault, "get_vault_content_path", return_value=self.vault_dir / "ibmcloud-api-key"
@@ -707,7 +734,7 @@ class WrapperTests(unittest.TestCase):
         artifact_path.mkdir(parents=True)
         with (
             patch.object(env, "FORGE_SHARED_DIR", self.directory),
-            patch.object(ci.config, "project", SimpleNamespace(get_config=lambda _: self.settings)),
+            patch.object(ci.config, "project", SimpleNamespace(get_config=self.get_config)),
             patch.object(ci.vault, "init"),
             patch.object(
                 ci.vault, "get_vault_content_path", return_value=self.vault_dir / "ibmcloud-api-key"

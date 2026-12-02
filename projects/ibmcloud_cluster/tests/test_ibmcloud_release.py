@@ -88,7 +88,7 @@ class ReleaseTests(unittest.TestCase):
     def test_review_environment_artifact_omits_vault_file_contents(self):
         artifact_dir = self.root / "toolbox-artifacts"
         main.write_install_environment_artifact(artifact_dir, self.install_env)
-        artifact = (artifact_dir / "artifacts/install_env.txt").read_text()
+        artifact = (artifact_dir / "src/install_env.txt").read_text()
         self.assertIn("FIPS_ENABLED=false", artifact)
         self.assertIn("CLUSTER_NAME=", artifact)
         self.assertNotIn("dummy-test-credential", artifact)
@@ -140,7 +140,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn("\n", normalized.read_text())
         self.assertEqual(normalized.stat().st_mode & 0o777, 0o600)
         self.assertEqual(config["platform"]["ibmcloud"]["resourceGroupName"], "test")
-        artifact_path = self.root / "toolbox-artifacts/artifacts/install-config.redacted.yaml"
+        artifact_path = self.root / "toolbox-artifacts/src/install-config.redacted.yaml"
         artifact = artifact_path.read_text()
         redacted_config = yaml.safe_load(artifact)
         self.assertEqual(redacted_config["pullSecret"], "REDACTED")
@@ -158,7 +158,7 @@ class ReleaseTests(unittest.TestCase):
                 "CLUSTER_NAME": "test-cluster",
             },
         )
-        artifact = (artifact_dir / "artifacts/install_env.txt").read_text()
+        artifact = (artifact_dir / "src/install_env.txt").read_text()
         self.assertIn("IBM_CLOUD_API_KEY='<REDACTED>'", artifact)
         self.assertIn("CLUSTER_NAME=test-cluster", artifact)
         self.assertNotIn("dummy-test-credential", artifact)
@@ -223,11 +223,13 @@ chmod +x "$RELEASE_RUNTIME_DIR/openshift-install"
     def test_script_failure_keeps_output_private(self):
         script = self.root / "release/test-commands.sh"
         script.write_text("echo dummy-test-credential; echo dummy-test-credential >&2; exit 7\n")
-        with self.assertLogs(upstream.__name__, level="INFO") as logs:
+        with self.assertLogs("DSL", level="INFO") as logs:
             with self.assertRaises(RuntimeError) as raised:
                 main.run_step_command("test", self.root, self.root / "install", self.install_env)
         self.assertNotIn("dummy-test-credential", str(raised.exception))
         self.assertIn("Running release/test-commands.sh", logs.output[0])
+        self.assertIn(f"bash {script}", logs.output[0])
+        self.assertIn(str(self.root / "logs/install-test.log"), logs.output[0])
         self.assertIn("finished with code 7", logs.output[1])
         self.assertNotIn("dummy-test-credential", "\n".join(logs.output))
         self.assertIn("dummy-test-credential", (self.root / "logs/install-test.log").read_text())
