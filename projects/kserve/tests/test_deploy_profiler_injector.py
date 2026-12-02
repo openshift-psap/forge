@@ -41,16 +41,22 @@ class FakeShell:
         self.calls.append(SimpleNamespace(command=command, input_text=input_text, check=check))
 
         if command.startswith("oc get namespace "):
-            return SimpleNamespace(returncode=1, stdout="", stderr="")
+            return SimpleNamespace(returncode=1, stdout="", stderr="NotFound")
         if command.startswith("oc get serviceaccount "):
-            return SimpleNamespace(returncode=1, stdout="", stderr="")
+            return SimpleNamespace(returncode=1, stdout="", stderr="NotFound")
         if command.startswith("oc get secret "):
-            return SimpleNamespace(returncode=1, stdout="", stderr="")
+            return SimpleNamespace(returncode=1, stdout="", stderr="NotFound")
         if command.startswith("oc get configmap "):
-            return SimpleNamespace(returncode=1, stdout="", stderr="")
+            return SimpleNamespace(returncode=1, stdout="", stderr="NotFound")
+        if command.startswith("oc get deployment "):
+            return SimpleNamespace(returncode=1, stdout="", stderr="NotFound")
+        if command.startswith("oc get service "):
+            return SimpleNamespace(returncode=1, stdout="", stderr="NotFound")
         if command.startswith("oc get mutatingwebhookconfiguration"):
-            return SimpleNamespace(returncode=1, stdout="", stderr="")
+            return SimpleNamespace(returncode=1, stdout="", stderr="NotFound")
         if "oc get pods" in command and "app=env-injector" in command:
+            if "conditions" in command:
+                return SimpleNamespace(returncode=0, stdout="True", stderr="")
             return SimpleNamespace(returncode=0, stdout="Running", stderr="")
 
         return SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -116,6 +122,11 @@ def test_full_deploy_on_clean_cluster() -> None:
     assert env["TARGET_NAMESPACE"] == "ns-target"
     assert env["TARGET_LABELS"] == "vllm-profiler/enabled=true"
     assert deployment["spec"]["template"]["spec"]["containers"][0]["image"] == ARGS.image
+    # The readiness probe gates Ready on the TLS listener accepting
+    # connections, so the wait-for-Ready return implies injectability.
+    assert deployment["spec"]["template"]["spec"]["containers"][0]["readinessProbe"][
+        "tcpSocket"
+    ] == {"port": "https"}
 
     assert ("Service", "env-injector") in by_kind
 
@@ -269,6 +280,27 @@ def test_teardown_reports_absent_resources() -> None:
     assert fake.deleted == []
 
 
+def test_teardown_raises_on_lookup_failure() -> None:
+    """Only NotFound means absent; Forbidden or connection errors must raise.
+
+    Treating every oc get failure as absence would report cleanup that was
+    never performed while the resource may still exist.
+    """
+    from projects.kserve.toolbox.teardown_profiler_injector import main as teardown
+
+    def forbidden_get(command, check=True, input_text=None, **_kwargs):
+        if command.startswith("oc get "):
+            return SimpleNamespace(
+                returncode=1, stdout="", stderr="Forbidden: user cannot get resource"
+            )
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    args = SimpleNamespace(namespace="ns-target", labels=OWNERSHIP_LABELS)
+    with patch.object(dsl_shell, "run", side_effect=forbidden_get):
+        with pytest.raises(RuntimeError, match="Could not determine ownership"):
+            teardown.remove_webhook_configuration(args, SimpleNamespace())
+
+
 def test_teardown_removes_orphaned_owned_secret_in_foreign_namespace() -> None:
     fake = TeardownShell(
         {
@@ -304,6 +336,91 @@ def test_deploy_reuses_foreign_configmap_without_relabeling() -> None:
 
     applied = [call for call in fake.calls if call.input_text and "ConfigMap" in call.input_text]
     assert applied == []
+
+
+def test_deploy_reuses_foreign_injector_resources_without_relabeling() -> None:
+    """A foreign webhook/Deployment/Service is reused as-is, never adopted.
+
+    Applying over a foreign resource would stamp the ownership labels on
+    it, and a matching teardown would then delete it.
+    """
+    fake = FakeShell()
+
+    def foreign_get(command, check=True, input_text=None, **_kwargs):
+        for prefix in (
+            "oc get mutatingwebhookconfiguration ",
+            "oc get deployment ",
+            "oc get service ",
+        ):
+            if command.startswith(prefix) and "metadata.labels" in command:
+                return SimpleNamespace(returncode=0, stdout='{"custom":"true"}', stderr="")
+        return fake(command, check=check, input_text=input_text, **_kwargs)
+
+    with patch.object(dsl_shell, "run", side_effect=foreign_get):
+        result = deploy.deploy_webhook_configuration(ARGS, SimpleNamespace())
+        assert "reusing as-is" in result
+        deploy.deploy_injector_deployment(ARGS, SimpleNamespace())
+
+    applied_kinds = {
+        yaml.safe_load(call.input_text)["kind"]
+        for call in fake.calls
+        if call.input_text and call.command.startswith("oc apply")
+    }
+    assert "MutatingWebhookConfiguration" not in applied_kinds
+    assert "Deployment" not in applied_kinds
+    assert "Service" not in applied_kinds
+
+
+def _sitecustomize_profiler_config() -> type:
+    """Load the ProfilerConfig class from the sitecustomize template.
+
+    Extracted via ast (instead of importing the template) so the test does
+    not execute the module-level import hook that sitecustomize installs.
+    """
+    import os as _os
+    import typing
+
+    template = Path(deploy.__file__).parent / "templates" / "sitecustomize.py"
+    tree = ast.parse(template.read_text())
+    cls_node = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == "ProfilerConfig"
+    )
+    namespace = {
+        "__file__": str(template),
+        "os": _os,
+        # The template's runtime-evaluated annotations need the typing
+        # aliases; UP006 does not apply to namespace values, not annotations
+        "List": typing.List,  # noqa: UP006
+        "Tuple": typing.Tuple,  # noqa: UP006
+        "Optional": typing.Optional,  # noqa: UP006
+    }
+    exec(compile(ast.Module(body=[cls_node], type_ignores=[]), str(template), "exec"), namespace)
+    return namespace["ProfilerConfig"]
+
+
+def test_sitecustomize_rejects_invalid_ranges() -> None:
+    """Invalid ranges must stop profiler setup, not fall back to 100-150."""
+    profiler_config = _sitecustomize_profiler_config()
+    cfg = profiler_config()
+
+    # Sanity: the shipped template config parses to the documented window
+    assert cfg.ranges == [(500, 503)]
+    assert cfg._parse_ranges("50-100,200-300") == [(50, 100), (200, 300)]
+    assert cfg._parse_ranges("0-50") == [(0, 50)]
+
+    for invalid in ("500-bad", "500", "10-5", "a-b", ""):
+        with pytest.raises(ValueError):
+            cfg._parse_ranges(invalid)
+
+
+def test_sitecustomize_closes_incomplete_window_on_gate_removal() -> None:
+    """An active profiler is exported (marked incomplete) when the gate closes."""
+    source = (Path(deploy.__file__).parent / "templates" / "sitecustomize.py").read_text()
+    # The gate-removal branch must close the active window before returning,
+    # and the gate-change branch must close it before resetting.
+    assert source.count("_close_incomplete_window()") >= 2
 
 
 def test_label_commands_use_separate_arguments() -> None:

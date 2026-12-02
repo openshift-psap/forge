@@ -90,6 +90,45 @@ def _render_labels(labels: dict[str, str] | None) -> str:
     return " ".join(f"{key}={value}" for key, value in sorted(labels.items()))
 
 
+def _existing_labels(resource: str, name: str, namespace: str | None = None) -> dict | None:
+    """Return the labels of an existing resource; None when it does not exist."""
+    ns_args = f"-n {namespace} " if namespace else ""
+    result = shell.run(
+        f"oc get {resource} {name} {ns_args}-o jsonpath='{{.metadata.labels}}'",
+        check=False,
+    )
+    if result.returncode != 0:
+        return None
+
+    import json
+
+    try:
+        labels = json.loads(result.stdout.strip().strip("'") or "{}")
+    except ValueError:
+        labels = {}
+    return labels if isinstance(labels, dict) else {}
+
+
+def _is_foreign(
+    resource: str,
+    name: str,
+    namespace: str | None,
+    ownership: dict[str, str] | None,
+) -> bool:
+    """True when the resource exists but does not carry the ownership labels.
+
+    Foreign resources (deployed by someone else, e.g. a manually-installed
+    injector) are reused as-is: applying over them would stamp the ownership
+    labels on, and a matching teardown would then delete them.
+    """
+    if not ownership:
+        return False
+    existing = _existing_labels(resource, name, namespace)
+    if existing is None:
+        return False
+    return not all(existing.get(key) == value for key, value in ownership.items())
+
+
 @task
 def ensure_injector_namespace(args, context):
     """Create the injector namespace, labelled, in one atomic apply.
@@ -271,6 +310,12 @@ def ensure_tls_certificate(args, context):
 
 @task
 def deploy_webhook_configuration(args, context):
+    if _is_foreign("mutatingwebhookconfiguration", WEBHOOK_NAME, None, args.labels):
+        return (
+            f"MutatingWebhookConfiguration {WEBHOOK_NAME} not owned by this "
+            "deployment, reusing as-is"
+        )
+
     ca_bundle = getattr(context, "ca_bundle", None) or _webhook_ca_bundle()
     if not ca_bundle:
         raise RuntimeError(
@@ -344,6 +389,17 @@ def deploy_injector_deployment(args, context):
                                 {"name": "INJECT_ENV_VALUE", "value": args.inject_env_value},
                             ],
                             "ports": [{"containerPort": 8443, "name": "https", "protocol": "TCP"}],
+                            # Gates the pod Ready condition on the TLS listener
+                            # actually accepting connections: without it the pod
+                            # is Ready as soon as the container starts, and the
+                            # API server can create workload pods without
+                            # injection during that window (failurePolicy: Ignore).
+                            "readinessProbe": {
+                                "tcpSocket": {"port": "https"},
+                                "initialDelaySeconds": 2,
+                                "periodSeconds": 5,
+                                "failureThreshold": 36,
+                            },
                             "volumeMounts": [
                                 {"mountPath": "/tls", "name": "tls", "readOnly": True}
                             ],
@@ -367,9 +423,25 @@ def deploy_injector_deployment(args, context):
             "ports": [{"port": 443, "targetPort": "https", "protocol": "TCP"}],
         },
     }
-    shell.run("oc apply -f -", input_text=yaml.safe_dump(deployment))
-    shell.run("oc apply -f -", input_text=yaml.safe_dump(service))
-    return f"Applied env-injector Deployment and Service in {INJECTOR_NAMESPACE}"
+    applied = []
+    reused = []
+    if _is_foreign("deployment", "env-injector", INJECTOR_NAMESPACE, args.labels):
+        reused.append("Deployment env-injector")
+    else:
+        shell.run("oc apply -f -", input_text=yaml.safe_dump(deployment))
+        applied.append("Deployment env-injector")
+    if _is_foreign("service", "env-injector", INJECTOR_NAMESPACE, args.labels):
+        reused.append("Service env-injector")
+    else:
+        shell.run("oc apply -f -", input_text=yaml.safe_dump(service))
+        applied.append("Service env-injector")
+
+    messages = []
+    if applied:
+        messages.append(f"Applied {' and '.join(applied)} in {INJECTOR_NAMESPACE}")
+    if reused:
+        messages.append(", ".join(reused) + " not owned by this deployment, reusing as-is")
+    return "; ".join(messages)
 
 
 @task
@@ -380,26 +452,11 @@ def deploy_profiler_configmap(args, context):
     ownership labels; a foreign ConfigMap (e.g. from another injector
     instance targeting the same namespace) is left untouched.
     """
-    if args.labels:
-        result = shell.run(
-            f"oc get configmap {CONFIGMAP_NAME} -n {args.namespace} "
-            "-o jsonpath='{.metadata.labels}'",
-            check=False,
+    if _is_foreign("configmap", CONFIGMAP_NAME, args.namespace, args.labels):
+        return (
+            f"ConfigMap {CONFIGMAP_NAME} in {args.namespace} not owned by "
+            "this deployment, reusing as-is"
         )
-        if result.returncode == 0:
-            import json as _json
-
-            try:
-                existing = _json.loads(result.stdout.strip().strip("'") or "{}")
-            except ValueError:
-                existing = {}
-            if not isinstance(existing, dict) or not all(
-                existing.get(key) == value for key, value in args.labels.items()
-            ):
-                return (
-                    f"ConfigMap {CONFIGMAP_NAME} in {args.namespace} not owned by "
-                    "this deployment, reusing as-is"
-                )
     sitecustomize = (_TEMPLATES_DIR / "sitecustomize.py").read_text()
     profiler_config = (_TEMPLATES_DIR / "profiler_config.yaml").read_text()
     profiler_config = profiler_config.replace(
@@ -426,15 +483,32 @@ def deploy_profiler_configmap(args, context):
 @retry(attempts=30, delay=10, backoff=1.0, retry_on_exceptions=True)
 @task
 def wait_for_injector_pod(args, context):
+    """Wait until the injector pod is Ready, not merely Running.
+
+    The webhook container has a TCP readiness probe on the TLS port, so
+    Ready means the listener accepts connections. Waiting only for the
+    Running phase would return before that: with failurePolicy Ignore,
+    the API server would then create workload pods without injection
+    during the startup window.
+    """
     result = shell.run(
         f"oc get pods -n {INJECTOR_NAMESPACE} -l app=env-injector "
-        "-o jsonpath='{.items[0].status.phase}'",
+        "-o jsonpath='{.items[0].status.conditions[?(@.type==\"Ready\")].status}'",
         check=False,
     )
-    phase = result.stdout.strip().strip("'")
-    if result.returncode != 0 or phase != "Running":
-        raise RuntimeError(
-            f"env-injector pod not running yet (status: {phase or 'not found'}); "
-            "check the deployment in the injector namespace"
+    ready = result.stdout.strip().strip("'")
+    if result.returncode != 0 or ready != "True":
+        phase = (
+            shell.run(
+                f"oc get pods -n {INJECTOR_NAMESPACE} -l app=env-injector "
+                "-o jsonpath='{.items[0].status.phase}'",
+                check=False,
+            )
+            .stdout.strip()
+            .strip("'")
         )
-    return "OK: env-injector pod is Running"
+        raise RuntimeError(
+            f"env-injector pod not Ready yet (phase: {phase or 'not found'}); "
+            "check the deployment and the webhook container in the injector namespace"
+        )
+    return "OK: env-injector pod is Ready (webhook TLS listener accepting connections)"

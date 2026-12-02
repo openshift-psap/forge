@@ -65,7 +65,15 @@ def _is_owned(resource: str, name: str, namespace: str | None, labels: dict[str,
         check=False,
     )
     if result.returncode != 0:
-        return "absent"
+        stderr = (result.stderr or "").strip()
+        # Only a confirmed NotFound means the resource is gone; other
+        # failures (Forbidden, connection errors) must not be mistaken for
+        # absence, or teardown would report cleanup it did not perform.
+        if "notfound" in stderr.lower() or "not found" in stderr.lower():
+            return "absent"
+        raise RuntimeError(
+            f"Could not determine ownership of {resource} {name}: {stderr or 'oc get failed'}"
+        )
 
     try:
         resource_labels = json.loads(result.stdout.strip().strip("'") or "{}")
