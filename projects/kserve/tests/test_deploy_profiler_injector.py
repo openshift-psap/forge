@@ -161,12 +161,17 @@ def test_tls_certificate_generation_and_reuse() -> None:
     _run_all_tasks(fake)
     assert any("oc create secret tls" in cmd for cmd in fake.commands())
 
-    # Second run: secret and valid webhook CA bundle already exist.
+    # Second run: owned secret and valid webhook CA bundle already exist.
     class ReusingShell(FakeShell):
         def __call__(self, command, check=True, input_text=None, **_kwargs):
             result = super().__call__(command, check, input_text, **_kwargs)
-            if command.startswith("oc get secret "):
-                return SimpleNamespace(returncode=0, stdout="secret/env-injector-certs", stderr="")
+            if command.startswith("oc get secret ") and "metadata.labels" in command:
+                return SimpleNamespace(returncode=0, stdout=json.dumps(OWNERSHIP_LABELS), stderr="")
+            if (
+                command.startswith("oc get mutatingwebhookconfiguration")
+                and "metadata.labels" in command
+            ):
+                return SimpleNamespace(returncode=0, stdout=json.dumps(OWNERSHIP_LABELS), stderr="")
             if command.startswith("oc get mutatingwebhookconfiguration"):
                 ca = base64.b64encode(b"-----BEGIN CERTIFICATE-----" + b"x" * 200).decode()
                 return SimpleNamespace(returncode=0, stdout=ca, stderr="")
@@ -175,6 +180,61 @@ def test_tls_certificate_generation_and_reuse() -> None:
     fake2 = ReusingShell()
     _run_all_tasks(fake2)
     assert not any("oc create secret tls" in cmd for cmd in fake2.commands())
+
+
+def test_deploy_reuses_foreign_tls_secret_without_rotating() -> None:
+    """A foreign TLS secret is never rotated: replacing it would desync the
+    foreign webhook's caBundle from the serving certificate and silently
+    disable injection (failurePolicy: Ignore)."""
+    fake = FakeShell()
+
+    def foreign_secret(command, check=True, input_text=None, **_kwargs):
+        if command.startswith("oc get secret ") and "metadata.labels" in command:
+            return SimpleNamespace(returncode=0, stdout='{"custom":"true"}', stderr="")
+        return fake(command, check=check, input_text=input_text, **_kwargs)
+
+    with patch.object(dsl_shell, "run", side_effect=foreign_secret):
+        result = deploy.ensure_tls_certificate(ARGS, SimpleNamespace())
+
+    assert "reusing as-is" in result
+    commands = fake.commands()
+    assert not any("oc delete secret" in cmd for cmd in commands)
+    assert not any("oc create secret tls" in cmd for cmd in commands)
+    assert not any("oc label secret" in cmd for cmd in commands)
+
+
+def test_tls_secret_read_error_raises_instead_of_treating_as_absent() -> None:
+    """A Forbidden read must not be mistaken for absence: treating it so
+    could rotate (or skip) a secret based on wrong information."""
+    fake = FakeShell()
+
+    def forbidden_secret(command, check=True, input_text=None, **_kwargs):
+        if command.startswith("oc get secret "):
+            return SimpleNamespace(
+                returncode=1, stdout="", stderr="Forbidden: user cannot get resource"
+            )
+        return fake(command, check=check, input_text=input_text, **_kwargs)
+
+    with patch.object(dsl_shell, "run", side_effect=forbidden_secret):
+        with pytest.raises(RuntimeError, match="Could not read secret"):
+            deploy.ensure_tls_certificate(ARGS, SimpleNamespace())
+
+
+def test_webhook_ca_read_error_raises_instead_of_invalidating() -> None:
+    """A Forbidden CA-bundle read must not be treated as an invalid CA: the
+    caller would regenerate the TLS secret and desync the webhook."""
+    fake = FakeShell()
+
+    def forbidden_webhook(command, check=True, input_text=None, **_kwargs):
+        if command.startswith("oc get mutatingwebhookconfiguration"):
+            return SimpleNamespace(
+                returncode=1, stdout="", stderr="Forbidden: user cannot get resource"
+            )
+        return fake(command, check=check, input_text=input_text, **_kwargs)
+
+    with patch.object(dsl_shell, "run", side_effect=forbidden_webhook):
+        with pytest.raises(RuntimeError, match="webhook CA bundle"):
+            deploy.ensure_tls_certificate(ARGS, SimpleNamespace())
 
 
 def test_tls_private_key_never_reaches_artifacts() -> None:

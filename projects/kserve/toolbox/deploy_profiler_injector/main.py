@@ -91,14 +91,21 @@ def _render_labels(labels: dict[str, str] | None) -> str:
 
 
 def _existing_labels(resource: str, name: str, namespace: str | None = None) -> dict | None:
-    """Return the labels of an existing resource; None when it does not exist."""
+    """Return the labels of an existing resource; None when it does not exist.
+
+    Raises on lookup failures other than NotFound: a Forbidden or transient
+    read error must not be mistaken for absence.
+    """
     ns_args = f"-n {namespace} " if namespace else ""
     result = shell.run(
         f"oc get {resource} {name} {ns_args}-o jsonpath='{{.metadata.labels}}'",
         check=False,
     )
     if result.returncode != 0:
-        return None
+        stderr = (result.stderr or "").strip()
+        if "notfound" in stderr.lower() or "not found" in stderr.lower():
+            return None
+        raise RuntimeError(f"Could not read {resource} {name}: {stderr or 'oc get failed'}")
 
     import json
 
@@ -174,14 +181,27 @@ def ensure_service_account(args, context):
 
 
 def _webhook_ca_bundle() -> str | None:
-    """Return the existing webhook caBundle if it is present and plausible."""
+    """Return the existing webhook caBundle if it is present and plausible.
+
+    Raises on lookup failures other than NotFound: a read error must not be
+    mistaken for an absent or invalid CA bundle, or the caller would rotate
+    a TLS secret that is fine.
+    """
     result = shell.run(
         f"oc get mutatingwebhookconfiguration {WEBHOOK_NAME} "
         "-o jsonpath='{.webhooks[0].clientConfig.caBundle}'",
         check=False,
     )
+    if result.returncode != 0:
+        stderr = (result.stderr or "").strip()
+        if "notfound" in stderr.lower() or "not found" in stderr.lower():
+            return None
+        raise RuntimeError(
+            f"Could not read the webhook CA bundle from {WEBHOOK_NAME}: {stderr or 'oc get failed'}"
+        )
+
     ca_bundle = result.stdout.strip().strip("'")
-    if result.returncode != 0 or len(ca_bundle) < MIN_CA_BUNDLE_LENGTH:
+    if len(ca_bundle) < MIN_CA_BUNDLE_LENGTH:
         return None
     return ca_bundle
 
@@ -281,19 +301,26 @@ def _generate_tls_certificate() -> str:
 
 @task
 def ensure_tls_certificate(args, context):
-    """Create the TLS secret on first run; reuse an existing CA bundle when valid."""
-    secret = shell.run(
-        f"oc get secret {CERT_SECRET_NAME} -n {INJECTOR_NAMESPACE} -o name",
-        check=False,
-    )
+    """Create the TLS secret on first run; reuse an existing CA bundle when valid.
+
+    Only rotates a secret this deployment owns: rotating a foreign secret
+    would desync the foreign webhook's caBundle from the serving
+    certificate, and with failurePolicy: Ignore new pods would silently
+    start without injection. Read failures raise instead of being treated
+    as absence.
+    """
+    if _is_foreign("secret", CERT_SECRET_NAME, INJECTOR_NAMESPACE, args.labels):
+        return f"Secret {CERT_SECRET_NAME} not owned by this deployment, reusing as-is"
+
+    existing = _existing_labels("secret", CERT_SECRET_NAME, INJECTOR_NAMESPACE)
     existing_ca = _webhook_ca_bundle()
 
-    if secret.returncode == 0 and existing_ca:
+    if existing is not None and existing_ca:
         return "TLS secret and webhook CA bundle already in place"
 
     # Self-heal: an existing secret without a valid webhook CA bundle cannot
     # be recovered (the CA is not stored in the secret), so regenerate.
-    if secret.returncode == 0:
+    if existing is not None:
         shell.run(f"oc delete secret {CERT_SECRET_NAME} -n {INJECTOR_NAMESPACE}")
         logger_note = "regenerated TLS certificate (webhook CA bundle was invalid)"
     else:
