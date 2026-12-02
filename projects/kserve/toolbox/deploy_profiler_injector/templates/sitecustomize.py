@@ -133,7 +133,10 @@ class ProfilerConfig:
             # PyYAML not available, skip file-based config
             pass
         except Exception as e:
-            print(f"[profiler-config] Warning: Failed to load config file: {e}")
+            # A malformed config file must stop profiler setup, not silently
+            # fall back to the default ranges.
+            print(f"[profiler-config] ERROR: Failed to load config file: {e}")
+            raise
 
     def _load_from_env(self):
         """Load configuration from environment variables."""
@@ -175,16 +178,30 @@ class ProfilerConfig:
             "100-150" -> [(100, 150)]
             "50-100,200-300" -> [(50, 100), (200, 300)]
             "0-50,100-150,300-350" -> [(0, 50), (100, 150), (300, 350)]
+
+        Raises ValueError for malformed entries: an invalid range must stop
+        profiler setup, not silently fall back to the default window.
         """
         ranges = []
         for range_str in ranges_str.split(','):
             range_str = range_str.strip()
-            if '-' in range_str:
-                try:
-                    start, end = range_str.split('-')
-                    ranges.append((int(start), int(end)))
-                except ValueError as e:
-                    print(f"[profiler-config] Warning: Invalid range '{range_str}': {e}")
+            parts = range_str.split('-')
+            if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
+                raise ValueError(
+                    f"Invalid profiler range '{range_str}': expected 'start-end'"
+                )
+            try:
+                start, end = int(parts[0]), int(parts[1])
+            except ValueError:
+                raise ValueError(
+                    f"Invalid profiler range '{range_str}': "
+                    "start and end must be integers"
+                )
+            if end < start:
+                raise ValueError(
+                    f"Invalid profiler range '{range_str}': end before start"
+                )
+            ranges.append((start, end))
         return ranges
 
     def get_output_filename(self, pid: Optional[int] = None, rank: Optional[int] = None, 
@@ -323,6 +340,40 @@ def wrap_func_with_profiler(original_func):
     profiling_active = False
     last_gate_value = None
 
+    def _close_incomplete_window():
+        """Stop a profiler whose window did not complete (gate closed/changed).
+
+        Exports what was captured with an _incomplete suffix so partial data
+        is preserved and identifiable instead of silently dropped, and the
+        next gate activation never replaces an unclosed profiler.
+        """
+        nonlocal profiling_active
+        if not profiling_active:
+            return
+        start, end = _config.ranges[current_range_idx]
+        try:
+            prof.stop()
+            output_file = _config.get_output_filename(
+                range_start=start, range_end=end, run_id=last_gate_value
+            )
+            if output_file.endswith(".json"):
+                output_file = output_file[:-5] + "_incomplete.json"
+            else:
+                output_file += "_incomplete"
+            prof.export_chrome_trace(output_file)
+            print(
+                f"[profiler] Window {start}-{end} incomplete (gate closed at "
+                f"call #{count}); exported partial trace to {output_file}",
+                flush=True,
+            )
+        except Exception as e:
+            print(
+                f"[profiler] ERROR closing incomplete window {start}-{end}: {e}",
+                flush=True,
+            )
+        finally:
+            profiling_active = False
+
     @functools.wraps(original_func)
     def wrapped_func(*args, **kwargs):
         nonlocal count, current_range_idx, profiling_active, prof, last_gate_value
@@ -335,11 +386,13 @@ def wrap_func_with_profiler(original_func):
             pass
 
         if gate_value is None:
+            _close_incomplete_window()
             last_gate_value = None
             result = original_func(*args, **kwargs)
             return result
 
         if gate_value != last_gate_value:
+            _close_incomplete_window()
             count = 0
             current_range_idx = 0
             profiling_active = False
