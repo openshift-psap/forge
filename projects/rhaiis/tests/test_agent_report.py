@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from projects.rhaiis.postprocess import agent as agent_module
 from projects.rhaiis.postprocess.agent import (
     _build_prompt,
@@ -227,7 +229,19 @@ def test_pr_scope_checks_candidate_rows_and_allows_different_tp_in_exclusions() 
     assert issue == "PR analysis refers to a different TP"
 
 
-def test_analysis_and_followup_share_report_thread_but_keep_job_session(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("agent_model", "thinking_level", "expected_level"),
+    [
+        ("gemini-4-neon", None, "high"),
+        ("gemini-4-neon", "low", "low"),
+        ("gemini-4-argon", None, None),
+        ("gemini-4-argon", "medium", "medium"),
+        ("openai:gpt-6-luna", None, None),
+    ],
+)
+def test_analysis_and_followup_share_model_settings_and_thread(
+    monkeypatch, agent_model, thinking_level, expected_level
+) -> None:
     sent = []
 
     def fake_urlopen(request, *, timeout):
@@ -239,7 +253,8 @@ def test_analysis_and_followup_share_report_thread_but_keep_job_session(monkeypa
     assert (
         agent_module.request_agent_analysis(
             model="google/gemma-4-12B-it",
-            agent_model="gemini-4-argon",
+            agent_model=agent_model,
+            thinking_level=thinking_level,
             accelerator="H200",
             current_version="current",
             compare_version="baseline",
@@ -256,13 +271,20 @@ def test_analysis_and_followup_share_report_thread_but_keep_job_session(monkeypa
             message="Find PRs",
             job_id="job-123",
             agent_url="https://example.test/v1/stream",
-            agent_model="gemini-4-argon",
+            agent_model=agent_model,
+            thinking_level=thinking_level,
             thread_id=thread_id,
         )
         == "ready"
     )
 
     assert len(sent) == 2
+    for body in sent:
+        assert body["model"] == agent_model
+        if expected_level is None:
+            assert "thinking_level" not in body
+        else:
+            assert body["thinking_level"] == expected_level
     assert [body["thread_id"] for body in sent] == [thread_id, thread_id]
     assert [body["session_id"] for body in sent] == [
         "forge-rhaiis-job-123",

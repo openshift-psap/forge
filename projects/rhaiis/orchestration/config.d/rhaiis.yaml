@@ -100,3 +100,4 @@ agent_analysis:
   enabled: false
   severity_threshold: 10
   model: gemini-4-neon
+  thinking_level: null  # Neon defaults to high. Argon uses its provider default.

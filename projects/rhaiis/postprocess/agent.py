@@ -200,6 +200,15 @@ def validate_pr_analysis_scope(
     return analysis, None
 
 
+def _agent_model_options(agent_model: str, thinking_level: str | None) -> dict[str, str]:
+    options = {"model": agent_model}
+    if thinking_level is None and agent_model == "gemini-4-neon":
+        thinking_level = "high"
+    if thinking_level is not None:
+        options["thinking_level"] = thinking_level
+    return options
+
+
 def request_agent_analysis(
     model: str,
     agent_model: str,
@@ -213,6 +222,7 @@ def request_agent_analysis(
     improvements: list | None = None,
     *,
     thread_id: str,
+    thinking_level: str | None = None,
 ) -> str | None:
     """Send regression context to the PSAP agent and return its analysis.
 
@@ -237,7 +247,7 @@ def request_agent_analysis(
         "session_id": session_id,
         "user_id": "forge-rhaiis",
         "stream_tokens": False,
-        "model": agent_model,
+        **_agent_model_options(agent_model, thinking_level),
     }
 
     logger.info("Requesting agent analysis for job %s", job_id)
@@ -278,6 +288,7 @@ def send_followup(
     agent_model: str,
     *,
     thread_id: str,
+    thinking_level: str | None = None,
 ) -> str | None:
     """Send a followup message to the agent on an existing session.
 
@@ -295,7 +306,7 @@ def send_followup(
         "session_id": session_id,
         "user_id": "forge-rhaiis",
         "stream_tokens": False,
-        "model": agent_model,
+        **_agent_model_options(agent_model, thinking_level),
     }
 
     logger.info("Sending agent followup for job %s", job_id)
