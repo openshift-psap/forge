@@ -3,6 +3,11 @@ Dataclass models for Caliper postprocess status.
 
 These models are used for generating and parsing postprocess_status.yaml files
 for notifications and status reporting.
+
+The outcome vocabulary they rely on (``FinalPostprocessStatus``,
+``PostprocessOutcome``, ``classify_postprocess_outcome``…) lives in
+:mod:`projects.core.library.postprocess_outcome`, the lower-layer module that
+``projects/core/library`` reads the status files with.
 """
 
 from __future__ import annotations
@@ -12,24 +17,15 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-
-class FinalPostprocessStatus(StrEnum):
-    """Final postprocess status levels."""
-
-    SUCCESS = "success"
-    TEST_FAILED = "test_failed"
-    PARSE_VISUALIZE_FAILED = "parse_visualize_failed"
-    KPI_PIPELINE_FAILED = "kpi_pipeline_failed"
-    PERFORMANCE_REGRESSION = "performance_regression"
-    PERFORMANCE_INCREASE = "performance_increase"
-
-
-class PostprocessTestPhase(StrEnum):
-    """Test phase outcomes."""
-
-    SUCCESS = "SUCCESS"
-    FAILED = "FAILED"
-    NOT_AVAILABLE = "NOT_AVAILABLE"
+from projects.core.library.postprocess_outcome import (
+    FinalPostprocessStatus,
+    PostprocessClassification,
+    PostprocessOutcome,
+    PostprocessTestPhase,
+    any_step_status,
+    classify_postprocess_outcome,
+    test_failed_from_phase,
+)
 
 
 class StepStatus(StrEnum):
@@ -236,6 +232,22 @@ class PostprocessStatus:
     def is_failure(self) -> bool:
         """Check if the postprocess failed."""
         return not self.is_success() and self.success is not True
+
+    def has_failed_steps(self) -> bool:
+        """Check whether any post-processing step failed."""
+        return any_step_status(self.steps, "failed")
+
+    def is_test_failure(self) -> bool:
+        """Check whether the test phase failed (as opposed to the post-processing)."""
+        return test_failed_from_phase(self.test_phase.phase, self.final_status)
+
+    def is_postprocess_failure(self) -> bool:
+        """Check whether the post-processing itself failed, independently of the test phase."""
+        return self.classify().outcome == PostprocessOutcome.POSTPROCESS_FAILURE
+
+    def classify(self) -> PostprocessClassification:
+        """Classify post-processing health independently of the test-phase outcome."""
+        return classify_postprocess_outcome(self.to_dict())
 
     def get_failure_reason(self) -> str | None:
         """Get human-readable failure reason."""
