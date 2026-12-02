@@ -50,7 +50,7 @@ from projects.caliper.orchestration.step_logging import (
 )
 
 # Import step result dataclasses
-from projects.caliper.public import (
+from projects.caliper.public.postprocess_models import (
     AiDataStepResult,
     BaseStepResult,
     CsvExportStepResult,
@@ -1572,8 +1572,8 @@ class CaliperPostprocessOrchestrator:
         """Generate HTML reports."""
 
         # Import here to avoid circular imports
+        from projects.caliper.orchestration.reports_index import generate_caliper_reports_index
         from projects.core.library.postprocess import generate_postprocess_status_report
-        from projects.core.library.reports_index import generate_caliper_reports_index
 
         try:
             generate_caliper_reports_index(result, self.output_dir, "reports_index.html")
@@ -1675,7 +1675,7 @@ class CaliperPostprocessOrchestrator:
     def _save_postprocess_status_yaml(self, result: dict[str, Any]) -> None:
         """Save postprocess status as YAML for GitHub notifications."""
         try:
-            from projects.caliper.public import (
+            from projects.caliper.public.postprocess_models import (
                 PostprocessStatus,
                 save_postprocess_status_yaml,
             )

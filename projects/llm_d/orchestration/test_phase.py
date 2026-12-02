@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import shutil
 import sys
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -196,6 +197,22 @@ def get_iso_timestamp() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
+def get_run_uuid() -> str:
+    """Return the UUID shared by all the tests of this Forge job.
+
+    The configured ``runtime.run_uuid`` is used when set; otherwise one is generated
+    on the first call and stored in the config, so the next tests reuse it.
+    """
+    run_uuid = config.project.get_config("runtime.run_uuid")
+    if run_uuid:
+        return run_uuid
+
+    run_uuid = str(uuid.uuid4())
+    config.project.set_config("runtime.run_uuid", run_uuid)
+    logger.info("Run UUID for this job: %s", run_uuid)
+    return run_uuid
+
+
 def create_test_labels() -> None:
     """Create caliper metadata file with model name, guidellm configuration, and test start time."""
 
@@ -206,6 +223,7 @@ def create_test_labels() -> None:
     labels = {
         "model_name": model_name,
         "deployment_profile": deployment_profile,
+        "run_uuid": get_run_uuid(),
     }
 
     if benchmark_keys:

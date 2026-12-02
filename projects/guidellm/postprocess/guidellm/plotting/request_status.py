@@ -19,6 +19,8 @@ from projects.caliper.postprocess.helpers.visualization_utils import (
     save_figure,
 )
 
+from .legend_style import config_color_map, natural_sort_key
+
 logger = logging.getLogger(__name__)
 
 
@@ -64,6 +66,9 @@ def _extract_status_data(
             }
         )
 
+    # stable legend/trace order across all request-status plots, independent of
+    # record order, matching the performance-analysis plots
+    result.sort(key=lambda group: natural_sort_key(group["legend_name"]))
     return result
 
 
@@ -80,6 +85,7 @@ def create_successful_requests_plot(
         if not groups:
             return None
 
+        color_map = config_color_map([group["legend_name"] for group in groups])
         fig = go.Figure()
 
         for group in groups:
@@ -90,6 +96,7 @@ def create_successful_requests_plot(
                     x=x_labels,
                     y=group["successful"],
                     name=legend_name,
+                    marker={"color": color_map[legend_name]},
                     hovertemplate=(
                         f"<b>{legend_name}</b><br>"
                         "Concurrency: %{x}<br>"
@@ -130,6 +137,7 @@ def create_total_errors_plot(
             return None
 
         has_any_errors = False
+        color_map = config_color_map([group["legend_name"] for group in groups])
         fig = go.Figure()
 
         for group in groups:
@@ -143,6 +151,7 @@ def create_total_errors_plot(
                     x=x_labels,
                     y=totals,
                     name=legend_name,
+                    marker={"color": color_map[legend_name]},
                     hovertemplate=(
                         f"<b>{legend_name}</b><br>"
                         "Concurrency: %{x}<br>"
@@ -205,6 +214,7 @@ def create_error_ratio_plot(
             return None
 
         has_any_errors = False
+        color_map = config_color_map([group["legend_name"] for group in groups])
         fig = go.Figure()
 
         for group in groups:
@@ -222,6 +232,8 @@ def create_error_ratio_plot(
                     customdata=[[errored, successful] for _, errored, successful, _ in points],
                     mode="lines+markers",
                     name=legend_name,
+                    line={"color": color_map[legend_name], "width": 2},
+                    marker={"color": color_map[legend_name], "size": 8},
                     hovertemplate=(
                         f"<b>{legend_name}</b><br>"
                         "Concurrency: %{x}<br>"

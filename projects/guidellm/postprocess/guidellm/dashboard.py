@@ -451,6 +451,16 @@ def _extract_dashboard_metrics(node: BaseTestNode) -> tuple[dict[str, Any], dict
                 scatter_latencies.append(lat)
                 scatter_output_tokens.append(req.get("output_tokens"))
                 scatter_prompt_tokens.append(req.get("prompt_tokens"))
+        # errored requests have no request_latency, but start/end times are populated:
+        # the error-response latency is end - start
+        scatter_error_times: list[float] = []
+        scatter_error_latencies: list[float] = []
+        for req in benchmark.get("requests", {}).get("errored", []):
+            t = req.get("request_start_time")
+            t_end = req.get("request_end_time")
+            if t is not None and t_end is not None:
+                scatter_error_times.append(t - bench_start)
+                scatter_error_latencies.append(t_end - t)
         request_scatter.append(
             {
                 "concurrency": intended_concurrency,
@@ -458,6 +468,8 @@ def _extract_dashboard_metrics(node: BaseTestNode) -> tuple[dict[str, Any], dict
                 "latencies": scatter_latencies,
                 "output_tokens": scatter_output_tokens,
                 "prompt_tokens": scatter_prompt_tokens,
+                "error_start_times": scatter_error_times,
+                "error_latencies": scatter_error_latencies,
             }
         )
 
@@ -741,6 +753,8 @@ def _merge_replica_performance_curves(
             combined_latencies: list[float] = []
             combined_output_tokens: list[Any] = []
             combined_prompt_tokens: list[Any] = []
+            combined_error_times: list[float] = []
+            combined_error_latencies: list[float] = []
             for i in indices:
                 if i < len(request_scatter):
                     point = request_scatter[i]
@@ -748,10 +762,14 @@ def _merge_replica_performance_curves(
                     combined_latencies.extend(point.get("latencies", []))
                     combined_output_tokens.extend(point.get("output_tokens") or [])
                     combined_prompt_tokens.extend(point.get("prompt_tokens") or [])
+                    combined_error_times.extend(point.get("error_start_times", []))
+                    combined_error_latencies.extend(point.get("error_latencies", []))
             merged_point = {
                 "concurrency": conc * replica_count,
                 "start_times": combined_times,
                 "latencies": combined_latencies,
+                "error_start_times": combined_error_times,
+                "error_latencies": combined_error_latencies,
             }
             # keep token counts only when they stay aligned with the request times
             if len(combined_output_tokens) == len(combined_times) and len(

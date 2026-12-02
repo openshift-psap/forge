@@ -13,6 +13,7 @@ from projects.guidellm.postprocess.guidellm.dashboard import (
     _merge_replica_performance_curves,
 )
 from projects.guidellm.postprocess.guidellm.plotting.request_scatter import (
+    create_error_scatter_plot,
     create_token_scatter_plot,
 )
 
@@ -91,6 +92,33 @@ def test_request_scatter_tokens_skipped_for_incomplete_requests(tmp_path: Path) 
     assert point["prompt_tokens"] == [235, 300]
 
 
+def test_request_scatter_errors_extracted(tmp_path: Path) -> None:
+    # errored requests carry start/end time but no request_latency (real GuideLLM output)
+    benchmark = {
+        **_BENCHMARK_WITH_TOKENS,
+        "requests": {
+            "successful": _BENCHMARK_WITH_TOKENS["requests"]["successful"],
+            "errored": [
+                {
+                    "request_start_time": 104.0,
+                    "request_end_time": 104.5,
+                    "request_latency": None,
+                    "info": {"error": "500 Internal Server Error"},
+                },
+                {"request_start_time": 105.0, "request_end_time": 110.0},
+                {"request_start_time": None, "request_end_time": 111.0},  # skipped: no start
+                {"request_start_time": 112.0, "request_end_time": None},  # skipped: no end
+            ],
+        },
+    }
+    node = _make_node(tmp_path, [benchmark])
+    extra, _curves = _extract_dashboard_metrics(node)
+
+    point = extra["request_scatter"][0]
+    assert point["error_start_times"] == [4.0, 5.0]
+    assert point["error_latencies"] == [0.5, 5.0]
+
+
 def test_merge_replica_scatter_concatenates_tokens() -> None:
     curves = {"intended_concurrency": [4, 4]}
     scatter = [
@@ -154,6 +182,53 @@ def test_merge_replica_scatter_drops_misaligned_tokens() -> None:
     assert "prompt_tokens" not in point
 
 
+def test_merge_replica_scatter_concatenates_errors() -> None:
+    curves = {"intended_concurrency": [4, 4]}
+    scatter = [
+        {
+            "concurrency": 4,
+            "start_times": [1.0],
+            "latencies": [1.5],
+            "error_start_times": [2.0, 3.0],
+            "error_latencies": [0.2, 4.9],
+        },
+        {
+            "concurrency": 4,
+            "start_times": [4.0],
+            "latencies": [0.5],
+            "error_start_times": [5.0],
+            "error_latencies": [0.3],
+        },
+    ]
+
+    _merged_curves, _breakdown, merged_scatter = _merge_replica_performance_curves(
+        curves, None, scatter
+    )
+
+    assert merged_scatter is not None
+    point = merged_scatter[0]
+    assert point["error_start_times"] == [2.0, 3.0, 5.0]
+    assert point["error_latencies"] == [0.2, 4.9, 0.3]
+
+
+def test_merge_replica_scatter_errors_default_empty() -> None:
+    # replica data extracted before this feature has no error keys
+    curves = {"intended_concurrency": [4, 4]}
+    scatter = [
+        {"concurrency": 4, "start_times": [1.0], "latencies": [1.5]},
+        {"concurrency": 4, "start_times": [2.0], "latencies": [0.5]},
+    ]
+
+    _merged_curves, _breakdown, merged_scatter = _merge_replica_performance_curves(
+        curves, None, scatter
+    )
+
+    assert merged_scatter is not None
+    point = merged_scatter[0]
+    assert point["error_start_times"] == []
+    assert point["error_latencies"] == []
+
+
 @needs_plotly
 def test_token_scatter_plot_created() -> None:
     entry = {
@@ -194,3 +269,79 @@ def test_token_scatter_plot_skipped_without_tokens() -> None:
     }
 
     assert create_token_scatter_plot(entry) is None
+
+
+@needs_plotly
+def test_error_scatter_plot_created() -> None:
+    entry = {
+        "legend_name": "test-config",
+        "scatter": [
+            {
+                "concurrency": 4,
+                "start_times": [1.0, 2.0],
+                "latencies": [1.5, 2.5],
+                "error_start_times": [1.2, 3.0],
+                "error_latencies": [0.2, 4.9],
+            },
+            {
+                "concurrency": 8,
+                "start_times": [5.0],
+                "latencies": [0.5],
+                "error_start_times": [6.0],
+                "error_latencies": [1.6],
+            },
+        ],
+    }
+
+    fig = create_error_scatter_plot(entry, " (test)")
+
+    assert fig is not None
+    # merged across concurrency points: one successful trace + one errored trace
+    assert len(fig.data) == 2
+    successful, errored = fig.data
+    assert list(successful.x) == [1.0, 2.0, 5.0]
+    assert list(successful.y) == [1.5, 2.5, 0.5]
+    assert list(errored.x) == [1.2, 3.0, 6.0]
+    assert list(errored.y) == [0.2, 4.9, 1.6]
+    assert "Error-Response Latency" in fig.layout.title.text
+    assert "50.0% errors" in fig.layout.title.text
+
+
+@needs_plotly
+def test_error_scatter_plot_skipped_without_errors() -> None:
+    entry = {
+        "legend_name": "test-config",
+        "scatter": [
+            {
+                "concurrency": 4,
+                "start_times": [1.0],
+                "latencies": [1.5],
+                "error_start_times": [],
+                "error_latencies": [],
+            }
+        ],
+    }
+
+    assert create_error_scatter_plot(entry) is None
+
+
+@needs_plotly
+def test_error_scatter_plot_only_error_trace_without_successes() -> None:
+    entry = {
+        "legend_name": "test-config",
+        "scatter": [
+            {
+                "concurrency": 4,
+                "start_times": [],
+                "latencies": [],
+                "error_start_times": [1.2],
+                "error_latencies": [0.2],
+            }
+        ],
+    }
+
+    fig = create_error_scatter_plot(entry)
+
+    assert fig is not None
+    assert len(fig.data) == 1
+    assert list(fig.data[0].y) == [0.2]

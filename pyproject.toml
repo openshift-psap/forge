@@ -64,7 +64,7 @@ testing = [
 ]
 caliper = [
     "opensearch-py>=2.4.0",
-    "boto3>=1.28.0",
+    "boto3>=1.35.69",  # S3 conditional writes (PutObject IfMatch)
     # Native OTLP/JSON trace ingestion (POST /v1/traces) requires MLflow >= 3.12
     # with a SQL-backed store.
     "mlflow>=3.12.0",
