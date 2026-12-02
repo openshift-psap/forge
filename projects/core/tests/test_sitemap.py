@@ -1,11 +1,15 @@
-"""Tests for the artifact sitemap: type registry, writer, framework seeding."""
+"""Tests for the artifact sitemap: type registry, writer, framework seeding, runtime flush."""
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 import projects.core.library.env as env
 from projects.core import sitemap
+from projects.core.dsl import execute_tasks, task
+from projects.core.dsl.runtime import TaskExecutionError
+from projects.core.dsl.script_manager import reset_script_manager
 from projects.core.sitemap import types as sitemap_types
 from projects.core.sitemap import writer
 
@@ -300,6 +304,56 @@ def test_user_notification_registers_its_files():
         _entry(document, "_user_notification/001__error__token-refresh-failed.txt")["level"]
         == "critical"
     )
+
+
+# --------------------------------------------------------------------------------------
+# DSL runtime integration
+# --------------------------------------------------------------------------------------
+
+
+def _flushed_by_runtime() -> dict:
+    """The sitemap written by execute_tasks in its nested command artifact dir."""
+    candidates = list(_artifact_dir().glob("*__*/_meta/sitemap.yaml"))
+    assert candidates, "expected the runtime to write a nested _meta/sitemap.yaml"
+    sitemap_path = max(candidates, key=lambda p: p.stat().st_mtime)
+    return yaml.safe_load(sitemap_path.read_text())
+
+
+def test_execute_tasks_flushes_the_sitemap():
+    reset_script_manager()
+
+    @task
+    def write_payload(args, ctx):
+        payload = sitemap.register("kpi.csv", type=sitemap.KpiTable(metrics=("tps",)))
+        payload.write_text("tps\n")
+
+    execute_tasks({"write_payload": write_payload})
+
+    document = _flushed_by_runtime()
+
+    entry = _entry(document, "kpi.csv")
+    assert entry["type"] == "kpi_table"
+    assert entry["metadata"] == {"metrics": ["tps"]}
+    # the framework-seeded entries ride along
+    assert _entry(document, "task.log")["type"] == "log_file"
+    assert _entry(document, "_meta/metadata.yaml")["type"] == "config_file"
+
+
+def test_execute_tasks_flushes_the_sitemap_on_failure():
+    reset_script_manager()
+
+    @task
+    def failing(args, ctx):
+        sitemap.register("partial.csv", type=sitemap.KpiTable(metrics=("tps",)), optional=True)
+        raise RuntimeError("boom")
+
+    with pytest.raises(TaskExecutionError):
+        execute_tasks({"failing": failing})
+
+    document = _flushed_by_runtime()
+
+    assert _entry(document, "partial.csv")["optional"] is True
+    assert _entry(document, "task.log")["type"] == "log_file"
 
 
 # --------------------------------------------------------------------------------------
