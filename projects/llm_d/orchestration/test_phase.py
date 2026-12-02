@@ -617,6 +617,10 @@ def do_test() -> int:
 
     namespace = runtime_config.get_namespace()
     dry_run = config.project.get_config("runtime.kserve.dry_run", False)
+    # Initialized here (not after the deploy below): the finalizers read it
+    # on every path, including dry runs where the deploy block is skipped,
+    # and re-initializing after the deploy would wipe its result.
+    profiler_deployed_by_this_run = False
 
     if not dry_run:
         # Ensure namespace exists before starting any deployments
@@ -644,9 +648,10 @@ def do_test() -> int:
     primary_exc: tuple[type[BaseException], BaseException, Any] | None = None
     finalizer_exc: tuple[type[BaseException], BaseException, Any] | None = None
 
+    # Initialize before the deploy above: a reset here would wipe the deploy
+    # result on every run and the teardown guard would always see False.
     actual_llmisvc_name = "llmisvc-na-not-computed"
     capture_session = None
-    profiler_deployed_by_this_run = False
     test_dir = env.ARTIFACT_DIR
     try:
         # Create test labels with actual model and profile information
