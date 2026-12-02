@@ -127,8 +127,10 @@ def configure_cluster(args, ctx):
         raise ValueError("Invalid install-config; inspect the internal workspace") from None
     install_config["controlPlane"]["platform"]["ibmcloud"]["zones"] = ctx.settings["zones"]
     install_config["compute"][0]["platform"]["ibmcloud"]["zones"] = ctx.settings["zones"]
-    # The upstream script emits this unquoted; YAML can coerce names such as "on".
-    install_config["platform"]["ibmcloud"]["resourceGroupName"] = ctx.settings["resource_group"]
+    resource_group = ctx.settings["resource_group"]
+    if resource_group:
+        # The upstream script emits this unquoted, so YAML can coerce names such as "on".
+        install_config["platform"]["ibmcloud"]["resourceGroupName"] = resource_group
     install_config_path.write_text(yaml.safe_dump(install_config, sort_keys=False))
     write_redacted_install_config_artifact(args.artifact_dir, install_config)
     return "Cluster installation configured"

@@ -41,7 +41,7 @@ class ClusterConfig(ContractModel):
     control_plane: ControlPlane
     workers: Workers
     base_domain: str = Field(pattern=r"^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$")
-    resource_group: str = Field(pattern=r"^[^\r\n\x00]+$")
+    resource_group: str = Field(default="", pattern=r"^[^\r\n\x00]*$")
     release: Release
 
     @model_validator(mode="after")

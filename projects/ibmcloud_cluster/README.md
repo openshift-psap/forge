@@ -77,7 +77,8 @@ spec:
       project: ibmcloud_cluster
       configOverrides:
         ibmcloud.base_domain: clusters.example.com
-        ibmcloud.resource_group: forge-tests
+        # Optional. Set this only to use an existing resource group.
+        # ibmcloud.resource_group: forge-tests
         # Replace with an existing amd64 OpenShift payload digest.
         ibmcloud.release.image: quay.io/openshift-release-dev/ocp-release@sha256:REPLACE_ME
   # The standard Forge resolver supplies secretRefs: [ibmcloud-ipi].
@@ -86,7 +87,10 @@ spec:
 Fill in:
 
 - `ibmcloud.base_domain`: an authoritative domain configured in IBM CIS.
-- `ibmcloud.resource_group`: the existing IBM resource group.
+- `ibmcloud.resource_group` is optional. Omit it or leave it empty to let the OpenShift
+  installer create a resource group for the cluster and remove it during teardown. The
+  installer credentials need permission to create and delete resource groups. Supply a
+  name to use an existing group that the installer leaves in place.
 - `ibmcloud.release.image`: an amd64 OpenShift payload pinned by SHA256 digest.
 
 Defaults live in `projects/ibmcloud_cluster/orchestration/config.yaml`: Sydney `au-syd`,

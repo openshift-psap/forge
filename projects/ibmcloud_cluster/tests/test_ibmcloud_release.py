@@ -20,6 +20,7 @@ import yaml
 from projects.core.library import env
 from projects.ibmcloud_cluster.toolbox import common as upstream
 from projects.ibmcloud_cluster.toolbox.create import main
+from projects.ibmcloud_cluster.toolbox.public import ClusterConfig
 
 
 class ReleaseTests(unittest.TestCase):
@@ -169,6 +170,12 @@ class ReleaseTests(unittest.TestCase):
         resource_group = config["platform"]["ibmcloud"]["resourceGroupName"]
         self.assertIsInstance(resource_group, str)
         self.assertEqual(resource_group, "on")
+
+    def test_omitted_resource_group_is_left_out_of_install_config(self):
+        del self.settings["resource_group"]
+        self.settings = ClusterConfig.model_validate(self.settings).model_dump()
+        config = self.configure_cluster()
+        self.assertNotIn("resourceGroupName", config["platform"]["ibmcloud"])
 
     def test_real_teardown_script_with_fake_oc_and_installer(self):
         assets = self.root / "assets"
