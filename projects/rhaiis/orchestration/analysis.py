@@ -380,7 +380,9 @@ def run_agent_analysis(
     tp = str(ea.get("tensor-parallel-size") or ea.get("tp-size") or ea.get("tp_size") or 1)
     model = model_cfg.get("hf_model_id", "")
     agent_model = config.project.get_config("rhaiis.agent_analysis.model")
-    thinking_level = config.project.get_config("rhaiis.agent_analysis.thinking_level", None, warn=False)
+    thinking_level = config.project.get_config(
+        "rhaiis.agent_analysis.thinking_level", None, warn=False
+    )
     thread_id = f"forge-rhaiis-{uuid4().hex}"
     logger.info("Using agent thread %s for job %s", thread_id, run_uuid)
 
