@@ -322,7 +322,8 @@ nowhere to record follow-ups.
 ### Enforcement
 
 The `Require tracking issue` GitHub Actions workflow checks the PR body on open, edit, and
-synchronize, and fails the PR when no issue is referenced. It accepts GitHub issue references
+synchronize, and posts a `tracking-issue` commit status: `pending` while no issue is
+referenced, `success` once one is. It accepts GitHub issue references
 (`Fixes #NNN`, `Refs #NNN`, issue URLs), Jira keys for the PSAP, RHAIRFE, and INFERENG
 projects, and Jira browse URLs for any project (string match only; Jira issues are private
 and are not resolved). It applies to every PR regardless of the tool or agent used. Once the
