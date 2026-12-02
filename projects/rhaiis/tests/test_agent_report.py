@@ -206,6 +206,27 @@ def test_pr_table_renders_as_readable_cards_with_short_links() -> None:
     assert "Other inspected changes were unrelated" in html
 
 
+def test_pr_scope_checks_candidate_rows_and_allows_different_tp_in_exclusions() -> None:
+    scope = "Scope: job=job-123; model=example/model; accelerator=H200; TP=8"
+    report = (
+        f"{scope}\n\n"
+        "| PR | Relevant change | Connection to evidence | Evidence level |\n"
+        "| --- | --- | --- | --- |\n"
+        "| #123 | Changes scheduling | Observed for example/model at TP=8 | Candidate |\n\n"
+        "Excluded #124, which applies to TP=1."
+    )
+    scope_args = dict(job_id="job-123", model="example/model", accelerator="H200", tp="8")
+
+    analysis, issue = validate_pr_analysis_scope(report, **scope_args)
+    assert issue is None
+    assert analysis and "Excluded #124" in analysis
+
+    wrong_candidate = report.replace("| Candidate |", "Also observed at TP=4 | Candidate |")
+    analysis, issue = validate_pr_analysis_scope(wrong_candidate, **scope_args)
+    assert analysis is None
+    assert issue == "PR analysis refers to a different TP"
+
+
 def test_analysis_and_followup_share_report_thread_but_keep_job_session(monkeypatch) -> None:
     sent = []
 
