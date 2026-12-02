@@ -24,6 +24,8 @@ class MatrixCombination:
 def compute_matrix(matrix_config: dict) -> list[MatrixCombination]:
     """Compute cross-product of matrix dimensions.
 
+    A level is enabled iff its `dimensions` are non-empty.
+
     Args:
         matrix_config: Dictionary with optional keys:
             dimensions: mapping of config paths to value lists
@@ -35,9 +37,6 @@ def compute_matrix(matrix_config: dict) -> list[MatrixCombination]:
         List of MatrixCombination, one per cross-product point.
         Empty dimensions returns a single no-op combination.
     """
-    if not matrix_config.get("enabled", False):
-        return [MatrixCombination()]
-
     dimensions = matrix_config.get("dimensions", {})
     label_map = matrix_config.get("labels", {})
 
@@ -52,7 +51,10 @@ def compute_matrix(matrix_config: dict) -> list[MatrixCombination]:
             values = [values]
         value_lists.append(values)
 
-    label_keys = [label_map.get(path, path) for path in config_paths]
+    # A dimension without an explicit label entry is labeled with the last
+    # dot-segment of its config path (e.g. "platform.praxis.extproc_max_requests"
+    # -> "extproc_max_requests").
+    label_keys = [label_map.get(path, path.rsplit(".", 1)[-1]) for path in config_paths]
 
     combinations = []
     for values in product(*value_lists):

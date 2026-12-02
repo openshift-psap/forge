@@ -33,16 +33,21 @@ def find_prom_dbs(test_dir: Path) -> list[Path]:
 def _find_existing_capture_dirs(artifacts_dir: Path) -> dict[str, Path]:
     """Map group names to their existing capture directories.
 
-    Scans for directories matching ``*__capture_prometheus_metrics_*``
-    and extracts the group name from the suffix.
+    Searches for the task-framework metadata file (``_meta/metadata.yaml``)
+    and keeps the parent directories that are Prometheus captures, extracting
+    the group name from the directory suffix.
+
+    Anchoring the search on the metadata file matters because post-processing
+    report outputs reuse the capture directory name
+    (``reports/.../prometheus_metrics/<capture_dir_name>``) while only holding
+    plots: they never contain a ``_meta/metadata.yaml``.
     """
     result: dict[str, Path] = {}
-    for d in artifacts_dir.rglob("*__capture_prometheus_metrics_*"):
-        if not d.is_dir():
-            continue
-        parts = d.name.split("__capture_prometheus_metrics_", 1)
+    for metadata_path in artifacts_dir.rglob("_meta/metadata.yaml"):
+        capture_dir = metadata_path.parent.parent
+        parts = capture_dir.name.split("__capture_prometheus_metrics_", 1)
         if len(parts) == 2:
-            result[parts[1]] = d
+            result[parts[1]] = capture_dir
     return result
 
 

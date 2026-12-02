@@ -375,6 +375,8 @@ def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
             gateway_name=maas_cfg["gateway"]["name"],
             payload_processing_config=praxis_cfg.get("payload_processing"),
             extproc_max_requests=praxis_cfg.get("extproc_max_requests"),
+            identity_metrics=praxis_cfg.get("identity_metrics"),
+            auth_timeout=praxis_cfg.get("auth_timeout"),
         )
     elif ep_name == "maas/ipp":
         logger.info("Deactivating praxis for endpoint %s", ep_name)
@@ -384,6 +386,30 @@ def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
             ingress_namespace=maas_cfg["gateway"]["namespace"],
             gateway_name=maas_cfg["gateway"]["name"],
         )
+
+
+def _reensure_identity_metrics(maas_cfg):
+    """Re-enforce the identity-metrics flag after model registration.
+
+    maas-controller regenerates the gateway AuthPolicy from its template when a
+    model is registered (the MaaSAuthPolicy reconcile rewrites the gateway
+    policy under a second after the MaaSModelRef creation), reverting the flag
+    enforced during praxis activation -- which cannot cover this, since
+    registration runs after enable_maas_praxis, right here. Without this
+    re-enforcement the benchmark would silently run with authorino's expensive
+    per-request metric-label evaluation back on.
+    """
+    identity_metrics = config.project.get_config("platform.praxis").get("identity_metrics")
+    if identity_metrics is None:
+        return
+
+    from projects.ag_praxis.toolbox.ensure_identity_metrics import main as ensure_command
+
+    ensure_command.run(
+        gateway_name=maas_cfg["gateway"]["name"],
+        ingress_namespace=maas_cfg["gateway"]["namespace"],
+        desired=identity_metrics,
+    )
 
 
 def _test_endpoint(
@@ -437,6 +463,8 @@ def _test_endpoint(
 
         if ep_name.startswith("maas"):
             _register_maas_model(test_namespace, maas_cfg, model_name)
+            if ep_name == "maas/praxis":
+                _reensure_identity_metrics(maas_cfg)
             maas_gateway_url, maas_curl_connect_to = _resolve_maas_gateway_url()
             llmisvc_name = maas_cfg["llmisvc_name"]
             subscription_name = f"{test_namespace}-{llmisvc_name}-subscription"
@@ -828,10 +856,8 @@ def do_test_praxis():
     workload_combos = compute_matrix(workload_config)
     deployment_combos = compute_matrix(deployment_config)
 
-    matrix_enabled = (
-        simulator_config.get("enabled")
-        or workload_config.get("enabled")
-        or deployment_config.get("enabled")
+    matrix_enabled = any(
+        level.get("dimensions") for level in (simulator_config, workload_config, deployment_config)
     )
     if matrix_enabled:
         _configure_matrix_visualization(matrix_cfg)

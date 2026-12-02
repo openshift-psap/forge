@@ -18,17 +18,14 @@ endpoints:
 
 matrix_benchmarking:
   simulator_level:
-    enabled: false
     labels: {}
     dimensions: {}
 
   deployment_level:
-    enabled: false
     labels: {}
     dimensions: {}
 
   workload_level:
-    enabled: false
     labels: {}
     dimensions: {}
 
