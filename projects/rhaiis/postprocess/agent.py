@@ -185,14 +185,27 @@ def validate_pr_analysis_scope(
     analysis = "\n".join(lines[1:]).strip()
     if not analysis:
         return None, "empty PR analysis"
-    if model.lower() not in analysis.lower() or f"TP={tp}" not in analysis:
+    # Validate the PR candidates. The trailing note may describe why other
+    # configurations were excluded.
+    rendered = md_lib.markdown(analysis.replace("<", "&lt;"), extensions=["tables"])
+    table = _find_pr_table(rendered)
+    evidence = _plain_text(table.group(2)) if table else analysis
+    tp_mentions = re.findall(r"\bTP\s*=\s*(\d+)\b", evidence, flags=re.IGNORECASE)
+    if model.lower() not in evidence.lower() or tp not in tp_mentions:
         return None, "PR analysis lacks the current model and TP evidence"
 
-    for match in re.finditer(r"\bTP\s*=\s*(\d+)\b", analysis, flags=re.IGNORECASE):
-        if match.group(1) != tp:
-            return None, "PR analysis refers to a different TP"
+    if any(mentioned_tp != tp for mentioned_tp in tp_mentions):
+        return None, "PR analysis refers to a different TP"
 
     return analysis, None
+
+
+def _agent_model_options(agent_model: str, thinking_level: str | None) -> dict[str, str]:
+    options = {"model": agent_model}
+    model_id = (agent_model or "").strip().lower().removeprefix("models/")
+    if thinking_level is not None and model_id in {"gemini-4-neon", "gemini-4-argon"}:
+        options["thinking_level"] = thinking_level
+    return options
 
 
 def request_agent_analysis(
@@ -208,6 +221,7 @@ def request_agent_analysis(
     improvements: list | None = None,
     *,
     thread_id: str,
+    thinking_level: str | None = None,
 ) -> str | None:
     """Send regression context to the PSAP agent and return its analysis.
 
@@ -232,7 +246,7 @@ def request_agent_analysis(
         "session_id": session_id,
         "user_id": "forge-rhaiis",
         "stream_tokens": False,
-        "model": agent_model,
+        **_agent_model_options(agent_model, thinking_level),
     }
 
     logger.info("Requesting agent analysis for job %s", job_id)
@@ -273,6 +287,7 @@ def send_followup(
     agent_model: str,
     *,
     thread_id: str,
+    thinking_level: str | None = None,
 ) -> str | None:
     """Send a followup message to the agent on an existing session.
 
@@ -290,7 +305,7 @@ def send_followup(
         "session_id": session_id,
         "user_id": "forge-rhaiis",
         "stream_tokens": False,
-        "model": agent_model,
+        **_agent_model_options(agent_model, thinking_level),
     }
 
     logger.info("Sending agent followup for job %s", job_id)
@@ -606,6 +621,17 @@ def _pr_label_and_link(cell: str) -> tuple[str, str]:
     return _plain_text(cell)[:60], ""
 
 
+def _find_pr_table(rendered: str) -> re.Match[str] | None:
+    for table in re.finditer(r"<table>(.*?)<tbody>(.*?)</tbody>\s*</table>", rendered, re.DOTALL):
+        headers = [
+            _plain_text(cell).lower()
+            for cell in re.findall(r"<th[^>]*>(.*?)</th>", table.group(1), re.DOTALL)
+        ]
+        if headers == ["pr", "relevant change", "connection to evidence", "evidence level"]:
+            return table
+    return None
+
+
 def _render_pr_section(pr_analysis: str | None, pr_warning: str | None) -> str:
     if pr_warning:
         return (
@@ -618,14 +644,8 @@ def _render_pr_section(pr_analysis: str | None, pr_warning: str | None) -> str:
     rendered = md_lib.markdown(
         pr_analysis.replace("<", "&lt;"), extensions=["tables", "fenced_code", "sane_lists"]
     )
-    table = re.search(r"<table>(.*?)<tbody>(.*?)</tbody>\s*</table>", rendered, re.DOTALL)
+    table = _find_pr_table(rendered)
     if not table:
-        return f'<section class="pr-section"><h2>Related Pull Requests</h2>{rendered}</section>'
-    headers = [
-        _plain_text(cell).lower()
-        for cell in re.findall(r"<th[^>]*>(.*?)</th>", table.group(1), re.DOTALL)
-    ]
-    if headers != ["pr", "relevant change", "connection to evidence", "evidence level"]:
         return f'<section class="pr-section"><h2>Related Pull Requests</h2>{rendered}</section>'
 
     cards = []
