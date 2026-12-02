@@ -8,6 +8,7 @@ Extracts cluster Prometheus metrics for a specific time window and saves them as
 2. **Time-filtered dump** — Runs `promtool tsdb dump-openmetrics --min-time=X --max-time=Y` inside the Prometheus container against the temp directory. Only samples within the requested window are emitted.
 3. **Compress and copy** — The output is gzipped on the pod, then copied to the specified output directory via `oc cp`.
 4. **Cleanup** — Removes the temp directory and compressed file from the pod.
+5. **Sitemap registration** — The dump is declared in the command's artifact sitemap (`_meta/sitemap.yaml`, type `prometheus_database`, format `openmetrics+gzip`), written by the framework at command exit. When `output_dir` points outside the artifact directory, the registration is skipped.
 
 
 
