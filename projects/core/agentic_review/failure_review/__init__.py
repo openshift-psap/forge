@@ -164,7 +164,7 @@ def agent_review_on_failure(func):
         logger.info(f"🤖 Agent review enabled for CI command: {function_name}")
 
         try:
-            exit_code = func(*args, **kwargs)
+            result = func(*args, **kwargs)
         except Exception as e:
             logger.info(
                 f"🤖 Exception in CI command '{function_name}': {e} ==> triggering failure agent"
@@ -172,17 +172,28 @@ def agent_review_on_failure(func):
             _try_run_agent_on_exception(e)
             raise e
 
+        # Normalize the return value: CI phase functions may return None, 0 (scalar
+        # convention), or a (exit_code, ExitCategory, reason) tuple, which
+        # safe_ci_entrypoint/_run_ci_function would normalize after us.
+        # A zero exit code means the phase did not fail: the category then only
+        # distinguishes SUCCESS / WARNING / SKIPPED, all non-fatal outcomes.
+        if isinstance(result, tuple) and len(result) == 3:
+            exit_code = result[0]
+        else:
+            exit_code = result
+        succeeded = exit_code in (0, None)
+
         # Success - no agent needed
-        if exit_code in (0, None):
+        if succeeded:
             logger.info(f"✅ CI command '{function_name}' succeeded - no agent review needed")
-            return exit_code
+            return result
 
         # Failure - run agent
         logger.info(
-            f"❌ CI command '{function_name}' failed with exit code {exit_code} ==> triggering failure agent"
+            f"❌ CI command '{function_name}' failed with exit code {result} ==> triggering failure agent"
         )
         _run_agent_and_log_results()
-        return exit_code
+        return result
 
     return wrapper
 
