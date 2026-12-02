@@ -12,12 +12,21 @@ writes, no state, no aggregation, no imports above the DSL.
 import logging
 
 import projects.core.library.env as env
+from projects.core import sitemap
 
 logger = logging.getLogger(__name__)
 
 LEVELS = ("info", "warning", "error")
 
 DIRECTORY_NAME = "_user_notification"
+
+# The sitemap level of a notification mirrors its own level, so the two can
+# never disagree: info->info, warning->warning, error->critical.
+_SITEMAP_LEVELS = {
+    "info": sitemap.Level.INFO,
+    "warning": sitemap.Level.WARNING,
+    "error": sitemap.Level.CRITICAL,
+}
 
 
 def _write(level: str, name: str, message: str) -> str | None:
@@ -57,6 +66,12 @@ def _write(level: str, name: str, message: str) -> str | None:
     try:
         with open(file_path, "w", encoding="utf-8") as f:
             f.write(message)
+
+        sitemap.register(
+            file_path,
+            type=sitemap.NotificationFile(),
+            level=_SITEMAP_LEVELS[level],
+        )
 
         getattr(logger, level)(f"User notification ({level}) written to {file_path}")
         return str(file_path)
