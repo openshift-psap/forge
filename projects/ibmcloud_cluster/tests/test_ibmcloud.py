@@ -18,6 +18,7 @@ from projects.cluster.toolbox.capture_cluster_state import main as capture_clust
 from projects.core.dsl import script_manager
 from projects.core.dsl.runtime import TaskExecutionError
 from projects.core.library import env
+from projects.ibmcloud_cluster.toolbox import common
 from projects.ibmcloud_cluster.toolbox.create import main
 from projects.ibmcloud_cluster.toolbox.destroy import main as destroy
 from projects.ibmcloud_cluster.toolbox.public import (
@@ -142,6 +143,11 @@ class WrapperTests(unittest.TestCase):
             settings_file_path=str(settings_file),
             job_name=os.environ["FJOB_NAME"],
         )
+
+    def create_resource_group_artifact(self):
+        artifacts = list(self.public.glob("*/artifacts/ibmcloud-resource-group.json"))
+        self.assertEqual(len(artifacts), 1)
+        return artifacts[0]
 
     def test_configuration_contract_rejects_invalid_inputs_before_provisioning(self):
         original = copy.deepcopy(self.settings)
@@ -302,7 +308,7 @@ class WrapperTests(unittest.TestCase):
                 ci.create_cluster()
 
         self.assertEqual(
-            json.loads((self.public / "ibmcloud-resource-group.json").read_text()),
+            json.loads(self.create_resource_group_artifact().read_text()),
             {"resourceGroupName": "test"},
         )
         self.assertFalse((self.public / "ibmcloud-status.json").exists())
@@ -455,7 +461,7 @@ class WrapperTests(unittest.TestCase):
             ):
                 ci.destroy_cluster()
         self.assertEqual(
-            json.loads((self.public / "ibmcloud-resource-group.json").read_text()),
+            json.loads(self.create_resource_group_artifact().read_text()),
             {"resourceGroupName": "test"},
         )
         notifications = list(
@@ -623,8 +629,6 @@ class WrapperTests(unittest.TestCase):
         importlib.util.find_spec("jsonpath_ng"), "Requires Forge config dependencies"
     )
     def test_resource_group_artifact_contains_only_selected_field_without_logging(self):
-        from projects.ibmcloud_cluster.orchestration import ci
-
         metadata_path = self.state / "install/installer/metadata.json"
         metadata_path.parent.mkdir(parents=True)
         metadata_path.write_text(
@@ -637,36 +641,19 @@ class WrapperTests(unittest.TestCase):
         )
         output = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
-            ci.write_resource_group_artifact(self.state)
-        artifact_path = self.public / "ibmcloud-resource-group.json"
+            artifact_path = common.write_resource_group_artifact(
+                self.state, self.public / "001__create"
+            )
+        self.assertEqual(
+            artifact_path, self.public / "001__create/artifacts/ibmcloud-resource-group.json"
+        )
         self.assertEqual(
             json.loads(artifact_path.read_text()), {"resourceGroupName": "recovery-group"}
         )
         self.assertEqual(output.getvalue(), "")
         metadata_path.unlink()
-        ci.write_resource_group_artifact(self.state)
+        common.write_resource_group_artifact(self.state, self.public / "001__create")
         self.assertTrue(artifact_path.is_file())
-
-    def test_resource_group_artifact_failure_does_not_skip_cloud_teardown(self):
-        from projects.ibmcloud_cluster.orchestration import ci
-
-        self.state = self.directory / "ibmcloud"
-        self.run_action("create")
-        with (
-            patch.object(env, "FORGE_SHARED_DIR", self.directory),
-            patch.object(env, "BASE_ARTIFACT_DIR", self.public),
-            patch.object(ci.vault, "init"),
-            patch.object(
-                ci.vault, "get_vault_content_path", return_value=self.vault_dir / "ibmcloud-api-key"
-            ),
-            patch.object(
-                ci, "write_resource_group_artifact", side_effect=OSError("Test artifact failure")
-            ),
-        ):
-            with self.assertRaisesRegex(OSError, "Test artifact failure"):
-                ci.destroy_cluster()
-        self.assertEqual(self.calls[-1][0], "destroy")
-        self.assertTrue((self.state / "destroy.succeeded").is_file())
 
     def test_resource_group_artifact_is_saved_after_install_failure(self):
         from projects.ibmcloud_cluster.orchestration import ci
@@ -689,7 +676,7 @@ class WrapperTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(TaskExecutionError, "Test installation failure"):
                 ci.create_cluster()
-        artifact_path = self.public / "ibmcloud-resource-group.json"
+        artifact_path = self.create_resource_group_artifact()
         self.assertEqual(json.loads(artifact_path.read_text()), {"resourceGroupName": "test"})
         self.assertTrue((self.state / "install/installer/metadata.json").is_file())
 
@@ -697,8 +684,6 @@ class WrapperTests(unittest.TestCase):
         from projects.ibmcloud_cluster.orchestration import ci
 
         self.state = self.directory / "ibmcloud"
-        artifact_path = self.public / "ibmcloud-resource-group.json"
-        artifact_path.mkdir(parents=True)
         failure = RuntimeError("dummy-private-installer-output")
 
         def fail_install(step, *args):
@@ -714,24 +699,22 @@ class WrapperTests(unittest.TestCase):
                 ci.vault, "get_vault_content_path", return_value=self.vault_dir / "ibmcloud-api-key"
             ),
             patch.object(main, "run_step_command", fail_install),
-            self.assertLogs(ci.__name__, level="WARNING") as logs,
+            patch.object(
+                common,
+                "write_resource_group_artifact",
+                side_effect=OSError("Test artifact write failure"),
+            ),
         ):
             with self.assertRaises(TaskExecutionError) as raised:
                 ci.create_cluster()
         self.assertIs(raised.exception.original_exception, failure)
-        self.assertIn("preserving the original installation error", logs.output[0])
-        self.assertNotIn("dummy-private-installer-output", "\n".join(logs.output))
-        self.assertNotIn("test-credential", "\n".join(logs.output))
         self.assertTrue((self.state / "install/installer/metadata.json").is_file())
-        self.assertTrue(artifact_path.is_dir())
         self.assertFalse((self.public / "ibmcloud-status.json").exists())
 
     def test_ci_reports_artifact_write_failure_after_successful_install(self):
         from projects.ibmcloud_cluster.orchestration import ci
 
         self.state = self.directory / "ibmcloud"
-        artifact_path = self.public / "ibmcloud-resource-group.json"
-        artifact_path.mkdir(parents=True)
         with (
             patch.object(env, "FORGE_SHARED_DIR", self.directory),
             patch.object(ci.config, "project", SimpleNamespace(get_config=self.get_config)),
@@ -740,13 +723,16 @@ class WrapperTests(unittest.TestCase):
                 ci.vault, "get_vault_content_path", return_value=self.vault_dir / "ibmcloud-api-key"
             ),
             patch.object(ci, "capture_cluster_state", wraps=ci.capture_cluster_state) as capture,
+            patch.object(
+                common,
+                "write_resource_group_artifact",
+                side_effect=OSError("Test artifact write failure"),
+            ),
         ):
-            with self.assertRaises(IsADirectoryError):
+            with self.assertRaises(TaskExecutionError) as raised:
                 ci.create_cluster()
-        capture.assert_called_once_with(
-            kubeconfig_path=str(self.state / "install" / "installer" / "auth" / "kubeconfig"),
-            expected_node_count=6,
-        )
+        self.assertIsInstance(raised.exception.original_exception, OSError)
+        capture.assert_not_called()
         self.assertEqual(self.calls[-1][0], "install")
         self.assertTrue((self.state / "install/installer/metadata.json").is_file())
         self.assertFalse((self.public / "ibmcloud-status.json").exists())
@@ -822,9 +808,8 @@ class WrapperTests(unittest.TestCase):
             self.assertEqual(installed["WORKERS"], "0")
             self.assertEqual(installed["COMPUTE_NODE_TYPE"], "bxf-8x32")
             self.assertEqual(installed["SIZE_VARIANT"], "compact")
-            artifact_path = self.public / "ibmcloud-resource-group.json"
+            artifact_path = self.create_resource_group_artifact()
             self.assertEqual(json.loads(artifact_path.read_text()), {"resourceGroupName": "test"})
-            artifact_path.unlink()  # Destroy must also save it before removing private state.
             # Teardown must not depend on the current project configuration.
             config.project = None
             self.assertEqual(ci.destroy_cluster(), 0)
@@ -856,7 +841,7 @@ class WrapperTests(unittest.TestCase):
                 ci.destroy_cluster()
         self.assertIs(raised.exception, failure)
         self.assertEqual(
-            json.loads((self.public / "ibmcloud-resource-group.json").read_text()),
+            json.loads(self.create_resource_group_artifact().read_text()),
             {"resourceGroupName": "test"},
         )
         notifications = list(

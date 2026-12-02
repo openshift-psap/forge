@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from projects.core.dsl import entrypoint, execute_tasks, task
+from projects.core.dsl import always, entrypoint, execute_tasks, task
 
 from .. import common
 from ..common import run_step_command, state_directory
@@ -154,6 +154,27 @@ def install_cluster(args, ctx):
         "job_name": ctx.install_env["JOB_NAME"],
     }
     return "Cluster installation completed"
+
+
+@always
+@task
+def capture_resource_group(args, ctx):
+    """Save the installer resource-group name for recovery, including after failure."""
+    state_dir = getattr(ctx, "state_dir", None)
+    if state_dir is None:
+        return "Installer state is not available; skipping resource-group artifact"
+    try:
+        artifact_path = common.write_resource_group_artifact(state_dir, args.artifact_dir)
+    except Exception:
+        if not hasattr(ctx, "result"):
+            logger.warning(
+                "Unable to save resource-group recovery artifact; preserving the create failure"
+            )
+            return "Resource-group recovery artifact could not be saved after create failure"
+        raise
+    if artifact_path is None:
+        return "Installer resource-group metadata is not available yet"
+    return "Installer resource-group name saved for recovery"
 
 
 def prepare_install_environment(

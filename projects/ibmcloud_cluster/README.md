@@ -179,14 +179,14 @@ internal files for recovery; successful teardown removes generated credentials
 and runtime files, retaining the scripts, inputs, and completion markers.
 After cloud deletion is recorded, retries finish any interrupted local cleanup
 without repeating cloud operations or requiring installer metadata or credentials.
-The create phase saves only `ibmcloud.resourceGroupName` from installer
-`metadata.json` as `ibmcloud-resource-group.json` in public artifacts, including
-after installation failure when metadata exists. Destroy saves the same field
-before deleting private installer assets. This artifact contains only
-`{"resourceGroupName": "..."}`; the value is not printed by the artifact writer,
-and the full metadata file remains private. This identifier helps locate resources;
-it does not replace the metadata and credentials needed for installer teardown.
-An artifact-writing failure is reported but does not skip cloud teardown.
+The create toolbox saves only `ibmcloud.resourceGroupName` from installer
+`metadata.json` to
+`00__ibmcloud-create/001__create/artifacts/ibmcloud-resource-group.json`. Its
+`@always` task saves the name after successful installation and after an
+installation task failure when metadata exists. The artifact contains only
+`{"resourceGroupName": "..."}`; the full metadata remains private. This identifier
+helps locate resources; it does not replace the metadata and credentials needed
+for installer teardown.
 
 Teardown failures create a safe Forge notification file instructing retention
 of the job, PipelineRun, and private PVC state; notification delivery requires

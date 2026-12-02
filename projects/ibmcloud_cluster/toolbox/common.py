@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -138,6 +139,26 @@ def state_directory(state_dir: str) -> Path:
             continue
         raise ValueError("Installer state must be outside the artifact workspace")
     return root
+
+
+def write_resource_group_artifact(state_dir: Path, artifact_dir: Path) -> Path | None:
+    """Save only the resource-group name when installer metadata exists."""
+    metadata_path = state_dir / "install" / "installer" / "metadata.json"
+    if not metadata_path.is_file():
+        return None
+    try:
+        metadata = json.loads(metadata_path.read_text())
+        resource_group = metadata["ibmcloud"]["resourceGroupName"]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        raise ValueError("Installer metadata has no valid IBM resource-group name") from None
+    if not isinstance(resource_group, str) or not resource_group:
+        raise ValueError("Installer metadata has no valid IBM resource-group name")
+
+    artifacts_dir = artifact_dir / "artifacts"
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    artifact_path = artifacts_dir / "ibmcloud-resource-group.json"
+    artifact_path.write_text(json.dumps({"resourceGroupName": resource_group}, indent=2) + "\n")
+    return artifact_path
 
 
 def run_step_command(step: str, root: Path, runtime: Path, step_environment: dict) -> None:

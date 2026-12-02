@@ -36,38 +36,10 @@ def validate_spec(spec: dict) -> None:
         raise ValueError("Use pipeline forge-ibmcloud-create-destroy with clusterless: true")
 
 
-def write_resource_group_artifact(state_dir: Path) -> None:
-    """Save only the IBM resource-group name; keep metadata contents off stdout."""
-    metadata_path = state_dir / "install" / "installer" / "metadata.json"
-    if not metadata_path.is_file():
-        return
-    try:
-        metadata = json.loads(metadata_path.read_text())
-        resource_group = metadata["ibmcloud"]["resourceGroupName"]
-    except (json.JSONDecodeError, KeyError, TypeError):
-        raise ValueError("Installer metadata has no valid IBM resource-group name") from None
-    if not isinstance(resource_group, str) or not resource_group:
-        raise ValueError("Installer metadata has no valid IBM resource-group name")
-    artifact_path = env.ARTIFACT_DIR / "ibmcloud-resource-group.json"
-    artifact_path.write_text(json.dumps({"resourceGroupName": resource_group}, indent=2) + "\n")
-
-
 def shared_state_directory() -> Path:
     if env.FORGE_SHARED_DIR is None:
         raise ValueError("The shared pipeline workspace is required")
     return env.FORGE_SHARED_DIR / "ibmcloud"
-
-
-def handle_artifact_recovery(state_dir: Path, *, best_effort: bool = False) -> None:
-    """Write recovery metadata, optionally preserving an active install failure."""
-    try:
-        write_resource_group_artifact(state_dir)
-    except Exception:
-        if not best_effort:
-            raise
-        logger.warning(
-            "Unable to save resource-group recovery artifact; preserving the original installation error"
-        )
 
 
 def write_status_artifact(result: dict) -> None:
@@ -82,22 +54,17 @@ def create_cluster() -> int:
     validate_vault_directory(vault_dir, for_create=True)
     settings_file = state.parent / "ibmcloud-settings.yaml"
     settings_file.write_text(yaml.safe_dump(settings.model_dump()))
-    try:
-        result = create_ibmcloud(
-            state_dir=str(state),
-            vault_dir=vault_dir,
-            settings_file_path=str(settings_file),
-            job_name=os.environ["FJOB_NAME"],
-            job_owner=config.project.get_config("ci_job.owner", "", warn=False, print=False) or "",
-        )
-        capture_cluster_state(
-            kubeconfig_path=str(state / "install" / "installer" / "auth" / "kubeconfig"),
-            expected_node_count=settings.control_plane.count + settings.workers.count,
-        )
-    except Exception:
-        handle_artifact_recovery(state, best_effort=True)
-        raise
-    handle_artifact_recovery(state)
+    result = create_ibmcloud(
+        state_dir=str(state),
+        vault_dir=vault_dir,
+        settings_file_path=str(settings_file),
+        job_name=os.environ["FJOB_NAME"],
+        job_owner=config.project.get_config("ci_job.owner", "", warn=False, print=False) or "",
+    )
+    capture_cluster_state(
+        kubeconfig_path=str(state / "install" / "installer" / "auth" / "kubeconfig"),
+        expected_node_count=settings.control_plane.count + settings.workers.count,
+    )
     write_status_artifact(result)
     return 0
 
@@ -120,8 +87,8 @@ def destroy_cloud_cluster(state: Path) -> dict:
             ci_lib.add_notification_file(
                 "ibmcloud-cleanup-failed",
                 "IBM Cloud cleanup failed. Retain the job, PipelineRun, and private PVC "
-                "state until cleanup is completed. The resource group is recorded in "
-                "ibmcloud-resource-group.json when installer metadata is available.",
+                "state until cleanup is completed. The create toolbox saves the "
+                "resource-group name when installer metadata is available.",
             )
         except OSError:
             logger.warning(
@@ -132,11 +99,7 @@ def destroy_cloud_cluster(state: Path) -> dict:
 
 def destroy_cluster() -> int:
     state = shared_state_directory()
-    try:
-        handle_artifact_recovery(state)
-    finally:
-        # Attempt cloud cleanup even if the recovery artifact cannot be written.
-        result = destroy_cloud_cluster(state)
+    result = destroy_cloud_cluster(state)
     write_status_artifact(result)
     return 0
 
