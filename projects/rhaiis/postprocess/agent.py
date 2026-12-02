@@ -202,9 +202,8 @@ def validate_pr_analysis_scope(
 
 def _agent_model_options(agent_model: str, thinking_level: str | None) -> dict[str, str]:
     options = {"model": agent_model}
-    if thinking_level is None and agent_model == "gemini-4-neon":
-        thinking_level = "high"
-    if thinking_level is not None:
+    model_id = (agent_model or "").strip().lower().removeprefix("models/")
+    if thinking_level is not None and model_id in {"gemini-4-neon", "gemini-4-argon"}:
         options["thinking_level"] = thinking_level
     return options
 

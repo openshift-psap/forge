@@ -232,11 +232,12 @@ def test_pr_scope_checks_candidate_rows_and_allows_different_tp_in_exclusions() 
 @pytest.mark.parametrize(
     ("agent_model", "thinking_level", "expected_level"),
     [
-        ("gemini-4-neon", None, "high"),
+        ("gemini-4-neon", "high", "high"),
+        ("gemini-4-neon", None, None),
         ("gemini-4-neon", "low", "low"),
         ("gemini-4-argon", None, None),
         ("gemini-4-argon", "medium", "medium"),
-        ("openai:gpt-6-luna", None, None),
+        ("openai:gpt-6-luna", "high", None),
     ],
 )
 def test_analysis_and_followup_share_model_settings_and_thread(
