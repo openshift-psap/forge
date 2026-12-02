@@ -70,6 +70,13 @@ def do_test(
                 label = f"{model_key}_{cpu_request}cpu_{workload_key}"
                 logger.info("[%d/%d] Running cell: %s", current, total, label)
 
+                # Derive memory from the CPU request, but never below the memory the
+                # preset configured: an 8-core cell of a 64 GiB preset must not
+                # shrink to 32 GiB and lose the weights plus KV-cache headroom.
+                cell_memory = runtime_config.memory_request_for_cpu(
+                    cpu_request, floor=configured_memory
+                )
+
                 with env.NextArtifactDir(label):
                     try:
                         ret = _run_test(
@@ -78,9 +85,7 @@ def do_test(
                             namespace=namespace,
                             deploy_cfg_overrides={
                                 "cpu_request": cpu_request,
-                                "memory_request": runtime_config.memory_request_for_cpu(
-                                    cpu_request, floor=configured_memory
-                                ),
+                                "memory_request": cell_memory,
                             },
                         )
                         if ret != 0:

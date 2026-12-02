@@ -172,13 +172,14 @@ def test_exit_code_normalizes_caliper_tuple() -> None:
 
 
 def test_hf_vault_is_optional() -> None:
-    vaults = runtime_config.get_vaults()
+    mandatory = runtime_config.get_mandatory_vaults()
     optional = runtime_config.get_optional_vaults()
-    assert "psap-forge-hf" in vaults, f"hf vault missing from vault list: {vaults}"
-    assert optional == ["psap-forge-hf"], f"unexpected optional vaults: {optional}"
-    mandatory = [vault for vault in vaults if vault not in optional]
+    assert "psap-forge-hf" in optional, f"hf vault must be optional, got: {optional}"
     assert "psap-forge-hf" not in mandatory, (
         f"hf vault must not be mandatory (a pre-provisioned Secret needs no vault): {mandatory}"
+    )
+    assert "psap-forge-hf" in runtime_config.get_vaults(), (
+        "the hf vault must still be mounted for jobs that create the Secret"
     )
 
     rhaiis_image, vanilla_image = runtime_config.get_cpu_images()

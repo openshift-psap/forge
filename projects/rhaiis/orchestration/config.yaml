@@ -4,10 +4,10 @@ vaults:
 - psap-forge-aws-s3-export
 - psap-forge-dashboard-s3
 - psap-models-corp-rh
-- psap-forge-hf
 
 # Validated non-strictly: CPU preflight needs psap-forge-hf only when it has to
-# create the storage-config Secret itself.
+# create the storage-config Secret itself, so a pre-provisioned Secret does not
+# require the vault. Still mounted for jobs that do need it.
 vaults_optional:
 - psap-forge-hf
 

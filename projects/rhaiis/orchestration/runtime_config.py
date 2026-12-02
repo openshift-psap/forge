@@ -182,12 +182,13 @@ def get_workload(workload_key: str) -> dict:
     return dict(config.project.get_config(f"workloads.{workload_key}"))
 
 
-def get_vaults() -> list[str]:
-    vaults = config.project.get_config("vaults")
+def get_mandatory_vaults() -> list[str]:
+    """Vaults validated strictly: automation fails when they are missing."""
+    vaults = list(config.project.get_config("vaults") or [])
     agent_analysis_enabled = config.project.get_config("rhaiis.agent_analysis.enabled", False)
     agent_vault = "psap-forge-rhaiis-agent-analysis"
     if agent_analysis_enabled and agent_vault not in vaults:
-        return [*vaults, agent_vault]
+        vaults.append(agent_vault)
     return vaults
 
 
@@ -198,8 +199,12 @@ def get_optional_vaults() -> list[str]:
     storage-config Secret itself, so a pre-provisioned Secret does not require
     the vault.
     """
-    optional = config.project.get_config("vaults_optional", []) or []
-    return [vault for vault in get_vaults() if vault in optional]
+    return list(config.project.get_config("vaults_optional", []) or [])
+
+
+def get_vaults() -> list[str]:
+    """All vaults the job needs mounted, mandatory first then optional."""
+    return [*get_mandatory_vaults(), *get_optional_vaults()]
 
 
 def get_cpu_images() -> tuple[str, str]:

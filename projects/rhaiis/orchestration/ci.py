@@ -74,8 +74,10 @@ def main(ctx):
         return
 
     optional_vaults = runtime_config.get_optional_vaults()
-    mandatory_vaults = [v for v in runtime_config.get_vaults() if v not in optional_vaults]
-    vault.init(mandatory_vaults=mandatory_vaults, optional_vaults=optional_vaults)
+    vault.init(
+        mandatory_vaults=runtime_config.get_mandatory_vaults(),
+        optional_vaults=optional_vaults,
+    )
     ensure_mlflow_destination_marker()
 
     if ctx.invoked_subcommand == "export-artifacts":
