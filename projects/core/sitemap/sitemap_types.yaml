@@ -1,0 +1,76 @@
+schema_version: 1
+types:
+  config_file:
+    metadata_fields: {}
+    default_level: info
+    default_category: record
+  failure_report:
+    metadata_fields: {}
+    default_format: text
+    default_level: critical
+    default_category: result
+  kpi_table:
+    metadata_fields:
+      metrics:
+        required: true
+    default_format: csv
+    default_level: info
+    default_category: result
+  log_file:
+    metadata_fields: {}
+    default_format: text
+    default_level: info
+    default_category: diagnostic
+  manifest_bundle:
+    metadata_fields: {}
+    default_format: yaml
+    default_level: debug
+    default_category: record
+  notification_file:
+    metadata_fields: {}
+    default_format: text
+    default_level: info
+    default_category: result
+  otel_trace:
+    metadata_fields: {}
+    default_level: info
+    default_category: telemetry
+  plot_image:
+    metadata_fields: {}
+    default_format: png
+    default_level: info
+    default_category: result
+  prometheus_database:
+    metadata_fields:
+      time_range:
+        required: true
+      scrape_interval:
+        required: false
+    default_format: prometheus-tsdb
+    default_level: info
+    default_category: telemetry
+  report_html:
+    metadata_fields: {}
+    default_format: html
+    default_level: info
+    default_category: result
+  script:
+    metadata_fields: {}
+    default_format: text
+    default_level: debug
+    default_category: record
+  test_metadata:
+    metadata_fields: {}
+    default_format: yaml
+    default_level: info
+    default_category: result
+  version_marker:
+    metadata_fields: {}
+    default_format: text
+    default_level: info
+    default_category: record
+categories:
+  result: 'the run''s outcomes: KPI tables, test metadata, verdicts, notifications'
+  diagnostic: 'triage material: execution logs, failure analysis'
+  telemetry: 'raw measurement data: prometheus databases, otel traces'
+  record: 'provenance and environment: configs, manifests, version markers'
