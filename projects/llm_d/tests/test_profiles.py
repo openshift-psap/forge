@@ -155,6 +155,7 @@ def test_active_profile_inference_service_name_matches_rendered_name() -> None:
         ("smoke", "approximate-prefix-cache"),
         ("smoke-precise", "precise-prefix-cache"),
         ("smoke-default-scheduler", "distributed-default"),
+        ("smoke-dashboard-csv", "approximate-prefix-cache"),
     ],
 )
 def test_smoke_presets_inherit_deployment_modes(preset: str, expected_deployment: str) -> None:
@@ -164,6 +165,24 @@ def test_smoke_presets_inherit_deployment_modes(preset: str, expected_deployment
     assert runtime_config.get_model_name() == "Qwen/Qwen3-0.6B"
     # All smoke presets inherit smoke-base which sets runtime.benchmark_key: short
     assert runtime_config.get_benchmark_config() is not None
+
+
+def test_smoke_dashboard_csv_preset_enables_dry_run_sync_and_test_vault(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _init_project_config()
+    core_config.project.apply_preset("smoke-dashboard-csv")
+    core_config.project.set_config("caliper.postprocess.s3.import.enabled", False)
+    core_config.project.set_config("caliper.postprocess.s3.export.enabled", False)
+
+    assert core_config.project.get_config("caliper.postprocess.csv_dashboard.enabled", print=False)
+    assert core_config.project.get_config("caliper.postprocess.csv_dashboard.dry_run", print=False)
+
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(llmd_ci.vault, "init", lambda **kwargs: calls.append(kwargs))
+    llmd_ci.init_vaults_for_phase("test")
+
+    assert "psap-forge-aws-s3-export" in calls[0]["mandatory_vaults"]
 
 
 def test_benchmark_workloads_are_available() -> None:

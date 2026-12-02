@@ -63,7 +63,12 @@ def retrieve_vault_secrets(
                         )
                     continue
 
-                content_path = vault_manager.get_vault_content_path(vault_name, content_name)
+                # Resolve the path from the unchecked definition: censoring must cover
+                # every vault mounted in the CI job (the fjob secretRefs), not only the
+                # vaults the current step initialized.
+                # (vault_manager.get_vault_content_path() gates on initialization and
+                # would return None for mounted-but-not-initialized vaults.)
+                content_path = content_def.file_path
                 if not (content_path and content_path.exists()):
                     if not content_def.optional:
                         logger.warning(
