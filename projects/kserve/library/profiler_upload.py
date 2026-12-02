@@ -8,11 +8,26 @@ CSV sync where it is.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+
+def _match_profile_label(trace_name: str, profile_labels: list[str]) -> str | None:
+    """Match a trace filename to a profile label.
+
+    The label must appear as a complete component after 'run' (the gate
+    value embedded in the trace name) followed by '.', '_' or end-of-name,
+    so a label that is a prefix of a longer label ('isl512_osl512' vs
+    'isl512_osl5120') cannot capture the other's traces.
+    """
+    for label in profile_labels:
+        if re.search(rf"run{re.escape(label)}(?=[._]|$)", trace_name):
+            return label
+    return None
 
 
 def select_rank0_profiler_traces(trace_files: Iterable[Path]) -> list[Path]:
@@ -59,6 +74,8 @@ def upload_profiler_traces_to_s3(
         logger.info("DRY RUN: Would upload %d traces to S3", len(trace_files))
         return {"status": "success", "dry_run": True, "trace_count": len(trace_files)}
 
+    from botocore.exceptions import ClientError
+
     from projects.caliper.cli.s3_export import create_s3_client, get_aws_credentials
 
     credentials_path = get_aws_credentials(vault_name, credentials_file)
@@ -73,11 +90,7 @@ def upload_profiler_traces_to_s3(
         s3 = create_s3_client(credentials_path)
 
         for trace_file in trace_files:
-            matched_label = None
-            for label in profile_labels:
-                if label in trace_file.name:
-                    matched_label = label
-                    break
+            matched_label = _match_profile_label(trace_file.name, profile_labels)
             if not matched_label:
                 matched_label = profile_labels[0] if len(profile_labels) == 1 else None
             if not matched_label:
@@ -91,14 +104,21 @@ def upload_profiler_traces_to_s3(
 
             try:
                 s3.head_object(Bucket=s3_bucket, Key=s3_key)
+            except ClientError as e:
+                status_code = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                if status_code != 404:
+                    raise
+                # No existing trace at this key; nothing to back up.
+            else:
+                # The existing trace is backed up before the overwrite. A
+                # failed backup must propagate: overwriting anyway and then
+                # deleting the local copy would lose data with no report.
                 s3.copy_object(
                     Bucket=s3_bucket,
                     CopySource={"Bucket": s3_bucket, "Key": s3_key},
                     Key=s3_key + ".bak",
                 )
                 logger.info("Backed up existing trace at s3://%s/%s", s3_bucket, s3_key)
-            except Exception:
-                pass
 
             s3.upload_file(
                 str(trace_file),

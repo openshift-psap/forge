@@ -115,21 +115,41 @@ def _data_arg(benchconf_spec: dict[str, Any]) -> str:
     return ",".join(parts)
 
 
-def build_profiler_args(benchmark_cfg: dict[str, Any], benchconf_spec: dict[str, Any]) -> list[str]:
-    """Build the GuideLLM arguments for the short profiler run."""
+def build_profiler_args(
+    benchmark_cfg: dict[str, Any], benchconf_spec: dict[str, Any] | None
+) -> list[str]:
+    """Build the GuideLLM arguments for the short profiler run.
+
+    benchconf_spec may be None when profiler.labels are configured
+    explicitly: the benchmark's own --backend/--data arguments are then
+    used as-is, and a value that cannot be derived fails with a clear
+    error instead of a None dereference.
+    """
     profiler_cfg = config.project.get_config("profiler", print=False)
 
     args = build_guidellm_args(benchmark_cfg)
     if not any(arg.startswith("--backend=") for arg in args):
+        if benchconf_spec is None:
+            raise ValueError(
+                "Cannot derive the profiler --backend argument: the benchmark "
+                "has no benchconf reference and no explicit --backend argument"
+            )
         backend = benchconf_spec.get("spec", {}).get("backend", {})
         backend_parts = [f"kind={backend.get('kind', 'openai_http')}"]
         if backend.get("request_format"):
             backend_parts.append(f"request_format={backend['request_format']}")
         args.append("--backend=" + ",".join(backend_parts))
 
+    if not any(arg.startswith("--data=") for arg in args):
+        if benchconf_spec is None:
+            raise ValueError(
+                "Cannot derive the profiler --data argument: the benchmark "
+                "has no benchconf reference and no explicit --data argument"
+            )
+        args.append(f"--data={_data_arg(benchconf_spec)}")
+
     rates = profiler_cfg.get("rates", [1])
     rendered_rates = ",".join(str(rate) for rate in rates)
-    args.append(f"--data={_data_arg(benchconf_spec)}")
     args.append(f"--rate={rendered_rates}")
     args.append(f"--max-seconds={profiler_cfg.get('max_seconds', 60)}")
 
@@ -139,8 +159,28 @@ def build_profiler_args(benchmark_cfg: dict[str, Any], benchconf_spec: dict[str,
     return args
 
 
+# Whether the profiler phase drove the model in this process. Burn-in is
+# redundant only when the workload actually ran, not merely when it was
+# configured: a prerequisite failure leaves the model cold and burn-in
+# must still prime it.
+_profiler_workload_completed = False
+
+
+def workload_completed() -> bool:
+    """Return whether the profiler phase drove the model in this process."""
+    return _profiler_workload_completed
+
+
 def run_profiler_phase(*, endpoint_url: str, llmisvc_name: str, namespace: str) -> None:
-    """Run the profiler phase; failures are reported and do not stop the test."""
+    """Run the profiler phase; failures are reported and do not stop the test.
+
+    No-op when the profiler is disabled: do_test calls this unconditionally,
+    and a disabled run must not verify prerequisites or emit failure
+    notifications.
+    """
+    if not is_enabled():
+        return
+
     from projects.core.library.ci import add_notification_file
 
     try:
@@ -157,6 +197,7 @@ def run_profiler_phase(*, endpoint_url: str, llmisvc_name: str, namespace: str) 
 
 
 def _run_profiler_phase(*, endpoint_url: str, llmisvc_name: str, namespace: str) -> None:
+    global _profiler_workload_completed
     profiler_cfg = config.project.get_config("profiler", print=False)
     benchmark_cfg = runtime_config.get_benchmark_config() or {}
     benchmark_key = runtime_config.get_benchmark_keys()[0]
@@ -198,6 +239,10 @@ def _run_profiler_phase(*, endpoint_url: str, llmisvc_name: str, namespace: str)
                     image=benchmark_cfg.get("image"),
                     timeout=profiler_cfg.get("max_seconds", 60) * 10,
                     guidellm_args=guidellm_args,
+                    # The profiler run drives the model to fill the profiling
+                    # window; its results must not be ingested as benchmark
+                    # measurements (same treatment as the burn-in run).
+                    skip_from_postprocessing=True,
                 )
             finally:
                 enable_profiler_gate(
@@ -206,6 +251,10 @@ def _run_profiler_phase(*, endpoint_url: str, llmisvc_name: str, namespace: str)
                     container=SERVING_CONTAINER,
                     disable=True,
                 )
+
+        # The workload ran; a later trace-copy or upload failure must not
+        # un-prime the model for the benchmark (burn-in stays skipped).
+        _profiler_workload_completed = True
 
         logger.info("Copying profiler traces from pod")
         copy_result = copy_profiler_traces(
