@@ -6,6 +6,11 @@ vaults:
 - psap-models-corp-rh
 - psap-forge-hf
 
+# Validated non-strictly: CPU preflight needs psap-forge-hf only when it has to
+# create the storage-config Secret itself.
+vaults_optional:
+- psap-forge-hf
+
 benchmarks:
   guidellm:
     enabled: true

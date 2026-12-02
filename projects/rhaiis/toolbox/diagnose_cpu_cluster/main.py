@@ -33,26 +33,6 @@ from projects.rhaiis.toolbox.diagnose_cpu_cluster.node_labels import (
 )
 
 
-def _resolve_configured_cpu_images(
-    rhaiis_cpu_image: str | None,
-    vanilla_cpu_image: str | None,
-) -> tuple[str, str]:
-    """Load CPU serving images from project config when not passed explicitly."""
-    if rhaiis_cpu_image and vanilla_cpu_image:
-        return rhaiis_cpu_image, vanilla_cpu_image
-
-    from pathlib import Path
-
-    from projects.core.library import config, env
-
-    config_dir = Path(env.FORGE_HOME) / "projects" / "rhaiis" / "orchestration"
-    config.init(config_dir)
-    return (
-        rhaiis_cpu_image or config.project.get_config("rhaiis.images.cpu"),
-        vanilla_cpu_image or config.project.get_config("rhaiis.images.cpu-vanilla"),
-    )
-
-
 @entrypoint
 def run(
     *,
@@ -75,8 +55,10 @@ def run(
         strict: When True, fail on missing KServe CRDs or zero benchmark-eligible nodes.
         min_benchmark_cpu: Minimum allocatable CPU cores for cpu-benchmark label.
         workers_only: Skip control-plane nodes for checks and labeling.
-        rhaiis_cpu_image: Optional RHAIIS CPU image override for display.
-        vanilla_cpu_image: Optional vanilla CPU image override for display.
+            Single-node OpenShift keeps the schedulable node, which carries
+            both the ``master`` and ``worker`` roles.
+        rhaiis_cpu_image: RHAIIS CPU image to display (passed by orchestration).
+        vanilla_cpu_image: Vanilla CPU image to display (passed by orchestration).
         label_state_path: JSON ledger of labels newly applied by --apply-labels.
             When set, --remove-labels removes only the recorded keys, leaving
             labels that pre-existed (e.g. applied by an operator) untouched.
@@ -129,6 +111,7 @@ def show_node_resources(args, context):
     context.nodes = []
     context.node_allocatable_cpu: dict[str, float] = {}
     context.node_labels: dict[str, dict[str, str]] = {}
+    context.probe_failures: list[str] = []
 
     if nodes_result.returncode != 0:
         print(nodes_result.stderr or nodes_result.stdout)
@@ -183,10 +166,11 @@ def check_cpu_instruction_sets(args, context):
             print(
                 f"  {node}: WARNING — oc debug failed "
                 f"(rc={flags_result.returncode}); "
-                f"CPU flags not detected. "
+                f"CPU flags not detected, existing labels will be preserved. "
                 f"{(flags_result.stderr or flags_result.stdout).strip()}"
             )
-            context.node_features[node] = {"avx2": False, "avx512": False, "amx": False}
+            context.node_features[node] = {"probe_failed": True}
+            context.probe_failures.append(node)
             continue
         stdout = flags_result.stdout
         flags_line = next(
@@ -284,31 +268,6 @@ def check_kserve_crds(args, context):
 
 
 @task
-def validate_benchmark_scheduling(args, context):
-    if _skip_diagnose_checks(args) or not args.strict:
-        return "Benchmark scheduling validation skipped"
-
-    eligible = count_benchmark_eligible_nodes(
-        nodes=context.nodes,
-        node_labels=context.node_labels,
-        node_features=context.node_features,
-        node_allocatable_cpu=context.node_allocatable_cpu,
-        min_benchmark_cpu=args.min_benchmark_cpu,
-    )
-    print(
-        f"  Benchmark-eligible worker nodes: {eligible}/{len(context.nodes)} "
-        f"(selector {DEFAULT_BENCHMARK_NODE_SELECTOR})"
-    )
-    if eligible == 0:
-        raise RuntimeError(
-            f"No worker nodes match benchmark selector {DEFAULT_BENCHMARK_NODE_SELECTOR!r}. "
-            f"Nodes need AVX2 and >={args.min_benchmark_cpu:g} allocatable CPU cores. "
-            "Run with --apply-labels after fixing nodes, or lower --min-benchmark-cpu."
-        )
-    return f"Benchmark scheduling OK ({eligible} eligible node(s))"
-
-
-@task
 def apply_node_labels(args, context):
     if not args.apply_labels:
         print("  (skipped — pass --apply-labels to write rhaiis.io/* node labels)")
@@ -324,6 +283,12 @@ def apply_node_labels(args, context):
     planned: list[tuple[str, dict[str, str]]] = []
     for node in context.nodes:
         features = context.node_features.get(node, {})
+        if features.get("probe_failed"):
+            print(
+                f"  {node}: WARNING — CPU probe failed; keeping existing "
+                "rhaiis.io labels instead of recomputing them"
+            )
+            continue
         labels = compute_node_labels(
             avx2=features.get("avx2", False),
             avx512=features.get("avx512", False),
@@ -335,7 +300,7 @@ def apply_node_labels(args, context):
         )
         planned.append((node, labels))
 
-    if not planned:
+    if not context.nodes:
         raise RuntimeError("No worker nodes found to label")
 
     newly_applied: dict[str, list[str]] = {}
@@ -362,6 +327,7 @@ def apply_node_labels(args, context):
         cmd = f"oc label node {node} {label_args} --overwrite"
         if args.dry_run:
             print(f"  [dry-run] {cmd}")
+            context.node_labels.setdefault(node, {}).update(labels)
             continue
         result = oc(
             "label",
@@ -374,6 +340,7 @@ def apply_node_labels(args, context):
         if result.returncode != 0:
             raise RuntimeError(f"Failed to label node {node}: {result.stderr or result.stdout}")
         print(f"  {node}: {', '.join(sorted(labels.keys()))}")
+        context.node_labels.setdefault(node, {}).update(labels)
 
         # Persist incrementally so a later node failure still leaves cleanup
         # knowing which labels this run added.
@@ -387,6 +354,38 @@ def apply_node_labels(args, context):
         f"{benchmark_nodes}/{len(planned)} worker node(s)"
     )
     return f"Node labels {mode} on {len(planned)} worker node(s)"
+
+
+@task
+def validate_benchmark_scheduling(args, context):
+    if _skip_diagnose_checks(args) or not args.strict:
+        return "Benchmark scheduling validation skipped"
+
+    if context.probe_failures:
+        raise RuntimeError(
+            f"CPU probe failed on node(s): {', '.join(sorted(context.probe_failures))}. "
+            "Node capabilities are unknown, so existing labels were preserved. "
+            "Retry the diagnose step before scheduling benchmarks."
+        )
+
+    eligible = count_benchmark_eligible_nodes(
+        nodes=context.nodes,
+        node_labels=context.node_labels,
+        node_features=context.node_features,
+        node_allocatable_cpu=context.node_allocatable_cpu,
+        min_benchmark_cpu=args.min_benchmark_cpu,
+    )
+    print(
+        f"  Benchmark-eligible worker nodes: {eligible}/{len(context.nodes)} "
+        f"(selector {DEFAULT_BENCHMARK_NODE_SELECTOR})"
+    )
+    if eligible == 0:
+        raise RuntimeError(
+            f"No worker nodes match benchmark selector {DEFAULT_BENCHMARK_NODE_SELECTOR!r}. "
+            f"Nodes need AVX2 and >={args.min_benchmark_cpu:g} allocatable CPU cores. "
+            "Run with --apply-labels after fixing nodes, or lower --min-benchmark-cpu."
+        )
+    return f"Benchmark scheduling OK ({eligible} eligible node(s))"
 
 
 @task
@@ -437,12 +436,17 @@ def remove_node_labels(args, context):
 def show_cpu_images(args, context):
     if _skip_diagnose_checks(args):
         return "CPU image references skipped (remove-labels only)"
-    rhaiis_image, vanilla_image = _resolve_configured_cpu_images(
-        args.rhaiis_cpu_image,
-        args.vanilla_cpu_image,
-    )
+    # Images come from orchestration through run(): the toolbox must not read
+    # project config (another project's config may already be initialized).
+    rhaiis_image = args.rhaiis_cpu_image or "(not provided)"
+    vanilla_image = args.vanilla_cpu_image or "(not provided)"
     print(f"  RHAIIS:  {rhaiis_image}")
     print(f"  Vanilla: {vanilla_image}")
+    if "(not provided)" in (rhaiis_image, vanilla_image):
+        print(
+            "  (pass --rhaiis-cpu-image/--vanilla-cpu-image to display the "
+            "configured images; CI preflight passes them automatically)"
+        )
     print("  (listed for reference only — does not verify registry access or pull-secret validity)")
     print(f"  Deploy nodeSelector default for CPU presets: {DEFAULT_BENCHMARK_NODE_SELECTOR}")
     return "vLLM CPU image references listed"

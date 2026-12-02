@@ -71,7 +71,6 @@ deploy:
   node_selector: {}
   ready_timeout: 3600
   health_check_timeout: 120
-  node_selector: {}
 
 vllm_args_cpu:
   no-enable-log-requests: true

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import math
 import pathlib
 import signal
 from datetime import datetime
@@ -22,9 +23,38 @@ _CPU_SHARED_ENGINE_ARG_KEYS = frozenset(
 )
 
 
-def memory_request_for_cpu(cpu_request: str) -> str:
-    """Derive memory request from CPU request (4 GiB/core, matching CPU presets)."""
-    return f"{int(cpu_request) * MEMORY_GIB_PER_CPU_CORE}Gi"
+_MEMORY_UNIT_GIB = {
+    "Ki": 1 / (1024 * 1024),
+    "Mi": 1 / 1024,
+    "Gi": 1,
+    "Ti": 1024,
+    "k": 1 / (1000 * 1000),
+    "M": 1 / 1000,
+    "G": 1,
+    "T": 1000,
+}
+
+
+def parse_memory_gib(value: str) -> int:
+    """Parse a Kubernetes memory quantity into whole GiB (rounded up)."""
+    quantity = str(value).strip()
+    for unit in sorted(_MEMORY_UNIT_GIB, key=len, reverse=True):
+        if quantity.endswith(unit):
+            return math.ceil(float(quantity[: -len(unit)]) * _MEMORY_UNIT_GIB[unit])
+    return math.ceil(int(quantity) / (1024**3))
+
+
+def memory_request_for_cpu(cpu_request: str, floor: str | None = None) -> str:
+    """Derive memory request from CPU request (4 GiB/core), never below a floor.
+
+    The sweep must not shrink the memory the preset configured for the model:
+    an 8-core cell of a preset sized for 16 cores would otherwise drop below
+    the weights plus KV-cache footprint.
+    """
+    derived_gib = int(cpu_request) * MEMORY_GIB_PER_CPU_CORE
+    if floor:
+        derived_gib = max(derived_gib, parse_memory_gib(floor))
+    return f"{derived_gib}Gi"
 
 
 def init() -> None:
@@ -159,6 +189,25 @@ def get_vaults() -> list[str]:
     if agent_analysis_enabled and agent_vault not in vaults:
         return [*vaults, agent_vault]
     return vaults
+
+
+def get_optional_vaults() -> list[str]:
+    """Vaults validated non-strictly: a job runs without them when they are absent.
+
+    CPU preflight only needs psap-forge-hf when it has to create the
+    storage-config Secret itself, so a pre-provisioned Secret does not require
+    the vault.
+    """
+    optional = config.project.get_config("vaults_optional", []) or []
+    return [vault for vault in get_vaults() if vault in optional]
+
+
+def get_cpu_images() -> tuple[str, str]:
+    """Return the (rhaiis, vanilla) CPU serving images configured for the project."""
+    return (
+        config.project.get_config("rhaiis.images.cpu"),
+        config.project.get_config("rhaiis.images.cpu-vanilla"),
+    )
 
 
 def get_test_model_key() -> str:

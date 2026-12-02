@@ -65,6 +65,11 @@ def test_memory_request_for_cpu() -> None:
     assert runtime_config.memory_request_for_cpu("8") == "32Gi"
     assert runtime_config.memory_request_for_cpu("16") == "64Gi"
     assert runtime_config.memory_request_for_cpu("32") == "128Gi"
+    # The preset's memory is a floor: an 8-core cell must not shrink a 64 GiB preset.
+    assert runtime_config.memory_request_for_cpu("8", floor="64Gi") == "64Gi"
+    assert runtime_config.memory_request_for_cpu("32", floor="64Gi") == "128Gi"
+    assert runtime_config.memory_request_for_cpu("4", floor="65536Mi") == "64Gi"
+    assert runtime_config.memory_request_for_cpu("4", floor="64000000000") == "60Gi"
     print("  memory_request_for_cpu  OK")
 
 
@@ -166,6 +171,21 @@ def test_exit_code_normalizes_caliper_tuple() -> None:
     print("  exit code normalization  OK")
 
 
+def test_hf_vault_is_optional() -> None:
+    vaults = runtime_config.get_vaults()
+    optional = runtime_config.get_optional_vaults()
+    assert "psap-forge-hf" in vaults, f"hf vault missing from vault list: {vaults}"
+    assert optional == ["psap-forge-hf"], f"unexpected optional vaults: {optional}"
+    mandatory = [vault for vault in vaults if vault not in optional]
+    assert "psap-forge-hf" not in mandatory, (
+        f"hf vault must not be mandatory (a pre-provisioned Secret needs no vault): {mandatory}"
+    )
+
+    rhaiis_image, vanilla_image = runtime_config.get_cpu_images()
+    assert rhaiis_image and vanilla_image, "CPU images must be configured"
+    print("  optional hf vault + cpu images  OK")
+
+
 if __name__ == "__main__":
     runtime_config.init()
     failures: list[str] = []
@@ -182,6 +202,7 @@ if __name__ == "__main__":
         test_omp_threads_explicit_env_wins,
         test_omp_threads_default_and_invalid_request,
         test_exit_code_normalizes_caliper_tuple,
+        test_hf_vault_is_optional,
     ]
     for t in tests:
         print(f"Running {t.__name__}…")

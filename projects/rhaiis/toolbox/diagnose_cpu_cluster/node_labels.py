@@ -38,7 +38,15 @@ def parse_cpu_cores(allocatable_cpu: str) -> float:
 
 
 def is_worker_node(node_labels: dict[str, str]) -> bool:
-    """Return True if the node is eligible for CPU benchmark workloads."""
+    """Return True if the node is eligible for CPU benchmark workloads.
+
+    Single-node OpenShift runs the schedulable workload on the only node, which
+    carries both the ``master`` and ``worker`` roles, so the worker role wins
+    over the control-plane roles.
+    """
+    if "node-role.kubernetes.io/worker" in node_labels:
+        return True
+
     _excluded_roles = {
         "node-role.kubernetes.io/control-plane",
         "node-role.kubernetes.io/master",
@@ -115,13 +123,18 @@ def count_benchmark_eligible_nodes(
     """Count labeled worker nodes whose detected features still compute as eligible.
 
     Only nodes that already carry LABEL_CPU_BENCHMARK are counted; unlabeled
-    nodes are excluded even if their features would qualify.
+    nodes are excluded even if their features would qualify. Nodes whose CPU
+    probe failed kept their existing labels, so those labels are trusted rather
+    than being recomputed from an empty feature set.
     """
     eligible = 0
     for node in nodes:
         if node_labels.get(node, {}).get(LABEL_CPU_BENCHMARK) != "true":
             continue
         features = node_features.get(node, {})
+        if features.get("probe_failed"):
+            eligible += 1
+            continue
         computed = compute_node_labels(
             avx2=features.get("avx2", False),
             avx512=features.get("avx512", False),

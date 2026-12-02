@@ -48,6 +48,7 @@ def do_test(
 
     from projects.core.library import ci
 
+    configured_memory = runtime_config.get_deploy_config().get("memory_request")
     total = len(resolved_models) * len(resolved_cpu_requests) * len(resolved_workloads)
     current = 0
     failed = 0
@@ -78,7 +79,7 @@ def do_test(
                             deploy_cfg_overrides={
                                 "cpu_request": cpu_request,
                                 "memory_request": runtime_config.memory_request_for_cpu(
-                                    cpu_request
+                                    cpu_request, floor=configured_memory
                                 ),
                             },
                         )

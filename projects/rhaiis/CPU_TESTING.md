@@ -73,8 +73,15 @@ Labels written:
 
 CI preflight applies the `rhaiis.io/*` labels and records which keys it added,
 so post-cleanup removes only those and leaves labels applied ahead of time by
-an operator in place. Override the benchmark threshold with
-`--min-benchmark-cpu 16` if your smoke preset requests 16 vCPU.
+an operator in place. Labeling is a single pass: the same run probes the nodes,
+applies the labels, and validates that a benchmark-eligible node exists. If a
+node probe fails, its existing labels are preserved and preflight fails instead
+of silently treating the node as featureless.
+
+On single-node OpenShift the only node carries both the `master` and `worker`
+roles; it is treated as a worker so its labels are applied and validated.
+Override the benchmark threshold with `--min-benchmark-cpu 16` if your smoke
+preset requests 16 vCPU.
 
 To disable scheduling constraints for a one-off test, clear the selector in
 config or override at deploy time:
@@ -202,9 +209,11 @@ python -m projects.rhaiis.orchestration.cli test \
   --image-pull-secret rhaiis-pull-secret
 ```
 
-> **Note**: on first run vLLM downloads the model from HuggingFace into the
-> PVC (`/mnt/models`). TinyLlama is ~1 GB; allow 5-10 minutes. Subsequent
-> runs reuse the cached weights.
+> **Note**: the smoke presets set `rhaiis.deploy.storage_pvc: ""`, so each run
+> downloads the model from HuggingFace into the pod's ephemeral storage —
+> TinyLlama is ~1 GB, allow 5-10 minutes, and nothing is reused between runs.
+> The balanced presets keep the default `model-pvc` and reuse the cached
+> weights (`/mnt/models`) after the first run.
 
 ### Baseline workloads
 
@@ -271,6 +280,11 @@ python -m projects.rhaiis.orchestration.cli concurrent-load \
 `--cpu-flavor` defaults to the config value (`vanilla`) when omitted; passing
 `--preset cpu-balanced` or `--preset vanilla-cpu-balanced` sets the
 flavor (and KV=24) without explicit `--cpu-flavor` or `--models` flags.
+
+Each cell derives its memory request from the CPU request (4 GiB/core), but the
+memory configured by the applied preset is used as a floor: the 8-core cell of
+`cpu-balanced` keeps the preset's 64 GiB instead of dropping to 32 GiB, which
+would not fit the weights plus the 24 GiB KV cache.
 
 ### Matrix dimensions
 
@@ -371,6 +385,11 @@ CI post-cleanup only removes CPU resources that preflight created: `diagnose_cpu
 writes a ledger of newly applied label keys, and preflight records when it creates the
 `storage-config` Secret. A Secret or set of node labels that was already in place is
 left untouched.
+
+The `psap-forge-hf` vault is validated non-strictly (`vaults_optional` in `config.yaml`),
+so a job that already has a `storage-config` Secret does not need the vault. Preflight
+fails with an explicit error only when the Secret is missing and the vault cannot supply
+the token.
 
 ## Troubleshooting
 

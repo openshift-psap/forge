@@ -73,7 +73,9 @@ def main(ctx):
     if ctx.invoked_subcommand == "resolve-fournos-config":
         return
 
-    vault.init(runtime_config.get_vaults())
+    optional_vaults = runtime_config.get_optional_vaults()
+    mandatory_vaults = [v for v in runtime_config.get_vaults() if v not in optional_vaults]
+    vault.init(mandatory_vaults=mandatory_vaults, optional_vaults=optional_vaults)
     ensure_mlflow_destination_marker()
 
     if ctx.invoked_subcommand == "export-artifacts":
@@ -183,14 +185,14 @@ def _ensure_storage_config_secret(namespace: str) -> None:
         logger.info("Secret storage-config already exists in %s", namespace)
         return
 
+    lookup_error = (result.stderr or result.stdout or "").strip()
     token_path = vault.get_vault_content_path("psap-forge-hf", "hf_token")
     if token_path is None or not token_path.exists():
-        logger.warning(
-            "psap-forge-hf vault not available — storage-config secret must be "
-            "created manually in %s for HuggingFace model downloads to work",
-            namespace,
+        raise RuntimeError(
+            f"storage-config secret is missing in {namespace} and the "
+            "psap-forge-hf vault has no hf_token. Create the Secret manually "
+            f"(see CPU_TESTING.md) or provide the vault (oc get: {lookup_error})"
         )
-        return
 
     token_b64 = base64.b64encode(token_path.read_text().strip().encode()).decode()
     manifest = {
@@ -235,11 +237,14 @@ def preflight(ctx) -> int:
         )
 
         namespace = runtime_config.get_namespace()
+        rhaiis_cpu_image, vanilla_cpu_image = runtime_config.get_cpu_images()
         diagnose_cpu_cluster(
             apply_labels=True,
+            strict=True,
+            rhaiis_cpu_image=rhaiis_cpu_image,
+            vanilla_cpu_image=vanilla_cpu_image,
             label_state_path=str(_cpu_label_state_path()),
         )
-        diagnose_cpu_cluster(strict=True)
 
         _ensure_storage_config_secret(namespace)
 

@@ -42,6 +42,16 @@ def test_is_worker_node() -> None:
     assert is_worker_node({"node-role.kubernetes.io/control-plane": ""}) is False
     assert is_worker_node({"node-role.kubernetes.io/master": ""}) is False
     assert is_worker_node({"node-role.kubernetes.io/infra": ""}) is False
+    # Single-node OpenShift: the only schedulable node carries both roles.
+    assert (
+        is_worker_node(
+            {
+                "node-role.kubernetes.io/master": "",
+                "node-role.kubernetes.io/worker": "",
+            }
+        )
+        is True
+    )
     print("  is_worker_node  OK")
 
 
@@ -97,6 +107,24 @@ def test_count_benchmark_eligible_nodes() -> None:
             min_benchmark_cpu=8,
         )
         == 1  # only worker-1: labeled + features eligible; worker-2 unlabeled → rejected
+    )
+
+    # A failed probe preserves the node's existing labels; trust them instead of
+    # treating the node as featureless and dropping it from the count.
+    probe_failed_features = {
+        "worker-1": {"probe_failed": True},
+        "worker-2": {"avx2": True},
+        "worker-3": {"avx2": False},
+    }
+    assert (
+        count_benchmark_eligible_nodes(
+            nodes=nodes,
+            node_labels=node_labels,
+            node_features=probe_failed_features,
+            node_allocatable_cpu=node_allocatable_cpu,
+            min_benchmark_cpu=8,
+        )
+        == 1
     )
     print("  count_benchmark_eligible_nodes  OK")
 
