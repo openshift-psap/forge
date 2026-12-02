@@ -29,6 +29,12 @@ smoke-default-scheduler:
     - smoke-base
     - deployment-distributed-default
 
+smoke-dashboard-csv:
+  extends:
+    - smoke
+  caliper.postprocess.csv_dashboard.enabled: true
+  caliper.postprocess.csv_dashboard.dry_run: true
+
 benchmark-short:
   extends:
     - deployment-approximate-prefix-cache
