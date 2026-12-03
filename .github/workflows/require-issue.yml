@@ -30,7 +30,10 @@ jobs:
 
           # No -q: grep must read the whole input, otherwise it exits early,
           # printf gets SIGPIPE, and pipefail turns a match into a failure.
-          if printf '%s' "$PR_BODY" | grep -iE '\n(fixes|closes|resolves|refs|part of|fix)[[:space:]]+#[0-9]+' >/dev/null; then
+          # The keyword must start its line (an optional list marker is
+          # accepted): grep matches line by line, so the anchor is '^' — a
+          # '\n' in the pattern can never match an actual line break.
+          if printf '%s' "$PR_BODY" | grep -iE '^[[:space:]]*[-*]?[[:space:]]*(fixes|closes|resolves|refs|part of|fix)[[:space:]]+#[0-9]+' >/dev/null; then
             has_issue=true
           fi
 
@@ -62,7 +65,7 @@ jobs:
       # The check itself never fails: the gate signal lives in the
       # 'tracking-issue' commit status, pending until an issue is referenced.
       - name: Set the 'tracking-issue' commit status
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const hasIssue = '${{ steps.check.outputs.has_issue }}' === 'true';
