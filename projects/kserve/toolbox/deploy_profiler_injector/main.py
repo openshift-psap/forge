@@ -116,6 +116,31 @@ def _existing_labels(resource: str, name: str, namespace: str | None = None) -> 
     return labels if isinstance(labels, dict) else {}
 
 
+def _existing_target_namespace() -> str | None:
+    """Return the TARGET_NAMESPACE of an existing injector Deployment, if any.
+
+    Raises on lookup failures other than NotFound (same convention as
+    _existing_labels): a Forbidden or transient read error must not be
+    mistaken for an absent deployment.
+    """
+    result = shell.run(
+        f"oc get deployment env-injector -n {INJECTOR_NAMESPACE} "
+        "-o jsonpath='{.spec.template.spec.containers[0]"
+        '.env[?(@.name=="TARGET_NAMESPACE")].value}\'',
+        check=False,
+    )
+    if result.returncode != 0:
+        stderr = (result.stderr or "").strip()
+        if "notfound" in stderr.lower() or "not found" in stderr.lower():
+            return None
+        raise RuntimeError(
+            f"Could not read the injector deployment TARGET_NAMESPACE: {stderr or 'oc get failed'}"
+        )
+
+    target = result.stdout.strip().strip("'")
+    return target or None
+
+
 def _is_foreign(
     resource: str,
     name: str,
@@ -389,6 +414,22 @@ def deploy_webhook_configuration(args, context):
 
 @task
 def deploy_injector_deployment(args, context):
+    # The injector is single-target: it only injects into the namespace its
+    # deployment's TARGET_NAMESPACE names. A mismatch must fail loudly —
+    # reusing silently means this run's pods are never injected (with
+    # failurePolicy: Ignore, no error surfaces), and re-applying would
+    # silently retarget the shared injector out from under the other
+    # namespace's in-flight runs. Multi-namespace profiling on one cluster
+    # is tracked separately (non-exclusive execution, #471).
+    existing_target = _existing_target_namespace()
+    if existing_target is not None and existing_target != args.namespace:
+        raise RuntimeError(
+            f"The env-injector targets namespace '{existing_target}', not "
+            f"'{args.namespace}'. The injector is single-target per cluster: "
+            "tear it down first (teardown_profiler_injector) or run in the "
+            "matching namespace."
+        )
+
     deployment = {
         "apiVersion": "apps/v1",
         "kind": "Deployment",

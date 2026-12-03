@@ -496,3 +496,57 @@ def test_label_commands_use_separate_arguments() -> None:
         spec = cmd.split(" ", 4)[-1]  # everything after "oc label <type> <name> [-n ns]"
         assert "," not in spec, f"comma-joined label spec: {cmd}"
         assert " " in spec, f"expected multiple label args: {cmd}"
+
+
+def _injector_target_get(target: str | None, read_error: str | None = None):
+    """Build a shell fake serving the injector Deployment's TARGET_NAMESPACE."""
+    fake = FakeShell()
+
+    def target_get(command, check=True, input_text=None, **_kwargs):
+        if command.startswith("oc get deployment ") and "TARGET_NAMESPACE" in command:
+            if read_error:
+                return SimpleNamespace(returncode=1, stdout="", stderr=read_error)
+            return SimpleNamespace(returncode=0, stdout=target or "", stderr="")
+        return fake(command, check=check, input_text=input_text, **_kwargs)
+
+    return fake, target_get
+
+
+def test_deploy_fails_on_mismatched_injector_target() -> None:
+    """A single-target injector aimed at another namespace must fail loudly.
+
+    Reusing it silently means this run's pods are never injected (with
+    failurePolicy: Ignore, no error surfaces); re-applying would retarget
+    the shared injector out from under the other namespace's runs.
+    """
+    fake, target_get = _injector_target_get(target="kserve-e2e-perf")
+
+    with patch.object(dsl_shell, "run", side_effect=target_get):
+        with pytest.raises(RuntimeError, match="targets namespace 'kserve-e2e-perf'"):
+            deploy.deploy_injector_deployment(ARGS, SimpleNamespace())
+
+    # Nothing was applied or relabelled.
+    assert not any(call.input_text for call in fake.calls)
+
+
+def test_deploy_proceeds_on_matching_injector_target() -> None:
+    fake, target_get = _injector_target_get(target="ns-target")
+
+    with patch.object(dsl_shell, "run", side_effect=target_get):
+        deploy.deploy_injector_deployment(ARGS, SimpleNamespace())
+
+    applied_kinds = {
+        yaml.safe_load(call.input_text)["kind"]
+        for call in fake.calls
+        if call.input_text and call.command.startswith("oc apply")
+    }
+    assert "Deployment" in applied_kinds
+
+
+def test_injector_target_read_error_raises() -> None:
+    """A Forbidden TARGET_NAMESPACE read must not be treated as absence."""
+    _fake, target_get = _injector_target_get(target=None, read_error="Forbidden: no")
+
+    with patch.object(dsl_shell, "run", side_effect=target_get):
+        with pytest.raises(RuntimeError, match="TARGET_NAMESPACE"):
+            deploy.deploy_injector_deployment(ARGS, SimpleNamespace())
