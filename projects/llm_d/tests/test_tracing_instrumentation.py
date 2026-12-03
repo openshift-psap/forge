@@ -411,6 +411,8 @@ def test_collector_is_removed_when_finalizers_are_skipped(
         "runtime.kserve.dry_run": False,
         "runtime.run_test_finalizers": run_test_finalizers,
         "platform.cluster.namespace.labels": {},
+        # read by the profiler injector deploy in do_test; disabled → no-op
+        "profiler.enabled": False,
     }
     monkeypatch.setattr(test_phase.config, "project", _fake_project_config(settings))
     monkeypatch.setattr(test_phase.env, "ARTIFACT_DIR", tmp_path)
