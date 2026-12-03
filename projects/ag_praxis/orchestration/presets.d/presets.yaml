@@ -15,5 +15,8 @@ auth_caching:
   platform.praxis.auth_cache_ttl: 3600
   platform.praxis.auth_evaluator_cache_size: 3
 
+no_identity_metrics:
+  platform.praxis.identity_metrics: false
+
 large:
   test.sweep: large
