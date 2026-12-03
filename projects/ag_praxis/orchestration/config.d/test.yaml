@@ -10,25 +10,22 @@ skip_cleanup: false
 skip_prepare: false
 skip_finalizers: false
 
-endpoints:
-- svc
-- gw
-- maas/ipp
-- maas/praxis
+endpoints: [maas/praxis]
+# - svc
+# - gw
+# - maas/ipp
+# - maas/praxis
 
 matrix_benchmarking:
   simulator_level:
-    enabled: false
     labels: {}
     dimensions: {}
 
   deployment_level:
-    enabled: false
     labels: {}
     dimensions: {}
 
   workload_level:
-    enabled: false
     labels: {}
     dimensions: {}
 

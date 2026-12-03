@@ -2,8 +2,8 @@
 Generate HTML index pages for Caliper reports.
 
 The index mirrors the completion notification layout: report entries come from
-the visualize step of the postprocess status (ReportFile dicts carrying
-scope/source metadata) and are grouped by test scope, then by report source.
+the visualize and trace report steps of the postprocess status (ReportFile
+dicts carrying scope/source metadata) and are grouped by test scope, then by report source.
 
 Paths are resolved against the step base and only kept when the file exists
 on disk, so stale metadata never produces dead links.
@@ -17,7 +17,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from projects.core.library.postprocess_outcome import (
+    PostprocessOutcome,
+    classify_postprocess_outcome,
+)
+
 logger = logging.getLogger(__name__)
+
+# Postprocess steps whose ``output_files`` are HTML reports to list.
+REPORT_STEP_NAMES = ("visualize", "trace_reports")
 
 
 @dataclass(frozen=True)
@@ -67,7 +75,7 @@ def generate_caliper_reports_index(
 def _collect_report_entries(
     status: dict[str, Any], output_dir: Path, index_filename: str
 ) -> list[_ReportEntry]:
-    """Collect report entries from the visualize steps of the postprocess status."""
+    """Collect report entries from the report steps of the postprocess status."""
     entries_by_path: dict[Path, _ReportEntry] = {}
 
     for entry in _entries_from_status(status, output_dir):
@@ -78,17 +86,17 @@ def _collect_report_entries(
 
 
 def _entries_from_status(status: dict[str, Any], output_dir: Path) -> list[_ReportEntry]:
-    """Extract report entries from the visualize steps of the postprocess status."""
+    """Extract report entries from the report steps of the postprocess status."""
     base_dir = _base_directory(status, output_dir)
 
     entries = []
     for step in status.get("steps", []):
         if not isinstance(step, dict):
             continue
-        step_data = step.get("visualize")
-        if not isinstance(step_data, dict):
-            continue
-        entries.extend(_entries_from_visualize_step(step_data, base_dir, output_dir))
+        for step_name in REPORT_STEP_NAMES:
+            step_data = step.get(step_name)
+            if isinstance(step_data, dict):
+                entries.extend(_entries_from_visualize_step(step_data, base_dir, output_dir))
     return entries
 
 
@@ -184,7 +192,23 @@ def _generate_index_html_content(
     test_phase = status.get("test_phase", {})
     test_status = test_phase.get("phase", "UNKNOWN")
     final_status = status.get("final_status", "unknown")
-    status_class = "success" if "failed" not in str(final_status) else "error"
+
+    # The banner displays both the Test Status and the Final Status, so it stays
+    # red when the test failed — a green box reading "Test Status: FAILED" would
+    # be misleading.
+    classification = classify_postprocess_outcome(status)
+    if classification.test_failed or classification.outcome in (
+        PostprocessOutcome.POSTPROCESS_FAILURE,
+        PostprocessOutcome.PERFORMANCE_REGRESSION,
+    ):
+        status_class = "error"
+    elif classification.outcome in (
+        PostprocessOutcome.WARNING,
+        PostprocessOutcome.PERFORMANCE_INCREASE,
+    ):
+        status_class = "warning"
+    else:
+        status_class = "success"
 
     html_parts = [
         "<!DOCTYPE html>",

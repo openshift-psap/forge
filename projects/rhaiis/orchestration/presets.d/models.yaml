@@ -344,6 +344,9 @@ inkling-small-fp8:
 qwen3-8-27b-int4:
   tests.rhaiis.model_key: qwen3-8-27b-int4
 
+qwen3-8-27b-mxfp4:
+  tests.rhaiis.model_key: qwen3-8-27b-mxfp4
+
 glm-5-3-flash:
   tests.rhaiis.model_key: glm-5-3-flash
 

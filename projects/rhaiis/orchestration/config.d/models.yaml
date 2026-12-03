@@ -364,6 +364,12 @@ qwen3-8-27b-int4:
   vllm_args:
     tensor-parallel-size: 1
 
+qwen3-8-27b-mxfp4:
+  name: Qwen3.8-27B-MXFP4
+  hf_model_id: RedHatAI/Qwen3.8-27B-MXFP4
+  vllm_args:
+    tensor-parallel-size: 1
+
 qwen3-8-27b-nvfp4:
   name: Qwen3.8-27B-NVFP4
   hf_model_id: RedHatAI/Qwen3.8-27B-NVFP4
