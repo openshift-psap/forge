@@ -62,7 +62,7 @@ jobs:
       # The check itself never fails: the gate signal lives in the
       # 'tracking-issue' commit status, pending until an issue is referenced.
       - name: Set the 'tracking-issue' commit status
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const hasIssue = '${{ steps.check.outputs.has_issue }}' === 'true';
