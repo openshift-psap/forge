@@ -67,7 +67,7 @@ cpt-sglang-competitive:
   tests.rhaiis.run_benchmark: true
   caliper.postprocess.csv_dashboard.enabled: true
   tests.rhaiis.slack_notify_always: true
-  rhaiis.agent_analysis.enabled: true
+  rhaiis.agent_analysis.enabled: false
 
 # ──────────────────────────────────────────────
 # TensorRT-LLM Release — NVIDIA only
@@ -92,7 +92,7 @@ cpt-trtllm-competitive:
   tests.rhaiis.run_benchmark: true
   caliper.postprocess.csv_dashboard.enabled: true
   tests.rhaiis.slack_notify_always: true
-  rhaiis.agent_analysis.enabled: true
+  rhaiis.agent_analysis.enabled: false
 
 # ──────────────────────────────────────────────
 # vLLM Competitive — wider model coverage
