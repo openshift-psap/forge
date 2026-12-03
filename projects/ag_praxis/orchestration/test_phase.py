@@ -377,6 +377,8 @@ def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
             extproc_max_requests=praxis_cfg.get("extproc_max_requests"),
             identity_metrics=praxis_cfg.get("identity_metrics"),
             auth_timeout=praxis_cfg.get("auth_timeout"),
+            auth_cache_ttl=praxis_cfg.get("auth_cache_ttl"),
+            auth_evaluator_cache_size=praxis_cfg.get("auth_evaluator_cache_size"),
         )
     elif ep_name == "maas/ipp":
         logger.info("Deactivating praxis for endpoint %s", ep_name)
@@ -409,6 +411,31 @@ def _reensure_identity_metrics(maas_cfg):
         gateway_name=maas_cfg["gateway"]["name"],
         ingress_namespace=maas_cfg["gateway"]["namespace"],
         desired=identity_metrics,
+    )
+
+
+def _reensure_auth_caching(maas_cfg):
+    """Re-enforce the auth caching settings after model registration.
+
+    Same revert window as the identity-metrics flag: the MaaSAuthPolicy
+    reconcile rewrites the gateway AuthPolicy on registration, resetting every
+    cache TTL to the maas-controller default (60). Without this re-enforcement
+    the benchmark would silently run the auth pipeline once per 60s window
+    instead of the configured TTL.
+    """
+    praxis_cfg = config.project.get_config("platform.praxis")
+    auth_cache_ttl = praxis_cfg.get("auth_cache_ttl")
+    evaluator_cache_size = praxis_cfg.get("auth_evaluator_cache_size")
+    if auth_cache_ttl is None and evaluator_cache_size is None:
+        return
+
+    from projects.ag_praxis.toolbox.ensure_auth_caching import main as ensure_command
+
+    ensure_command.run(
+        gateway_name=maas_cfg["gateway"]["name"],
+        ingress_namespace=maas_cfg["gateway"]["namespace"],
+        auth_cache_ttl=auth_cache_ttl,
+        evaluator_cache_size=evaluator_cache_size,
     )
 
 
@@ -465,6 +492,7 @@ def _test_endpoint(
             _register_maas_model(test_namespace, maas_cfg, model_name)
             if ep_name == "maas/praxis":
                 _reensure_identity_metrics(maas_cfg)
+                _reensure_auth_caching(maas_cfg)
             maas_gateway_url, maas_curl_connect_to = _resolve_maas_gateway_url()
             llmisvc_name = maas_cfg["llmisvc_name"]
             subscription_name = f"{test_namespace}-{llmisvc_name}-subscription"
