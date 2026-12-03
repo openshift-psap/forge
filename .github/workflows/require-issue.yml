@@ -7,29 +7,35 @@ on:
     types: [opened, edited, reopened, synchronize]
 
 permissions:
-  contents: read
+  statuses: write
 
 jobs:
   require-issue:
     name: PR references a tracking issue
     runs-on: ubuntu-latest
+    # Serialize the runs of a given PR (FIFO, nothing cancelled): the run for
+    # the latest PR body edit then always publishes its commit status last.
+    concurrency:
+      group: tracking-issue-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
     steps:
       - name: Check the PR body links an issue
+        id: check
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           set -euo pipefail
 
+          has_issue=false
+
           # No -q: grep must read the whole input, otherwise it exits early,
           # printf gets SIGPIPE, and pipefail turns a match into a failure.
-          if printf '%s' "$PR_BODY" | grep -iE '\b(fixes|closes|resolves|refs|part of|fix)[[:space:]]+#[0-9]+' >/dev/null; then
-            echo "PR body references a tracking issue."
-            exit 0
+          if printf '%s' "$PR_BODY" | grep -iE '\n(fixes|closes|resolves|refs|part of|fix)[[:space:]]+#[0-9]+' >/dev/null; then
+            has_issue=true
           fi
 
           if printf '%s' "$PR_BODY" | grep -iE 'github\.com/[^/[:space:]]+/[^/[:space:]]+/issues/[0-9]+' >/dev/null; then
-            echo "PR body links a tracking issue."
-            exit 0
+            has_issue=true
           fi
 
           # Jira keys are a string match only: the issues are usually private,
@@ -38,14 +44,36 @@ jobs:
           # restricted to the team's projects to avoid false positives such as
           # CUDA-12 or H200-8.
           if printf '%s' "$PR_BODY" | grep -iE '(issues\.redhat\.com|redhat\.atlassian\.net)/browse/[A-Za-z][A-Za-z0-9]+-[0-9]+' >/dev/null; then
-            echo "PR body links a Jira issue."
-            exit 0
+            has_issue=true
           fi
 
           if printf '%s' "$PR_BODY" | grep -iE '\b(PSAP|RHAIRFE|INFERENG)-[0-9]+\b' >/dev/null; then
-            echo "PR body references a Jira issue."
-            exit 0
+            has_issue=true
           fi
 
-          echo "::error::This PR must reference a tracking issue. Add 'Fixes #NNN' (closes the issue) or 'Refs #NNN' (partial work), a full GitHub issue URL, a Jira browse URL, or a Jira key (PSAP-123, RHAIRFE-45, INFERENG-67), to the PR description. See AGENTS.md, 'Pull Requests: A Tracking Issue Is Required'."
-          exit 1
+          if [[ "$has_issue" == true ]]; then
+            echo "PR body references a tracking issue."
+          else
+            echo "PR body does not reference a tracking issue (yet)."
+          fi
+
+          echo "has_issue=$has_issue" >> "$GITHUB_OUTPUT"
+
+      # The check itself never fails: the gate signal lives in the
+      # 'tracking-issue' commit status, pending until an issue is referenced.
+      - name: Set the 'tracking-issue' commit status
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const hasIssue = '${{ steps.check.outputs.has_issue }}' === 'true';
+
+            await github.rest.repos.createCommitStatus({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              sha: context.payload.pull_request.head.sha,
+              state: hasIssue ? 'success' : 'pending',
+              context: 'tracking-issue',
+              description: hasIssue
+                ? 'Tracking issue referenced'
+                : 'Waiting for a tracking issue reference'
+            });
