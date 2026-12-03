@@ -576,8 +576,15 @@ def _deploy_sim_llmisvc(
 ):
     """Deploy an llm-d simulator LLMInferenceService. Returns the gateway endpoint URL."""
     from projects.kserve.toolbox.deploy_sim_llmisvc import main as deploy_sim_llmisvc_command
+    from projects.kserve.toolbox.wait_kserve_ready import main as wait_kserve_ready
 
     sim_cfg = config.project.get_config("platform.sim")
+
+    # Wait for the serving control plane to settle before creating the service:
+    # the kserve/llmisvc controllers can briefly stop serving their admission
+    # webhook after losing leader election, which makes the apply fail with
+    # "no endpoints available for service 'llmisvc-webhook-server-service'".
+    wait_kserve_ready.run(namespace=config.project.get_config("platform.rhoai")["namespace"])
 
     # gateway_status_address_name=None has a distinct meaning in deploy_llmisvc
     # (different endpoint resolution mode): only forward it when explicitly set,
