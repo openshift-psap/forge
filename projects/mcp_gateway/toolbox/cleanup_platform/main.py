@@ -212,10 +212,7 @@ def delete_service_mesh_operator(args, ctx):
             "Skipping Service Mesh Subscription cleanup; it is owned by "
             "the OpenShift Ingress Operator"
         )
-        return (
-            "Service Mesh operator Subscription is Ingress Operator managed; "
-            "skipped cleanup"
-        )
+        return "Service Mesh operator Subscription is Ingress Operator managed; skipped cleanup"
 
     _delete_kustomize_step(step, ctx)
     return "Service Mesh operator removed"
