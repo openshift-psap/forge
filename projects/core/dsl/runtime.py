@@ -15,6 +15,7 @@ from pathlib import Path
 import yaml
 
 import projects.core.library.env as env
+from projects.core import sitemap
 from projects.core.library.run import SignalInterrupt
 
 from .context import create_task_parameters
@@ -329,6 +330,14 @@ def execute_tasks(function_args: dict = None):
             # Split @always task logs to separate file after handler is closed
             if always_executed:
                 _split_always_task_logs(env.ARTIFACT_DIR)
+
+            # Write the artifact sitemap — last, so every framework file exists.
+            # Runs on success and on failure; a sitemap failure must not mask the
+            # original execution error, hence the logged-and-kept exception.
+            try:
+                sitemap.flush(env.ARTIFACT_DIR)
+            except Exception:
+                logger.exception("Failed to write the artifact sitemap")
 
 
 def _execute_single_task(task_info, args, shared_context, start_time=None):

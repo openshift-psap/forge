@@ -19,12 +19,12 @@ Key paths:
 This codebase enforces strict directory-based module layering. When modifying a file, look at its directory path to determine its allowed dependencies. You are strictly forbidden from creating circular dependencies or importing from higher-level layers.
 
 * **Orchestration Layer (`projects/NAME/orchestration/`):**
-  - *Allowed:* May import from `projects/*/toolbox/` and `projects/caliper/orchestration`.
+  - *Allowed:* May import from `projects/*/toolbox/`, `projects/caliper/orchestration`, and `projects/core/sitemap`.
   - *Constraint:* You may only import public exports (defined in `__init__.py` or explicitly public functions). Do not deep-import internal files.
   - *Constraint:* NEVER import from `projects/caliper/engine`.
 
 * **Toolbox Layer (`projects/NAME/toolbox/`):**
-+  - *Allowed:* Agnostic utilities, standard library and external pip dependencies, `projects/core/dsl`, and other projects' `projects/*/toolbox/` commands.
++  - *Allowed:* Agnostic utilities, standard library and external pip dependencies, `projects/core/dsl`, `projects/core/sitemap`, and other projects' `projects/*/toolbox/` commands.
   - *Constraint:* NEVER import from `projects/*/orchestration/` or `projects/core/library`.
 
 * **Caliper Layer (`projects/caliper/`):**
