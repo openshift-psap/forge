@@ -223,6 +223,88 @@ def test_label_state_roundtrip() -> None:
     print("  label state ledger  OK")
 
 
+def test_label_restore_roundtrip() -> None:
+    import tempfile
+    import types
+
+    from projects.rhaiis.toolbox.diagnose_cpu_cluster import main as cpu_main
+
+    class _Result:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    calls: list[tuple] = []
+
+    def fake_oc(*args, **_kwargs):
+        calls.append(args)
+        return _Result()
+
+    original_oc = cpu_main.oc
+    cpu_main.oc = fake_oc
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = f"{tmp}/label_state.json"
+            context = types.SimpleNamespace(
+                nodes=["avx2-node", "amx-node"],
+                node_labels={
+                    # Applied ahead of time by an operator: the AMX tier drops it.
+                    "avx2-node": {LABEL_CPU_BENCHMARK: "true"},
+                    "amx-node": {},
+                },
+                node_allocatable_cpu={"avx2-node": 16, "amx-node": 16},
+                node_features={
+                    "avx2-node": {"avx2": True},
+                    "amx-node": {"avx2": True, "amx": True},
+                },
+            )
+            cpu_main.apply_node_labels(
+                types.SimpleNamespace(
+                    apply_labels=True,
+                    remove_labels=False,
+                    dry_run=False,
+                    min_benchmark_cpu=8,
+                    label_state_path=state_path,
+                ),
+                context,
+            )
+
+            recorded = cpu_main._read_label_state(state_path)
+            assert recorded["removed"] == {"avx2-node": {LABEL_CPU_BENCHMARK: "true"}}, (
+                f"preflight must record the label it dropped: {recorded}"
+            )
+            assert LABEL_CPU_BENCHMARK in recorded["added"]["amx-node"]
+            assert LABEL_CPU_BENCHMARK not in context.node_labels["avx2-node"]
+
+            calls.clear()
+            cpu_main.remove_node_labels(
+                types.SimpleNamespace(
+                    apply_labels=False,
+                    remove_labels=True,
+                    dry_run=False,
+                    min_benchmark_cpu=8,
+                    label_state_path=state_path,
+                ),
+                types.SimpleNamespace(nodes=context.nodes, node_labels=context.node_labels),
+            )
+
+            applied = [call for call in calls if call[:2] == ("label", "node")]
+            assert ("label", "node", "avx2-node", f"{LABEL_CPU_BENCHMARK}=true", "--overwrite") in (
+                applied
+            ), f"cleanup must restore the dropped label: {applied}"
+            avx2_calls = [call for call in applied if call[2] == "avx2-node"]
+            assert all(f"{LABEL_CPU_BENCHMARK}-" not in call for call in avx2_calls), (
+                f"cleanup must not remove the operator's label: {avx2_calls}"
+            )
+            amx_removals = [call for call in applied if call[2] == "amx-node"]
+            assert amx_removals and all(arg.endswith("-") for arg in amx_removals[0][3:]), (
+                f"cleanup must remove the labels preflight added: {amx_removals}"
+            )
+    finally:
+        cpu_main.oc = original_oc
+    print("  label restore roundtrip  OK")
+
+
 def test_build_inferenceservice_node_selector() -> None:
     manifest = build_inferenceservice(
         deployment_name="tinyllama",
@@ -257,6 +339,7 @@ if __name__ == "__main__":
         test_count_benchmark_eligible_nodes,
         test_find_managed_labels_on_node,
         test_label_state_roundtrip,
+        test_label_restore_roundtrip,
         test_build_inferenceservice_node_selector,
     ]
     for test in tests:

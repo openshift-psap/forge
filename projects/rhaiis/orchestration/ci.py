@@ -151,6 +151,54 @@ def _cpu_created_secret_marker() -> Path:
     return _cpu_job_state_dir() / _CPU_CREATED_SECRET_MARKER
 
 
+def _secret_uid(namespace: str) -> str:
+    """UID of the storage-config Secret, or an empty string when it is absent."""
+    result = oc(
+        "get",
+        "secret",
+        "storage-config",
+        "-n",
+        namespace,
+        "-o",
+        "jsonpath={.metadata.uid}",
+        check=False,
+        log_stdout=False,
+    )
+    if result.returncode == 0:
+        return (result.stdout or "").strip()
+
+    error = (result.stderr or result.stdout or "").strip()
+    if "NotFound" in error or "not found" in error:
+        return ""
+    raise RuntimeError(f"Failed to look up storage-config in {namespace}: {error}")
+
+
+def _read_secret_marker() -> tuple[str, str]:
+    """Namespace and Secret UID recorded when preflight created the Secret."""
+    lines = _cpu_created_secret_marker().read_text().splitlines()
+    namespace = lines[0].strip() if lines else ""
+    uid = lines[1].strip() if len(lines) > 1 else ""
+    return namespace or runtime_config.get_namespace(), uid
+
+
+def _drop_stale_secret_marker(namespace: str, uid: str) -> None:
+    """Forget an ownership record that does not match the Secret now present.
+
+    The marker lives at the job artifact root, which local runs share between
+    invocations. A marker whose UID is not the UID of the current Secret belongs
+    to a Secret that was replaced or pre-provisioned, so this job must not
+    delete it.
+    """
+    marker = _cpu_created_secret_marker()
+    if not marker.exists():
+        return
+    recorded_namespace, recorded_uid = _read_secret_marker()
+    if recorded_namespace == namespace and recorded_uid == uid:
+        return
+    logger.info("Dropping stale storage-config ownership record")
+    marker.unlink()
+
+
 def _cleanup_cpu_resources() -> None:
     """Remove only the CPU resources preflight created.
 
@@ -174,7 +222,16 @@ def _cleanup_cpu_resources() -> None:
         logger.info("storage-config secret was not created by preflight; leaving it in place")
         return
 
-    namespace = marker.read_text().strip() or runtime_config.get_namespace()
+    namespace, recorded_uid = _read_secret_marker()
+    current_uid = _secret_uid(namespace)
+    if not recorded_uid or current_uid != recorded_uid:
+        logger.info(
+            "storage-config in %s is not the Secret preflight created; leaving it in place",
+            namespace,
+        )
+        marker.unlink()
+        return
+
     oc(
         "delete",
         "secret",
@@ -207,18 +264,18 @@ def _ensure_storage_config_secret(namespace: str) -> None:
 
     CPU-only helper: mirrors the secret GPU clusters pre-provision manually.
     """
-    result = oc("get", "secret", "storage-config", "-n", namespace, check=False, log_stdout=False)
-    if result.returncode == 0:
+    existing_uid = _secret_uid(namespace)
+    if existing_uid:
+        _drop_stale_secret_marker(namespace, existing_uid)
         logger.info("Secret storage-config already exists in %s", namespace)
         return
 
-    lookup_error = (result.stderr or result.stdout or "").strip()
     token_path = vault.get_vault_content_path("psap-forge-hf", "hf_token")
     if token_path is None or not token_path.exists():
         raise RuntimeError(
             f"storage-config secret is missing in {namespace} and the "
             "psap-forge-hf vault has no hf_token. Create the Secret manually "
-            f"(see CPU_TESTING.md) or provide the vault (oc get: {lookup_error})"
+            f"(see CPU_TESTING.md) or provide the vault"
         )
 
     token_b64 = base64.b64encode(token_path.read_text().strip().encode()).decode()
@@ -232,10 +289,12 @@ def _ensure_storage_config_secret(namespace: str) -> None:
     oc("apply", "-f", "-", input_text=json.dumps(manifest), handled_secretly=True)
     logger.info("Created storage-config secret in %s", namespace)
 
-    # Record ownership so post-cleanup only deletes the Secret created here.
+    # Record ownership, including the UID, so post-cleanup deletes this Secret
+    # and never a different one that replaced or pre-dated it.
+    created_uid = _secret_uid(namespace)
     marker = _cpu_created_secret_marker()
     marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(f"{namespace}\n")
+    marker.write_text(f"{namespace}\n{created_uid}\n")
 
 
 def _verify_model_pvc(namespace: str, pvc_name: str) -> None:

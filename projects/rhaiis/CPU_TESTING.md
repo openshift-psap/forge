@@ -385,7 +385,11 @@ CI post-cleanup only removes CPU resources that preflight created. `diagnose_cpu
 writes a ledger of the label keys it added **and** of the keys it dropped or rewrote with
 their previous values, so cleanup removes what preflight added and puts back what it
 replaced (for example a `cpu-benchmark` label an operator applied to a lower-tier node).
-Preflight also records when it creates the `storage-config` Secret.
+
+Preflight also records the UID of the `storage-config` Secret when it creates one, and
+cleanup deletes the Secret only if that UID still matches. A Secret that pre-dated the job,
+or one that was replaced since, is left alone — even when an ownership record from an
+earlier run is still present.
 
 Both records live at the job artifact root (`ARTIFACT_BASE_DIR` under Fournos, otherwise
 the parent of the step directory), not in the preflight step directory, so post-cleanup

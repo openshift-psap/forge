@@ -330,13 +330,21 @@ def apply_node_labels(args, context):
         # Reconcile: remove managed keys absent from newly computed labels, but
         # remember their previous values so cleanup can restore labels an
         # operator had applied (e.g. cpu-benchmark on an AVX2 node when the
-        # selected tier is AMX).
+        # selected tier is AMX). A managed key whose value changes is recorded
+        # too, so cleanup restores the value that was in place before.
         current_managed = find_managed_labels_on_node(current)
-        keys_to_remove = sorted(k for k in current_managed if k not in labels)
-        if keys_to_remove:
-            newly_removed[node] = {key: current[key] for key in keys_to_remove}
+        keys_to_remove = sorted(key for key in current_managed if key not in labels)
+        keys_rewritten = sorted(
+            key for key in current_managed if key in labels and current[key] != labels[key]
+        )
+        previous = {key: current[key] for key in [*keys_to_remove, *keys_rewritten]}
+        if previous:
+            newly_removed[node] = previous
             for key in keys_to_remove:
                 current.pop(key, None)
+            # Persist before mutating the node: if the removal fails part-way,
+            # cleanup still has the values it must put back.
+            _persist_label_state(args, newly_applied, newly_removed)
             _remove_node_label_keys(node, keys_to_remove, dry_run=args.dry_run)
 
         if not labels:
