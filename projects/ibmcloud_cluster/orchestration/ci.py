@@ -11,6 +11,7 @@ import yaml
 
 from projects.caliper.orchestration.export import ensure_mlflow_destination_marker
 from projects.cluster.toolbox.capture_cluster_state.main import run as capture_cluster_state
+from projects.cluster.toolbox.wait_cluster_ready.main import run as wait_cluster_ready
 from projects.core.ci_entrypoint.fournos_resolve import create_fournos_resolve_entrypoint
 from projects.core.library import ci as ci_lib
 from projects.core.library import config, env, run, vault
@@ -61,10 +62,22 @@ def create_cluster() -> int:
         job_name=os.environ["FJOB_NAME"],
         job_owner=config.project.get_config("ci_job.owner", "", warn=False, print=False) or "",
     )
-    capture_cluster_state(
-        kubeconfig_path=str(state / "install" / "installer" / "auth" / "kubeconfig"),
-        expected_node_count=settings.control_plane.count + settings.workers.count,
-    )
+    kubeconfig = state / "install" / "installer" / "auth" / "kubeconfig"
+    if not kubeconfig.is_file():
+        raise FileNotFoundError(f"Installer kubeconfig is missing: {kubeconfig}")
+    previous_kubeconfig = os.environ.get("KUBECONFIG")
+    os.environ["KUBECONFIG"] = str(kubeconfig)
+    try:
+        wait_cluster_ready(
+            expected_control_plane_count=settings.control_plane.count,
+            expected_worker_count=settings.workers.count,
+        )
+        capture_cluster_state()
+    finally:
+        if previous_kubeconfig is None:
+            os.environ.pop("KUBECONFIG", None)
+        else:
+            os.environ["KUBECONFIG"] = previous_kubeconfig
     write_status_artifact(result)
     return 0
 

@@ -15,6 +15,7 @@ from unittest.mock import patch
 import yaml
 
 from projects.cluster.toolbox.capture_cluster_state import main as capture_cluster_state
+from projects.cluster.toolbox.wait_cluster_ready import main as readiness
 from projects.core.dsl import script_manager
 from projects.core.dsl.runtime import TaskExecutionError
 from projects.core.library import env
@@ -35,7 +36,7 @@ class WrapperTests(unittest.TestCase):
         # of pytest collection/execution order without reloading production modules.
         manager = script_manager.ScriptManager()
         self.enterContext(patch.object(script_manager, "_script_manager", manager))
-        for module in (main, destroy, capture_cluster_state):
+        for module in (main, destroy, capture_cluster_state, readiness):
             for function in vars(module).values():
                 if getattr(function, "is_dsl_task", False):
                     info = dict(function._task_info)
@@ -86,7 +87,7 @@ class WrapperTests(unittest.TestCase):
             self.addCleanup(mock.stop)
         self.enterContext(patch.object(main, "run_step_command", self.run_step_command))
         self.enterContext(patch.object(destroy, "run_step_command", self.run_step_command))
-        self.enterContext(patch.object(capture_cluster_state, "oc", self.run_capture_oc))
+        self.enterContext(patch.object(readiness, "oc", self.run_readiness_oc))
         self.enterContext(patch.object(capture_cluster_state, "_capture", return_value="captured"))
         self.enterContext(
             patch.object(capture_cluster_state, "_capture_shell", return_value="captured")
@@ -127,10 +128,27 @@ class WrapperTests(unittest.TestCase):
             )
             (assets / "private-state").write_text("test-credential")
 
-    def run_capture_oc(self, *args, **kwargs):
-        if args[:2] == ("get", "nodes"):
-            return SimpleNamespace(stdout=json.dumps({"items": [{}] * self.capture_node_count}))
-        return SimpleNamespace(stdout="test-user")
+    @staticmethod
+    def ready_node(name, role, *, ready=True):
+        return {
+            "metadata": {"name": name, "labels": {f"node-role.kubernetes.io/{role}": ""}},
+            "status": {
+                "conditions": [
+                    {"type": "Ready", "status": "True" if ready else "False", "reason": "Kubelet"}
+                ]
+            },
+        }
+
+    def run_readiness_oc(self, *args, **kwargs):
+        self.assertEqual(args[:2], ("get", "nodes"))
+        self.assertEqual(
+            os.environ["KUBECONFIG"], str(self.state / "install/installer/auth/kubeconfig")
+        )
+        nodes = [
+            self.ready_node(f"node-{index}", "master" if index < 3 else "worker")
+            for index in range(self.capture_node_count)
+        ]
+        return SimpleNamespace(stdout=json.dumps({"items": nodes}))
 
     def run_action(self, action):
         if action == "destroy":
@@ -210,58 +228,62 @@ class WrapperTests(unittest.TestCase):
             validate_vault_directory(self.vault_dir, for_create=False)
         self.assertIsInstance(error.exception.__cause__, PermissionError)
 
-    def test_capture_toolbox_verifies_target_and_restores_kubeconfig(self):
-        kubeconfig = self.directory / "private-kubeconfig"
-        kubeconfig.write_text("dummy kubeconfig")
-        commands = []
-
-        def fake_oc(*args, **kwargs):
-            self.assertEqual(os.environ["KUBECONFIG"], str(kubeconfig))
-            commands.append((args, kwargs))
-            if args[:2] == ("get", "nodes"):
-                return SimpleNamespace(stdout=json.dumps({"items": [{}, {}, {}]}))
-            return SimpleNamespace(stdout="test-user")
-
-        with (
-            patch.dict(os.environ, {"KUBECONFIG": "forge-cluster-kubeconfig"}),
-            patch.object(capture_cluster_state, "oc", side_effect=fake_oc),
-            patch.object(capture_cluster_state, "_capture", return_value="captured"),
-            patch.object(capture_cluster_state, "_capture_shell", return_value="captured"),
-        ):
-            capture_cluster_state.run(kubeconfig_path=str(kubeconfig), expected_node_count=3)
-            self.assertEqual(os.environ["KUBECONFIG"], "forge-cluster-kubeconfig")
-
-        self.assertEqual(
-            [command for command, _ in commands],
-            [
-                ("whoami",),
-                ("wait", "--for=condition=Ready", "nodes", "--all", "--timeout=1h"),
-                ("get", "nodes", "-o", "json"),
-                ("get", "pods", "-A", "-o", "name"),
-            ],
+    def test_readiness_retries_until_expected_workers_are_ready(self):
+        master = self.ready_node("master", "master")
+        worker = self.ready_node("worker", "worker")
+        unready_worker = self.ready_node("worker", "worker", ready=False)
+        responses = (
+            {"items": [master]},
+            {"items": []},
+            {"items": [master, unready_worker]},
+            {"items": []},
+            {"items": [master, worker]},
         )
-        self.assertEqual(commands[1][1]["timeout_seconds"], 3660)
-        self.assertFalse(commands[1][1]["log_stdout"])
-        self.assertFalse(commands[1][1]["log_stderr"])
-
-    def test_capture_toolbox_rejects_bad_node_count_and_restores_kubeconfig(self):
-        kubeconfig = self.directory / "private-kubeconfig"
-        kubeconfig.touch()
-
-        def fake_oc(*args, **kwargs):
-            if args[:2] == ("get", "nodes"):
-                return SimpleNamespace(stdout=json.dumps({"items": [{}, {}]}))
-            return SimpleNamespace(stdout="test-user")
-
         with (
-            patch.dict(os.environ, {"KUBECONFIG": "forge-cluster-kubeconfig"}),
-            patch.object(capture_cluster_state, "oc", side_effect=fake_oc),
-            patch.object(capture_cluster_state, "_capture", return_value="captured"),
-            patch.object(capture_cluster_state, "_capture_shell", return_value="captured"),
+            patch.object(
+                readiness,
+                "oc",
+                side_effect=[SimpleNamespace(stdout=json.dumps(item)) for item in responses],
+            ) as oc,
+            patch("projects.core.dsl.task.time.sleep") as retry_delay,
         ):
-            with self.assertRaisesRegex(TaskExecutionError, "has 2 nodes; expected 3"):
-                capture_cluster_state.run(kubeconfig_path=str(kubeconfig), expected_node_count=3)
-            self.assertEqual(os.environ["KUBECONFIG"], "forge-cluster-kubeconfig")
+            readiness.run(expected_control_plane_count=1, expected_worker_count=1)
+        self.assertEqual(oc.call_count, 5)
+        self.assertEqual(retry_delay.call_count, 2)
+
+    def test_readiness_fails_immediately_for_failed_machine(self):
+        responses = (
+            {"items": [self.ready_node("master", "master")]},
+            {"items": [{"metadata": {"name": "worker"}, "status": {"phase": "Failed"}}]},
+        )
+        with (
+            patch.object(
+                readiness,
+                "oc",
+                side_effect=[SimpleNamespace(stdout=json.dumps(item)) for item in responses],
+            ),
+            patch("projects.core.dsl.task.time.sleep") as retry_delay,
+            self.assertRaisesRegex(TaskExecutionError, "Machine worker failed"),
+        ):
+            readiness.run(expected_control_plane_count=1, expected_worker_count=1)
+        retry_delay.assert_not_called()
+
+    def test_readiness_timeout_reports_last_progress(self):
+        responses = (
+            {"items": [self.ready_node("master", "master")]},
+            {"items": []},
+        )
+        with (
+            patch.object(
+                readiness,
+                "oc",
+                side_effect=[SimpleNamespace(stdout=json.dumps(item)) for item in responses],
+            ),
+            patch.object(readiness, "monotonic", side_effect=[0, 0, 0, 3600]),
+            patch("projects.core.dsl.task.time.sleep"),
+            self.assertRaisesRegex(TaskExecutionError, "timed out: .*0/1 workers Ready"),
+        ):
+            readiness.run(expected_control_plane_count=1, expected_worker_count=1)
 
     def test_capture_toolbox_keeps_default_best_effort_mode(self):
         original_kubeconfig = os.environ.get("KUBECONFIG")
@@ -269,20 +291,12 @@ class WrapperTests(unittest.TestCase):
             capture_cluster_state.run()
         self.assertEqual(os.environ.get("KUBECONFIG"), original_kubeconfig)
 
-    def test_capture_toolbox_requires_kubeconfig_for_strict_verification(self):
-        with self.assertRaisesRegex(ValueError, "kubeconfig_path is required"):
-            capture_cluster_state.run(expected_node_count=3)
-
-    def test_capture_toolbox_rejects_malformed_node_list(self):
+    def test_readiness_rejects_malformed_node_list(self):
         with (
-            patch.object(
-                capture_cluster_state,
-                "oc",
-                return_value=SimpleNamespace(stdout=json.dumps({"items": {}})),
-            ),
-            self.assertRaisesRegex(RuntimeError, "Unable to read the cluster's node list"),
+            patch.object(readiness, "oc", return_value=SimpleNamespace(stdout='{"items": {}}')),
+            self.assertRaisesRegex(TaskExecutionError, "Expected a Kubernetes list"),
         ):
-            capture_cluster_state._verify_expected_node_count(expected_node_count=3)
+            readiness.run(expected_control_plane_count=1, expected_worker_count=0)
 
     @unittest.skipUnless(
         importlib.util.find_spec("jsonpath_ng"), "Requires Forge config dependencies"
@@ -299,13 +313,15 @@ class WrapperTests(unittest.TestCase):
                 ci.vault, "get_vault_content_path", return_value=self.vault_dir / "ibmcloud-api-key"
             ),
             patch.object(
-                capture_cluster_state,
-                "oc",
-                side_effect=RuntimeError("Cluster API verification failed"),
+                readiness, "oc", side_effect=RuntimeError("Cluster API verification failed")
             ),
+            patch.object(ci, "capture_cluster_state") as capture,
+            patch.dict(os.environ, {"KUBECONFIG": "forge-cluster-kubeconfig"}),
         ):
             with self.assertRaisesRegex(TaskExecutionError, "Cluster API verification failed"):
                 ci.create_cluster()
+            self.assertEqual(os.environ["KUBECONFIG"], "forge-cluster-kubeconfig")
+            capture.assert_not_called()
 
         self.assertEqual(
             json.loads(self.create_resource_group_artifact().read_text()),
@@ -794,10 +810,7 @@ class WrapperTests(unittest.TestCase):
         ):
             config.init(Path(ci.__file__).parent, apply_cluster_config=False)
             self.assertEqual(ci.create_cluster(), 0)
-            capture.assert_called_once_with(
-                kubeconfig_path=str(self.state / "install" / "installer" / "auth" / "kubeconfig"),
-                expected_node_count=3,
-            )
+            capture.assert_called_once_with()
             generated = yaml.safe_load((self.state / "shared/install-config.yaml").read_text())
             self.assertEqual(
                 generated["controlPlane"]["platform"]["ibmcloud"]["zones"], ["au-syd-2"]
