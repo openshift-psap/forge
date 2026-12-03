@@ -24,7 +24,7 @@ from projects.core.dsl.utils.k8s import (
     oc_get_json,
 )
 
-from .on_failure_helpers import on_wait_pods_appear_failure
+from .on_failure_helpers import on_apply_inference_service_failure, on_wait_pods_appear_failure
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +156,7 @@ def wait_old_pods_gone(args, ctx):
     return False  # Retry
 
 
+@on_failure(on_apply_inference_service_failure)
 @task
 def apply_inference_service(args, ctx):
     """Apply the LLMInferenceService manifest"""
