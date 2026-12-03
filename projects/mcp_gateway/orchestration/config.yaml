@@ -14,12 +14,12 @@ nightly:
   mlflow_verifier:
     experiment: "mcp-gw-cpt-ghcr"
     version_pattern: "-v(.+?)-\\d{8}-\\d{6}$"
-    strip_prefix: "sha-"
-  cluster: "agentic-cpt-8xa100"
+  cluster: "forge-smoke-testing"
   version_key: "infrastructure.mcp_gateway_version"
   pipeline: "forge-full"
-  preset: "demo"
+  preset: "minimal"
   owner: "ashtarkb"
+  forge_pull_sha: null  # Optional Forge commit SHA for the downstream test FJob.
 
 vaults:
   all: []

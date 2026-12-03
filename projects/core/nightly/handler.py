@@ -97,8 +97,15 @@ def _create_fournos_job(project: str, version: str, source_cfg: dict, _cfg) -> N
     namespace = os.environ.get("FOURNOS_WORKLOAD_NAMESPACE", "fournos-workloads")
 
     args_list = [_cfg.preset] if _cfg.preset else []
+    forge_pull_sha = config.project.get_config(
+        "nightly.forge_pull_sha", None, print=False, warn=False
+    )
+    job_env = {"PULL_PULL_SHA": forge_pull_sha} if forge_pull_sha else {}
 
     overrides = {_cfg.version_key: version}
+    overrides["caliper.export.backend.mlflow.config.run_naming.prefix"] = "nightly"
+    overrides["caliper.export.backend.mlflow.config.tags.nightly"] = "true"
+
     if mlflow_experiment := source_cfg.get("mlflow_experiment"):
         overrides["caliper.export.backend.mlflow.config.experiment"] = mlflow_experiment
         logger.info("MLflow experiment override: %s", mlflow_experiment)
@@ -120,6 +127,7 @@ def _create_fournos_job(project: str, version: str, source_cfg: dict, _cfg) -> N
         owner=_cfg.owner,
         display_name=f"nightly {project} {version}",
         pipeline_name=_cfg.pipeline,
+        env=job_env,
         exclusive=True,
         wait=False,
     )

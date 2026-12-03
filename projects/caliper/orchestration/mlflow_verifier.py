@@ -5,8 +5,7 @@ experiment, and extracts the version from the most recent run name.
 
 Projects reuse this by subclassing in their nightly_resolvers/ package
 and setting NAME = "mlflow".  The version extraction pattern is read from
-``nightly.mlflow_verifier.version_pattern`` (regex with one capture group)
-and an optional ``nightly.mlflow_verifier.strip_prefix``.
+``nightly.mlflow_verifier.version_pattern`` (regex with one capture group).
 
 All MLflow connection settings come from the caliper export config that
 every FORGE project already has.
@@ -37,7 +36,6 @@ class CaliperMLflowVerifier(NightlyVerifier):
         caliper.export.backend.mlflow.config.workspace
         caliper.export.backend.mlflow.secrets.vault   (dict with 'name' and 'mlflow_secret')
         nightly.mlflow_verifier.version_pattern        (regex with one capture group)
-        nightly.mlflow_verifier.strip_prefix           (prefix to remove from captured version)
     """
 
     @requires(
@@ -45,7 +43,6 @@ class CaliperMLflowVerifier(NightlyVerifier):
         workspace="caliper.export.backend.mlflow.config.workspace",
         vault_cfg="caliper.export.backend.mlflow.secrets.vault",
         version_pattern="nightly.mlflow_verifier.version_pattern",
-        strip_prefix="nightly.mlflow_verifier.strip_prefix",
     )
     def __init__(self, _cfg):
         self.experiment = _cfg.experiment
@@ -53,7 +50,6 @@ class CaliperMLflowVerifier(NightlyVerifier):
         self.secret_name = _cfg.vault_cfg["name"]
         self.secret_file = _cfg.vault_cfg["mlflow_secret"]
         self._version_re = re.compile(_cfg.version_pattern)
-        self._strip_prefix = _cfg.strip_prefix or ""
 
     def get_last_tested_version(self) -> str:
         connection = self._load_connection()
@@ -114,9 +110,4 @@ class CaliperMLflowVerifier(NightlyVerifier):
                 f"using pattern '{self._version_re.pattern}'."
             )
 
-        version = match.group(1)
-
-        if self._strip_prefix and version.startswith(self._strip_prefix):
-            return version[len(self._strip_prefix) :]
-
-        return version
+        return match.group(1)
