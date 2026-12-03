@@ -19,8 +19,8 @@ class GuideLLMBenchmark:
     request_rate: float = 0.0
     request_concurrency: float = 0.0  # Effective concurrency achieved
     intended_concurrency: int = 0  # Input/target concurrency
-    completed_requests: int = 0
-    failed_requests: int = 0
+    successful_requests: int = 0  # Exact count from the report request totals
+    errored_requests: int = 0  # Exact count from the report request totals
 
     # Token metrics (per request)
     input_tokens_per_request: float = 0.0
@@ -74,8 +74,8 @@ class GuideLLMBenchmark:
             "request_rate": self.request_rate,
             "request_concurrency": self.request_concurrency,
             "intended_concurrency": self.intended_concurrency,
-            "completed_requests": self.completed_requests,
-            "failed_requests": self.failed_requests,
+            "successful_requests": self.successful_requests,
+            "errored_requests": self.errored_requests,
             "input_tokens_per_request": self.input_tokens_per_request,
             "output_tokens_per_request": self.output_tokens_per_request,
             "total_tokens_per_request": self.total_tokens_per_request,

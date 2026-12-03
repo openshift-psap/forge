@@ -239,6 +239,43 @@ def _safe_get_curve_value(curves: dict, metric_name: str, index: int, default: A
         return default
 
 
+# Error-ratio threshold above which the ratio is printed as text on plot markers.
+ERROR_RATIO_TEXT_THRESHOLD = 0.05
+
+
+def _error_ratio_at_point(curves: dict, index: int) -> float | None:
+    """Compute errored / (errored + successful) at a rate point.
+
+    Returns None when the request totals are unavailable for the point.
+    """
+    successful = _safe_get_curve_value(curves, "successful_requests", index, None)
+    errored = _safe_get_curve_value(curves, "errored_requests", index, None)
+    if successful is None or errored is None:
+        return None
+
+    total = successful + errored
+    if total <= 0:
+        return None
+
+    return errored / total
+
+
+def _error_ratio_marker_text(error_ratios: pd.Series) -> list[str]:
+    """Return an 'err X%' label per point, empty below the display threshold."""
+    return [
+        f"err {ratio:.1%}" if pd.notna(ratio) and ratio > ERROR_RATIO_TEXT_THRESHOLD else ""
+        for ratio in error_ratios
+    ]
+
+
+def _marker_text(source_df: pd.DataFrame) -> list[str] | None:
+    """Error-ratio labels aligned with source_df rows, or None when unavailable."""
+    if "error_ratio" not in source_df.columns:
+        return None
+
+    return _error_ratio_marker_text(source_df["error_ratio"])
+
+
 def _custom_configuration_sort_key(config_name: str) -> tuple[int, str]:
     """
     Create a sort key that ensures heterogeneous configurations appear before multi-turn.
@@ -339,8 +376,9 @@ def create_dataframe_from_records(
                     record.metrics.get("request_concurrency", 1.0),
                 ),
                 "request_rate": rate,
-                "completed_requests": _safe_get_curve_value(curves, "completed_requests", i, 0),
-                "failed_requests": _safe_get_curve_value(curves, "failed_requests", i, 0),
+                "successful_requests": _safe_get_curve_value(curves, "successful_requests", i, 0),
+                "errored_requests": _safe_get_curve_value(curves, "errored_requests", i, 0),
+                "error_ratio": _error_ratio_at_point(curves, i),
                 # Token metrics from curves
                 "tokens_per_second": _safe_get_curve_value(curves, "tokens_per_second", i, 0.0),
                 "input_tokens_per_second": _safe_get_curve_value(
@@ -408,7 +446,8 @@ def create_dataframe_from_records(
         lambda x: _custom_configuration_sort_key(x)[0]
     )
 
-    # Sort and fill any NaN values in numeric columns with 0 for consistent plotting
+    # Sort for consistent plotting, then fill NaN values in numeric columns
+    # (error_ratio keeps NaN when unavailable — see the fill loop below)
     df = df.sort_values(
         [
             "_config_sort_key",
@@ -425,7 +464,9 @@ def create_dataframe_from_records(
     # Assign replica_index within each (test_configuration, intended_concurrency) group
     df["replica_index"] = df.groupby(["test_configuration", "intended_concurrency"]).cumcount()
 
-    # Fill NaN values in numeric columns with appropriate defaults
+    # Fill NaN values in numeric columns with appropriate defaults.
+    # error_ratio is the exception: when the request totals are unavailable the
+    # ratio must stay missing (NaN) instead of being reported as 0%.
     numeric_columns = [
         col
         for col in df.columns
@@ -433,7 +474,9 @@ def create_dataframe_from_records(
     ]
     for col in numeric_columns:
         if col in df.columns:
-            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+            if col != "error_ratio":
+                df[col] = df[col].fillna(0)
 
     # Show what we found - preserve custom sort order
     configs = df["test_configuration"].drop_duplicates().tolist()
@@ -485,12 +528,14 @@ def create_throughput_scaling_plot(df: pd.DataFrame, title_context: str = ""):
             color="test_configuration",
             color_discrete_map=config_color_map(config_names),
             size="tokens_per_second",
+            text=_marker_text(df),
             hover_data={
                 "strategy": True,
                 "request_latency_median_s": ":.3f",
                 "ttft_median_s": ":.3f",
                 "tokens_per_second": ":.0f",
                 "request_concurrency": ":.1f",
+                "error_ratio": ":.1%",
                 "replica_index": True,
             },
             title=title,
@@ -503,7 +548,7 @@ def create_throughput_scaling_plot(df: pd.DataFrame, title_context: str = ""):
             category_orders={"test_configuration": config_order},
         )
 
-        fig.update_traces(textposition="top center")
+        fig.update_traces(textposition="top center", textfont={"size": 10})
         fig.update_layout(
             showlegend=True,
             legend_title_text=df.attrs.get("legend_title"),
@@ -542,12 +587,14 @@ def create_latency_vs_throughput_plot(df: pd.DataFrame, title_context: str = "")
             color="test_configuration",
             color_discrete_map=config_color_map(config_names),
             size="tokens_per_second",
+            text=_marker_text(df),
             hover_data={
                 "strategy": True,
                 "intended_concurrency": ":.1f",
                 "request_concurrency": ":.1f",
                 "ttft_median_s": ":.3f",
                 "request_latency_median_s": ":.3f",
+                "error_ratio": ":.1%",
                 "replica_index": True,
             },
             title=title,
@@ -559,6 +606,7 @@ def create_latency_vs_throughput_plot(df: pd.DataFrame, title_context: str = "")
             category_orders={"test_configuration": config_order},
         )
 
+        fig.update_traces(textposition="top center", textfont={"size": 10})
         fig.update_layout(
             showlegend=True,
             legend_title_text=df.attrs.get("legend_title"),
@@ -624,7 +672,12 @@ def _build_line_with_replica_scatter(
                 go.Scatter(
                     x=mean_df[x_col],
                     y=mean_df[y_col],
-                    mode="lines+markers",
+                    mode="lines+markers+text"
+                    if _marker_text(mean_df) is not None
+                    else "lines+markers",
+                    text=_marker_text(mean_df),
+                    textposition="top center",
+                    textfont={"size": 10},
                     name=f"{cfg} (mean)",
                     line=dict(color=color, width=2),
                     marker=dict(size=8, symbol="diamond"),
@@ -646,7 +699,10 @@ def _build_line_with_replica_scatter(
                     go.Scatter(
                         x=ri_df[x_col],
                         y=ri_df[y_col],
-                        mode="markers",
+                        mode="markers+text" if _marker_text(ri_df) is not None else "markers",
+                        text=_marker_text(ri_df),
+                        textposition="top center",
+                        textfont={"size": 10},
                         name=replicas_legend,
                         legendgroup=replicas_legend,
                         showlegend=bool(ri == replica_indices[0]),
@@ -665,7 +721,12 @@ def _build_line_with_replica_scatter(
                 go.Scatter(
                     x=cfg_df[x_col],
                     y=cfg_df[y_col],
-                    mode="lines+markers",
+                    mode="lines+markers+text"
+                    if _marker_text(cfg_df) is not None
+                    else "lines+markers",
+                    text=_marker_text(cfg_df),
+                    textposition="top center",
+                    textfont={"size": 10},
                     name=cfg,
                     line=dict(color=color, width=2),
                     marker=dict(size=8),
@@ -745,6 +806,7 @@ def create_token_throughput_vs_concurrency_plot(df: pd.DataFrame, title_context:
                 "ttft_median_s": ":.3f",
                 "request_latency_median_s": ":.3f",
                 "request_concurrency": ":.1f",
+                "error_ratio": ":.1%",
             },
         )
 
@@ -917,6 +979,7 @@ def create_ttft_analysis_plot(df: pd.DataFrame, title_context: str = ""):
                 "request_rate": ":.1f",
                 "tokens_per_second": ":.0f",
                 "request_concurrency": ":.1f",
+                "error_ratio": ":.1%",
             },
             y_hover_format=":.3f",
         )
