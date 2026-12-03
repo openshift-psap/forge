@@ -30,6 +30,7 @@ from projects.mcp_gateway.toolbox.platform_helpers import (
     detect_highest_supported_istio_version,
     detect_mcp_gateway_extension_crd_spec,
     find_step,
+    ingress_operator_owns_servicemesh_subscription,
     patch_service_mesh_istio_version,
     prune_stale_mcp_gateway_extension_crds,
     wait_for_namespace_termination,
@@ -170,7 +171,14 @@ def install_service_mesh_operator(args, ctx):
     if not kustomize_path.exists():
         raise FileNotFoundError(f"Kustomize directory not found: {kustomize_path}")
 
-    oc("apply", "-k", str(kustomize_path))
+    ingress_managed = ingress_operator_owns_servicemesh_subscription()
+    if ingress_managed:
+        logger.info(
+            "Skipping Service Mesh Subscription apply; it is owned by "
+            "the OpenShift Ingress Operator"
+        )
+    else:
+        oc("apply", "-k", str(kustomize_path))
 
     if "wait_for_crds" in step:
         wait_for_crds_command.run(
@@ -178,6 +186,8 @@ def install_service_mesh_operator(args, ctx):
             display_name="Service Mesh CRDs",
         )
 
+    if ingress_managed:
+        return "Service Mesh operator is managed by the OpenShift Ingress Operator"
     return f"Service Mesh operator installed from {kustomize_path}"
 
 

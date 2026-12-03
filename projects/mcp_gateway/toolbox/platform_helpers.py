@@ -7,6 +7,7 @@ install_platform and cleanup_platform.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -21,6 +22,33 @@ import yaml
 from projects.core.dsl.utils.k8s import oc, oc_resource_exists
 
 logger = logging.getLogger(__name__)
+
+
+def ingress_operator_owns_servicemesh_subscription() -> bool:
+    """Return whether the OpenShift Ingress Operator owns the OSSM 3 subscription."""
+    result = oc(
+        "get",
+        "subscription",
+        "servicemeshoperator3",
+        "-n",
+        "openshift-operators",
+        "-o",
+        "json",
+        check=False,
+        log_stdout=False,
+    )
+    if result.returncode != 0 or not result.stdout.strip():
+        return False
+
+    try:
+        subscription = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        logger.warning("Could not parse servicemeshoperator3 Subscription")
+        return False
+
+    annotations = subscription.get("metadata", {}).get("annotations", {})
+    return "ingress.operator.openshift.io/owned" in annotations
+
 
 _PLATFORM_REPO_DEFAULT = "https://github.com/Kuadrant/mcp-gateway.git"
 _PLATFORM_SUBDIR_DEFAULT = "config/openshift"

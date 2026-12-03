@@ -16,6 +16,7 @@ from projects.mcp_gateway.toolbox.platform_helpers import (
     best_effort_cmd,
     find_step,
     has_step,
+    ingress_operator_owns_servicemesh_subscription,
     wait_for_crd_deletion,
 )
 
@@ -205,6 +206,16 @@ def delete_service_mesh_operator(args, ctx):
     step = find_step(ctx.steps, "service-mesh-operator")
     if not step:
         return "No service-mesh-operator step, skipping"
+
+    if ingress_operator_owns_servicemesh_subscription():
+        logger.info(
+            "Skipping Service Mesh Subscription cleanup; it is owned by "
+            "the OpenShift Ingress Operator"
+        )
+        return (
+            "Service Mesh operator Subscription is Ingress Operator managed; "
+            "skipped cleanup"
+        )
 
     _delete_kustomize_step(step, ctx)
     return "Service Mesh operator removed"
