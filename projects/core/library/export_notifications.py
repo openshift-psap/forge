@@ -335,7 +335,9 @@ def _send_completion_message(
     try:
         notification_vault = None
         try:
-            notification_config = config.project.get_config("caliper.export.notifications", {})
+            notification_config = config.project.get_config(
+                "caliper.export.notifications", {}, warn=False
+            )
             notification_vault = notification_config.get("vault")
             if notification_vault:
                 logger.info(f"Using notification vault from config: {notification_vault}")

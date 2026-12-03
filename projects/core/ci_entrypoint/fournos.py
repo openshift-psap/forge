@@ -87,6 +87,8 @@ def _capture_resolver_pod_logs(job_name: str, namespace: str, pod_name: str) -> 
 
     from projects.core.library import run
 
+    from .prepare_ci import CI_METADATA_DIRNAME
+
     # Fetch the logs
     try:
         result = run.run(
@@ -100,12 +102,11 @@ def _capture_resolver_pod_logs(job_name: str, namespace: str, pod_name: str) -> 
 
     resolver_logs = result.stdout or ""
 
-    # Save to a dedicated resolver directory under the current artifact dir
     artifact_dir = os.environ.get("ARTIFACT_DIR")
     if artifact_dir:
-        resolver_dir = Path(artifact_dir) / "resolver_pod"
-        resolver_dir.mkdir(parents=True, exist_ok=True)
-        log_file = resolver_dir / "resolver_pod.log"
+        metadata_dir = Path(artifact_dir) / CI_METADATA_DIRNAME
+        metadata_dir.mkdir(parents=True, exist_ok=True)
+        log_file = metadata_dir / "resolver_pod.log"
         log_file.write_text(resolver_logs)
         logger.info(f"Saved resolver pod logs to {log_file}")
 
