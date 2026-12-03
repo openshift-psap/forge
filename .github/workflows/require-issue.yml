@@ -30,7 +30,10 @@ jobs:
 
           # No -q: grep must read the whole input, otherwise it exits early,
           # printf gets SIGPIPE, and pipefail turns a match into a failure.
-          if printf '%s' "$PR_BODY" | grep -iE '\n(fixes|closes|resolves|refs|part of|fix)[[:space:]]+#[0-9]+' >/dev/null; then
+          # The keyword must start its line (an optional list marker is
+          # accepted): grep matches line by line, so the anchor is '^' — a
+          # '\n' in the pattern can never match an actual line break.
+          if printf '%s' "$PR_BODY" | grep -iE '^[[:space:]]*[-*]?[[:space:]]*(fixes|closes|resolves|refs|part of|fix)[[:space:]]+#[0-9]+' >/dev/null; then
             has_issue=true
           fi
 
