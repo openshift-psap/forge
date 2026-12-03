@@ -51,31 +51,31 @@ class CaliperMLflowVerifier(NightlyVerifier):
         self.secret_file = _cfg.vault_cfg["mlflow_secret"]
         self._version_re = re.compile(_cfg.version_pattern)
 
-    def get_last_tested_version(self) -> str:
+    def get_last_tested_version(self) -> str | None:
         connection = self._load_connection()
 
-        last_error = None
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
                 with mlflow_tracking_context(connection, workspace=self.workspace):
                     return self._query_latest_run()
-            except Exception as e:
-                last_error = e
+            except Exception as exc:
                 if attempt < MAX_ATTEMPTS:
                     logger.warning(
-                        "MLflow attempt %d/%d failed: %s. Retrying in %ds...",
+                        "MLflow attempt %d/%d failed (%s). Retrying in %ds...",
                         attempt,
                         MAX_ATTEMPTS,
-                        e,
+                        type(exc).__name__,
                         RETRY_DELAY_SECONDS,
                     )
                     time.sleep(RETRY_DELAY_SECONDS)
-        raise RuntimeError(f"MLflow verifier failed after {MAX_ATTEMPTS} attempts") from last_error
+        raise RuntimeError(
+            f"MLflow verifier failed after {MAX_ATTEMPTS} attempts; error details were redacted"
+        ) from None
 
     def _load_connection(self) -> dict:
         return load_mlflow_connection(self.secret_name, self.secret_file)
 
-    def _query_latest_run(self) -> str:
+    def _query_latest_run(self) -> str | None:
         import mlflow
 
         client = mlflow.tracking.MlflowClient()
@@ -94,7 +94,8 @@ class CaliperMLflowVerifier(NightlyVerifier):
         )
 
         if not runs:
-            raise ValueError(f"No runs found in MLflow experiment '{self.experiment}'.")
+            logger.info("No runs found in MLflow experiment '%s'.", self.experiment)
+            return None
 
         latest_run = runs[0]
         run_name = latest_run.info.run_name or ""

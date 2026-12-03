@@ -2,7 +2,7 @@
 
 1. Resolve the latest available image version (via project's ImageReceiver)
 2. Compare against last tested version (via project's NightlyVerifier)
-3. Create a FournosJob if a new version is detected
+3. Submit a FournosJob and wait for it if a new version is detected
 
 Error visibility is provided via notification files in the CI metadata directory.
 """
@@ -56,15 +56,9 @@ def _confirm_nightly(project: str, image_version: str, source_cfg: dict) -> None
     verifier = verifier_cls()
 
     logger.info("Using verifier: %s", type(verifier).__name__)
-    try:
-        last_version = verifier.get_last_tested_version()
-    except Exception as e:
-        logger.warning(
-            "Verifier failed (bootstrap scenario?): %s. "
-            "Treating as no previous version — will launch a new run.",
-            e,
-        )
-        last_version = ""
+    last_version = verifier.get_last_tested_version()
+    if last_version is None:
+        logger.info("No previous tested version found; this is the initial nightly run.")
     logger.info("Last tested version: '%s'", last_version or "<none>")
 
     if image_version == last_version:
@@ -78,27 +72,27 @@ def _confirm_nightly(project: str, image_version: str, source_cfg: dict) -> None
     logger.info("New version detected: %s (previous: %s)", image_version, last_version or "<none>")
     _create_fournos_job(project, image_version, source_cfg)
 
-    result_msg = f"FournosJob created for {project} version {image_version}"
+    result_msg = f"FournosJob completed for {project} version {image_version}"
     ci_lib.add_notification_file("nightly-triggered", result_msg)
     (env.ARTIFACT_DIR / "result.txt").write_text(result_msg)
 
 
 @requires(
-    cluster="nightly.cluster",
-    version_key="nightly.version_key",
-    pipeline="nightly.pipeline",
-    preset="nightly.preset",
-    owner="nightly.owner",
+    cluster="nightly.submit_and_wait.cluster",
+    version_key="nightly.submit_and_wait.version_key",
+    pipeline="nightly.submit_and_wait.pipeline",
+    preset="nightly.submit_and_wait.preset",
+    owner="nightly.submit_and_wait.owner",
 )
 def _create_fournos_job(project: str, version: str, source_cfg: dict, _cfg) -> None:
-    """Create a FournosJob for the full test run using the fournos_launcher toolbox."""
+    """Submit and wait for the full test run using the fournos_launcher toolbox."""
     from projects.fournos_launcher.toolbox.submit_and_wait.main import run as submit_and_wait
 
     namespace = os.environ.get("FOURNOS_WORKLOAD_NAMESPACE", "fournos-workloads")
 
     args_list = [_cfg.preset] if _cfg.preset else []
     forge_pull_sha = config.project.get_config(
-        "nightly.forge_pull_sha", None, print=False, warn=False
+        "nightly.submit_and_wait.forge_pull_sha", None, print=False, warn=False
     )
     job_env = {"PULL_PULL_SHA": forge_pull_sha} if forge_pull_sha else {}
 
@@ -106,7 +100,8 @@ def _create_fournos_job(project: str, version: str, source_cfg: dict, _cfg) -> N
     overrides["caliper.export.backend.mlflow.config.run_naming.prefix"] = "nightly"
     overrides["caliper.export.backend.mlflow.config.tags.nightly"] = "true"
 
-    if mlflow_experiment := source_cfg.get("mlflow_experiment"):
+    submit_config = source_cfg.get("submit_and_wait", {})
+    if mlflow_experiment := submit_config.get("mlflow_experiment"):
         overrides["caliper.export.backend.mlflow.config.experiment"] = mlflow_experiment
         logger.info("MLflow experiment override: %s", mlflow_experiment)
 
@@ -129,13 +124,12 @@ def _create_fournos_job(project: str, version: str, source_cfg: dict, _cfg) -> N
         pipeline_name=_cfg.pipeline,
         env=job_env,
         exclusive=True,
-        wait=False,
+        wait=True,
     )
 
 
 def _create_test_metadata() -> None:
-    """Write Caliper test metadata so the caliper export ``run_naming``
-    templates can resolve the ``{outcome}`` placeholder."""
+    """Write nightly labels used by Caliper's run-naming templates."""
     result_file = env.ARTIFACT_DIR / "result.txt"
     if result_file.exists():
         outcome = "noop" if result_file.read_text().strip() == "NO-OP" else "launched"
@@ -151,22 +145,32 @@ def run():
     """Entrypoint for the nightly phase."""
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
-    project = config.project.get_config("project.name")
+    project = config.project.get_config("nightly.project")
     source_cfg = _get_source_config()
-    logger.info("Project: %s, source config: %s", project, source_cfg)
+    source = config.project.get_config("nightly.source")
+    logger.info("Target project: %s, source: %s", project, source)
 
     try:
         image_version = _receive_image(source_cfg)
-    except Exception as e:
-        logger.error("receive-image failed: %s", e)
-        ci_lib.add_notification_file("nightly-receive-image-failed", f"FATAL: {e}")
-        raise
+    except Exception as exc:
+        logger.error("receive-image failed (%s); error details redacted", type(exc).__name__)
+        ci_lib.add_notification_file(
+            "nightly-receive-image-failed",
+            "FATAL: image receiver failed; error details were redacted to protect credentials.",
+        )
+        raise RuntimeError("Nightly image receiver failed; error details were redacted") from None
 
     try:
         _confirm_nightly(project, image_version, source_cfg)
-    except Exception as e:
-        logger.error("confirm-nightly failed: %s", e)
-        ci_lib.add_notification_file("nightly-confirm-failed", f"FATAL: {e}")
-        raise
+    except Exception as exc:
+        logger.error("confirm-nightly failed (%s); error details redacted", type(exc).__name__)
+        ci_lib.add_notification_file(
+            "nightly-confirm-failed",
+            "FATAL: nightly verification or job submission failed; "
+            "error details were redacted to protect credentials.",
+        )
+        raise RuntimeError(
+            "Nightly verification or job submission failed; error details were redacted"
+        ) from None
     finally:
         _create_test_metadata()

@@ -1,0 +1,31 @@
+nightly:
+  source: ghcr
+  sources:
+    ghcr:
+      receiver: projects.mcp_gateway.nightly_resolvers.ghcr_receiver.GHCRReceiver
+      repo: Kuadrant/mcp-gateway
+      image: kuadrant/mcp-gateway
+      submit_and_wait:
+        mlflow_experiment: mcp-gw-cpt-ghcr
+  verifier: projects.caliper.orchestration.mlflow_verifier.CaliperMLflowVerifier
+  mlflow_verifier:
+    experiment: mcp-gw-cpt-ghcr
+    version_pattern: "-v(.+?)-\\d{8}-\\d{6}$"
+  submit_and_wait:
+    cluster: forge-smoke-testing
+    version_key: infrastructure.mcp_gateway_version
+    pipeline: forge-full
+    preset: minimal
+    owner: ashtarkb
+    forge_pull_sha: null
+
+caliper:
+  export:
+    backend:
+      mlflow:
+        config:
+          experiment: nightly-status
+          workspace: mcp-gw-cpt
+          run_naming:
+            prefix: mcp-gw-nightly
+            single_run: "{prefix}-{timestamp}-{outcome}"
