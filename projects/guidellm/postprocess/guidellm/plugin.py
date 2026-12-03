@@ -368,8 +368,8 @@ class GuideLLMPlugin(PostProcessingPlugin):
 
         # LLMInferenceService state files - search within this test directory only
         llmisvc_patterns = [
-            "*__capture_llmisvc_state/artifacts/llminferenceservice.json",
-            "*__capture_llmisvc_state/artifacts/llminferenceservice.deployments.json",
+            "*__capture_llmisvc_state/artifacts/llmisvc/llminferenceservice.json",
+            "*__capture_llmisvc_state/artifacts/llmisvc/llminferenceservice.deployments.json",
         ]
 
         for pattern in llmisvc_patterns:
