@@ -94,6 +94,8 @@ def _create_fournos_job(project: str, version: str, source_cfg: dict, _cfg) -> N
     forge_pull_sha = config.project.get_config(
         "nightly.submit_and_wait.forge_pull_sha", None, print=False, warn=False
     )
+    if not forge_pull_sha:
+        forge_pull_sha = os.environ.get("PULL_PULL_SHA")
     job_env = {"PULL_PULL_SHA": forge_pull_sha} if forge_pull_sha else {}
 
     overrides = {_cfg.version_key: version}
