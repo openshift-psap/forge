@@ -284,6 +284,23 @@ class Config:
     def get_preset(self, name):
         return self.config["presets"].get(name)
 
+    def resolve_preset(self, name) -> dict:
+        """Return a preset's overrides as a flat dict, with `extends` chains resolved.
+
+        Extended presets are merged first; the preset's own keys override them --
+        the same precedence apply_preset() enforces.
+        """
+        preset = self.get_preset(name)
+        if preset is None:
+            raise ValueError(f"No preset found with name '{name}'")
+
+        resolved = {}
+        for extend_name in preset.get("extends") or []:
+            resolved.update(self.resolve_preset(extend_name))
+
+        resolved.update({key: value for key, value in preset.items() if key != "extends"})
+        return resolved
+
     def apply_presets_from_project_args(self, *, lenient=False):
         for arg_name in self.get_config("project.args", print=False) or []:
             try:
