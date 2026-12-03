@@ -20,6 +20,11 @@ from projects.caliper.postprocess.helpers.visualization_utils import (
 
 logger = logging.getLogger(__name__)
 
+# dataviz reference palette — status: critical (fixed, never themed/cycled)
+_ERROR_COLOR = "#dc3c3d"
+# recessive gray, context only
+_SUCCESS_CONTEXT_COLOR = "#9c9c9c"
+
 
 def _extract_scatter_data(
     records: list[UnifiedResultRecord],
@@ -164,6 +169,75 @@ def create_token_scatter_plot(scatter_entry: dict[str, Any], title_context: str 
         return None
 
 
+def create_error_scatter_plot(scatter_entry: dict[str, Any], title_context: str = ""):
+    """Scatter of error-response latency over time, with successful requests as gray context.
+
+    Merges all concurrency points in this record into two traces (successful / errored)
+    rather than coloring by concurrency — error is a fixed status, not a series.
+    """
+    try:
+        import plotly.graph_objects as go
+
+        scatter_list = scatter_entry["scatter"]
+
+        succ_x: list[float] = []
+        succ_y: list[float] = []
+        err_x: list[float] = []
+        err_y: list[float] = []
+        for point in scatter_list:
+            succ_x += point.get("start_times", [])
+            succ_y += point.get("latencies", [])
+            err_x += point.get("error_start_times", [])
+            err_y += point.get("error_latencies", [])
+
+        if not err_y:
+            return None  # nothing to show — no errors in this record
+
+        fig = go.Figure()
+
+        if succ_y:
+            fig.add_trace(
+                go.Scattergl(
+                    x=succ_x,
+                    y=succ_y,
+                    mode="markers",
+                    name=f"successful ({len(succ_y)})",
+                    marker={"size": 3, "opacity": 0.25, "color": _SUCCESS_CONTEXT_COLOR},
+                    hovertemplate="successful<br>Time: %{x:.1f}s<br>Latency: %{y:.3f}s<extra></extra>",
+                )
+            )
+
+        fig.add_trace(
+            go.Scattergl(
+                x=err_x,
+                y=err_y,
+                mode="markers",
+                name=f"errored ({len(err_y)})",
+                marker={"size": 4, "opacity": 0.5, "color": _ERROR_COLOR},
+                hovertemplate="errored<br>Time: %{x:.1f}s<br>Error latency: %{y:.3f}s<extra></extra>",
+            )
+        )
+
+        legend_name = scatter_entry["legend_name"]
+        total = len(succ_y) + len(err_y)
+        err_pct = 100 * len(err_y) / total if total else 0
+        fig.update_layout(
+            title=f"Error-Response Latency Over Time — {legend_name}{title_context} ({err_pct:.1f}% errors)",
+            xaxis_title="Elapsed Time (s)",
+            yaxis_title="Response Latency (s)",
+            showlegend=True,
+            width=1400,
+            height=700,
+            font={"size": 12},
+        )
+        fig.update_yaxes(rangemode="tozero")
+        return fig
+
+    except Exception as e:
+        logger.warning("Failed to create error scatter plot: %s", e)
+        return None
+
+
 def generate_request_scatter_report(
     records: list[UnifiedResultRecord],
     output_dir: Path,
@@ -240,6 +314,24 @@ def generate_request_scatter_report(
                     )
                     section += f'\n<div class="plot-section">\n{token_plot_content}\n</div>'
 
+            error_fig = create_error_scatter_plot(entry, title_context)
+            if error_fig is not None:
+                error_png_path = save_figure(error_fig, entry_dir, "error_scatter", as_image=True)
+                error_html_path = save_figure(error_fig, entry_dir, "error_scatter", as_image=False)
+                if error_html_path:
+                    error_png_rel = (
+                        f"{report_dir_name}/scatter_{entry_idx:03d}/{Path(error_png_path).name}"
+                        if error_png_path
+                        else None
+                    )
+                    error_html_rel = (
+                        f"{report_dir_name}/scatter_{entry_idx:03d}/{Path(error_html_path).name}"
+                    )
+                    error_plot_content = embed_plot_for_report(
+                        error_png_rel, error_html_rel, legend_name, output_dir
+                    )
+                    section += f'\n<div class="plot-section">\n{error_plot_content}\n</div>'
+
             sections.append(section)
 
         if not sections:
@@ -284,7 +376,7 @@ def generate_request_scatter_report(
 <body>
     <div class="header">
         <h1>{display_title}</h1>
-        <div>Individual request latency and output tokens per response over time, colored by concurrency level</div>
+        <div>Individual request latency and output tokens per response over time, colored by concurrency level, plus error-response latency when errors occurred</div>
     </div>
     {"".join(sections)}
 </body>

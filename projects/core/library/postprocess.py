@@ -31,11 +31,11 @@ from projects.caliper.orchestration.postprocess_config import (
     CaliperOrchestrationPostprocessConfig,
 )
 from projects.caliper.orchestration.postprocess_outcome import TestPhaseOutcome
+from projects.caliper.orchestration.reports_index import generate_caliper_reports_index
+from projects.caliper.orchestration.status_to_html import convert_status_yaml_to_html
 from projects.core.library import ci as ci_lib
 from projects.core.library import config, env
 from projects.core.library.ci import ExitCategory
-from projects.core.library.reports_index import generate_caliper_reports_index
-from projects.core.library.status_to_html import convert_status_yaml_to_html
 
 logger = logging.getLogger(__name__)
 

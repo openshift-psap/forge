@@ -22,9 +22,11 @@ This codebase enforces strict directory-based module layering. When modifying a 
   - *Allowed:* May import from `projects/*/toolbox/` and `projects/caliper/orchestration`.
   - *Constraint:* You may only import public exports (defined in `__init__.py` or explicitly public functions). Do not deep-import internal files.
   - *Constraint:* NEVER import from `projects/caliper/engine`.
+  - *Responsibilities:* Coordinate CI phases and read lightweight metadata. Put metrics capture, resource cleanup, and other multi-step cluster operations in toolboxes so their logs and artifacts follow the DSL conventions.
+  - *Component boundaries:* Use the component's public CLI entrypoint when an operation would otherwise require importing internal engine functions.
 
 * **Toolbox Layer (`projects/NAME/toolbox/`):**
-+  - *Allowed:* Agnostic utilities, standard library and external pip dependencies, `projects/core/dsl`, and other projects' `projects/*/toolbox/` commands.
+  - *Allowed:* Agnostic utilities, standard library and external pip dependencies, `projects/core/dsl`, and other projects' `projects/*/toolbox/` commands.
   - *Constraint:* NEVER import from `projects/*/orchestration/` or `projects/core/library`.
 
 * **Caliper Layer (`projects/caliper/`):**
@@ -135,7 +137,7 @@ run_command(
 ### Rules
 
 1. **Raise typed exceptions.** Use `ValueError`, `FileNotFoundError`, `RuntimeError` — not `logger.warning()` + `return ""`.
-   A missing config, missing vault secret, or failed version extraction is a real error.
+   Missing required config, vault data, resources, and invalid parsed output are errors. Let the caller decide whether a failure is recoverable.
 
 2. **Register visible notifications for operational failures.**
    Use `ci.add_notification_file(name, message)` so failures appear in GitHub notifications,
@@ -189,11 +191,16 @@ Orchestration is the **upper layer** — CI phases, config, presets.
    All inputs come through the `run()` entrypoint parameters for strong isolation.
 
 2. **Pass all values explicitly via `run()` parameters.**
-   Declare typed parameters with defaults in the entrypoint. This makes the command
-   standalone, testable, and reviewable via `_meta/metadata.yaml`.
+   Treat a toolbox call as a CLI invocation. Declare typed parameters and put optional defaults in the entrypoint signature. Use a file with a defined schema, such as a Pydantic model, for structured settings. Simple key/value maps such as pod environment variables are fine.
 
 3. **Manifests and templates live with their toolbox command.**
-   Put them in `projects/NAME/toolbox/COMMAND_NAME/templates/` — keeps the command self-contained.
+   Use `projects/NAME/toolbox/COMMAND_NAME/manifests/` or `templates/`. Keep shared platform manifests in the owning project’s `library/manifests/`.
+
+4. **Reuse toolbox commands and DSL helpers.**
+   Check for an existing operation before adding raw `oc` or `shell.run` calls. Use multiline strings for shell scripts with several commands and reuse helpers for repeated pod execution or file transfers.
+
+5. **Document toolbox usage through the standard runner.**
+   Show `./bin/run_toolbox <project> <script> ...` in READMEs and docstrings.
 
 ### Forbidden
 
@@ -222,7 +229,7 @@ def run(*, min_replicas: int = 1, max_replicas: int = 4, memory_target: int = 75
     return execute_tasks(locals())
 ```
 
-## Waiting for State: No `time.sleep()`
+## Kubernetes Operations and Readiness
 
 ### Rules
 
@@ -244,7 +251,10 @@ def wait_until_ready(args, ctx):
    Before writing a new wait loop, check `projects/rhoai/toolbox/`, `projects/rhaiis/toolbox/`,
    `projects/core/` — many wait patterns already exist.
 
-## Config Types: No Unnecessary Coercion
+4. **Use idiomatic Kubernetes commands.**
+   Prefer `oc scale <kind>/<name> --replicas=N` for scaling. Wait for a rollout only if the next operation requires it.
+
+## Project Configuration
 
 `config.project.get_config()` returns typed values from YAML. Do not cast.
 
@@ -264,16 +274,27 @@ replicas = config.project.get_config("runtime.replicas")
 
 If a config value has the wrong type, fix the YAML — not the code.
 
+- Keep external identifiers such as repositories, images, and sources in project YAML so jobs can override them through `configOverrides`.
+- Read typed settings through `config.project.get_config()`. Let missing required keys raise an error, avoid overlay classes that repeat YAML defaults, and declare config dependencies with `@requires` where supported.
+- Move large blocks of static text, SQL, or mappings out of Python and into YAML.
+
 ## Don't Duplicate Framework Behavior
 
 Before implementing preset handling, vault init, phase registration, or PR arg parsing —
 check what `config.init()`, `ci_base`, and core library already provide.
 
 - Preset application: handled by `config.init()`
+- Common preset values: define them in a base preset and use `extends: [base-preset]`
 - Config overrides: handled by `config.project.apply_config_overrides()`
+- Secret paths: resolve them through the vault API
 - `/test` directives: handled at framework level
 
-Duplicating framework behavior leads to drift and subtle bugs.
+Duplicating framework behavior leads to drift and subtle bugs. Allow projects to select vaults by preset and attach their own CI phase hooks or decorators.
+
+## CI and CLI Entrypoints
+
+- Keep standard CI phases such as prepare, test, and cleanup in `ci.py`. Use `cli.py` for manual or developer workflows.
+- Consume or validate every value in list arguments such as `project.args`. Raise an error for unsupported extra arguments.
 
 ## Environment Variable Hygiene
 
@@ -322,7 +343,8 @@ nowhere to record follow-ups.
 ### Enforcement
 
 The `Require tracking issue` GitHub Actions workflow checks the PR body on open, edit, and
-synchronize, and fails the PR when no issue is referenced. It accepts GitHub issue references
+synchronize, and posts a `tracking-issue` commit status: `pending` while no issue is
+referenced, `success` once one is. It accepts GitHub issue references
 (`Fixes #NNN`, `Refs #NNN`, issue URLs), Jira keys for the PSAP, RHAIRFE, and INFERENG
 projects, and Jira browse URLs for any project (string match only; Jira issues are private
 and are not resolved). It applies to every PR regardless of the tool or agent used. Once the

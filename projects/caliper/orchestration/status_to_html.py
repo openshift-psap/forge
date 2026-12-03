@@ -8,6 +8,11 @@ from pathlib import Path
 
 import yaml
 
+from projects.core.library.postprocess_outcome import (
+    PostprocessOutcome,
+    classify_postprocess_outcome,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -59,16 +64,26 @@ def convert_status_yaml_to_html(
         # Legacy dict format - convert to new list format
         steps_list = [{name: step_data} for name, step_data in steps_raw.items()]
 
-    # Determine overall status styling
-    if final_status in ["passed", "success"]:
-        status_card_class = "success"
-        status_badge_class = "status-passed"
-    elif final_status == "failed":
+    # Determine overall status styling from the post-processing health,
+    # independently of the test-phase outcome (the adjacent Test Phase card
+    # carries the test failure; the badge text still shows the final_status).
+    classification = classify_postprocess_outcome(status_data)
+    if classification.outcome in (
+        PostprocessOutcome.POSTPROCESS_FAILURE,
+        PostprocessOutcome.PERFORMANCE_REGRESSION,
+    ):
         status_card_class = "failed"
         status_badge_class = "status-failed"
-    else:
+    elif (
+        classification.outcome
+        in (PostprocessOutcome.WARNING, PostprocessOutcome.PERFORMANCE_INCREASE)
+        or classification.test_failed
+    ):
         status_card_class = "warning"
         status_badge_class = "status-warning"
+    else:
+        status_card_class = "success"
+        status_badge_class = "status-passed"
 
     # Count step statuses for summary
     step_counts = {"success": 0, "failed": 0, "skipped": 0, "warning": 0}
@@ -274,6 +289,7 @@ def convert_status_yaml_to_html(
     step_order = [
         "parse",
         "visualize",
+        "trace_reports",
         "artifacts_to_kpis",
         "dashboard_csv",
         "artifacts_to_ai_data",
@@ -431,7 +447,7 @@ def convert_status_yaml_to_html(
                 return str(Path(base_directory) / relative_path)
             return relative_path
 
-        if step_name == "visualize" and step_status in ["ok", "success"]:
+        if step_name in ("visualize", "trace_reports") and step_status in ["ok", "success"]:
             output_files = step_info.get("output_files", [])
             output_dir = step_info.get("output_dir", "")
 

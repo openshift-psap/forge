@@ -155,6 +155,7 @@ def test_active_profile_inference_service_name_matches_rendered_name() -> None:
         ("smoke", "approximate-prefix-cache"),
         ("smoke-precise", "precise-prefix-cache"),
         ("smoke-default-scheduler", "distributed-default"),
+        ("smoke-dashboard-csv", "approximate-prefix-cache"),
     ],
 )
 def test_smoke_presets_inherit_deployment_modes(preset: str, expected_deployment: str) -> None:
@@ -164,6 +165,24 @@ def test_smoke_presets_inherit_deployment_modes(preset: str, expected_deployment
     assert runtime_config.get_model_name() == "Qwen/Qwen3-0.6B"
     # All smoke presets inherit smoke-base which sets runtime.benchmark_key: short
     assert runtime_config.get_benchmark_config() is not None
+
+
+def test_smoke_dashboard_csv_preset_enables_dry_run_sync_and_test_vault(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _init_project_config()
+    core_config.project.apply_preset("smoke-dashboard-csv")
+    core_config.project.set_config("caliper.postprocess.s3.import.enabled", False)
+    core_config.project.set_config("caliper.postprocess.s3.export.enabled", False)
+
+    assert core_config.project.get_config("caliper.postprocess.csv_dashboard.enabled", print=False)
+    assert core_config.project.get_config("caliper.postprocess.csv_dashboard.dry_run", print=False)
+
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(llmd_ci.vault, "init", lambda **kwargs: calls.append(kwargs))
+    llmd_ci.init_vaults_for_phase("test")
+
+    assert "psap-forge-aws-s3-export" in calls[0]["mandatory_vaults"]
 
 
 def test_benchmark_workloads_are_available() -> None:
@@ -896,6 +915,27 @@ def test_render_uses_embedded_scheduler_config() -> None:
     assert "EndpointPickerConfig" in scheduler["template"]["containers"][0]["args"][-1]
 
 
+@pytest.mark.parametrize("profile", ["approximate-prefix-cache", "precise-prefix-cache"])
+def test_tracing_instruments_rendered_epp_profile(profile) -> None:
+    _init_project_config()
+    core_config.project.set_config("model_cache.enabled", False)
+    core_config.project.set_config("runtime.model_name", "Qwen/Qwen3-0.6B")
+    core_config.project.set_config("runtime.deployment_profile", profile)
+    core_config.project.set_config("tracing.mode", "standard")
+    core_config.project.set_config("tracing.sample_ratio", 1.0)
+    manifest = yaml.safe_load(test_phase._build_inference_service_manifest().read_text())
+    epp = manifest["spec"]["router"]["scheduler"]["template"]["containers"][0]
+    assert epp["args"][-1] == "--tracing=true"
+    config_index = epp["args"].index("--config-text")
+    assert "EndpointPickerConfig" in epp["args"][config_index + 1]
+    for flag in ("--pool-name", "--pool-namespace", "--cert-path", "--secure-serving"):
+        assert flag in epp["args"]
+    env_values = {entry["name"]: entry.get("value") for entry in epp["env"]}
+    assert env_values["OTEL_SERVICE_NAME"].endswith("-epp")
+    assert env_values["OTEL_TRACES_SAMPLER_ARG"] == "1"
+    assert env_values["TOKENIZER_CACHE_DIR"] == "/tmp/tokenizer-cache"
+
+
 def test_render_removes_scheduler_when_deployment_requests_null_scheduler() -> None:
     _init_project_config()
     core_config.project.set_config("model_cache.enabled", False)
@@ -1106,3 +1146,16 @@ def test_workload_node_selector_handles_null_template_selector() -> None:
     _apply_workload_node_selector(manifest, {"node_selector": {"zone": "a"}})
 
     assert manifest["spec"]["template"]["nodeSelector"] == {"zone": "a"}
+
+
+def test_tracing_smoke_preset_enables_tracing_over_the_shared_defaults() -> None:
+    from projects.cluster.library.tracing.lifecycle import resolve_settings
+    from projects.cluster.library.tracing.models import DEFAULT_COLLECTOR_IMAGE, TracingMode
+
+    _init_project_config()
+    core_config.project.apply_preset("tracing-smoke")
+
+    settings = resolve_settings()
+    assert settings.mode is TracingMode.STANDARD
+    assert settings.sample_ratio == 1.0
+    assert settings.collector_image == DEFAULT_COLLECTOR_IMAGE
