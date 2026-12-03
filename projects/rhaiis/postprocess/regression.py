@@ -176,6 +176,19 @@ def compare_runs(
             f"No baseline data for {compare_version} with model={model}, accelerator={accelerator}, TP={tp}",
         )
 
+    for label, frame in (("current", current_df), ("baseline", baseline_filtered)):
+        unmapped = frame[frame["_profile"].isna()]
+        if not unmapped.empty:
+            shapes = sorted(
+                {f"({row['prompt toks']}, {row['output toks']})" for _, row in unmapped.iterrows()}
+            )
+            logger.warning(
+                "Excluding %d %s row(s) with ISL/OSL shape(s) %s missing from PROFILE_MAP",
+                len(unmapped),
+                label,
+                shapes,
+            )
+
     current_profiles = set(current_df["_profile"].dropna().unique())
     baseline_profiles = set(baseline_filtered["_profile"].dropna().unique())
     common_profiles = sorted(current_profiles & baseline_profiles)
@@ -281,9 +294,21 @@ def run_regression_analysis(
                 "current_version": current_version,
                 "compare_version": compare_version,
             }
+        elif not results:
+            # common profiles but nothing comparable (e.g. only concurrency 1 in
+            # common, which is excluded) — a skip, not "no changes detected"
+            analysis = {
+                "status": "skipped",
+                "reason": "No common concurrency levels between current and baseline "
+                "(concurrency 1 is excluded from comparisons)",
+                "current_version": current_version,
+                "compare_version": compare_version,
+            }
         else:
             regressions = [r for r in results if r.is_regression]
             improvements = [r for r in results if r.is_improvement]
+            compared_profiles = {r.profile for r in results}
+            missing_profiles = sorted(set(restrict_profiles or []) - compared_profiles)
 
             analysis = {
                 "status": "completed",
@@ -292,6 +317,7 @@ def run_regression_analysis(
                 "total_comparisons": len(results),
                 "regression_count": len(regressions),
                 "improvement_count": len(improvements),
+                "missing_profiles": missing_profiles,
                 "regressions": [
                     {
                         "profile": r.profile,
@@ -335,7 +361,12 @@ def run_regression_analysis(
 
     except Exception as e:
         logger.exception("Regression analysis failed")
-        return {"status": "failed", "error": str(e)}
+        return {
+            "status": "failed",
+            "error": str(e),
+            "current_version": current_version,
+            "compare_version": compare_version,
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -347,6 +378,8 @@ PROFILE_MAP = {
     (512, 2048): "profile2",
     (2048, 128): "profile3",
     (8000, 1000): "profile4",
+    (128, 128): "profile6",
+    (8000, 800): "profile7",
 }
 
 METRICS = {
@@ -380,6 +413,7 @@ PROFILE_DISPLAY_NAMES = {
     "profile2": "Profile B: Variable Workload (512/2k)",
     "profile3": "Profile C: Large Prompt (2k/128)",
     "profile4": "Profile D: Prefill Heavy (8k/1k)",
+    "custom": "Custom ISL/OSL",
 }
 
 
@@ -391,6 +425,7 @@ def _build_dashboard_url(
     compare_version: str = "",
     profiles: list[str] | None = None,
     tp: str = "",
+    custom_isl_osl: str = "",
 ) -> str:
     """Build a RHAIIS dashboard URL with filters pre-selected."""
     from urllib.parse import quote, urlencode
@@ -409,6 +444,9 @@ def _build_dashboard_url(
     if profiles:
         display_names = [PROFILE_DISPLAY_NAMES.get(p, p) for p in profiles]
         params["profile"] = ",".join(display_names)
+
+    if custom_isl_osl:
+        params["custom_isl_osl"] = custom_isl_osl
 
     if tp:
         try:
@@ -454,61 +492,12 @@ def send_regression_notification(
         True if notification sent successfully
     """
     status = analysis_result.get("status")
-    if status == "skipped":
-        reason = analysis_result.get("reason", "unknown")
-        logger.info("Regression analysis skipped: %s", reason)
-        return True
-
-    if status != "completed":
-        return True
-
-    regressions = analysis_result.get("regressions", [])
-    improvements = analysis_result.get("improvements", [])
-
-    if not regressions and not improvements:
-        logger.info("No regressions or improvements to report")
-        return True
-
     current_version = analysis_result.get("current_version", "")
     compare_version = analysis_result.get("compare_version", "")
 
-    if regressions and improvements:
-        icon = ":warning:"
-        headline = "Performance regressions and improvements detected"
-    elif regressions:
-        icon = ":warning:"
-        headline = "Performance regressions detected"
-    else:
-        icon = ":large_green_circle:"
-        headline = "Performance improvements detected"
-
-    detail_lines = []
-    all_results = analysis_result.get("all_results", [])
-    profiles = sorted(
-        {r["profile"] for r in all_results if r.get("is_regression") or r.get("is_improvement")}
-    )
-
-    for profile in profiles:
-        profile_results = [
-            r
-            for r in all_results
-            if r["profile"] == profile and (r.get("is_regression") or r.get("is_improvement"))
-        ]
-        detail_lines.append(f"\n*{profile}:*")
-        for r in profile_results:
-            if r.get("is_regression"):
-                direction = "dropped" if r["pct_diff"] < 0 else "increased"
-                detail_lines.append(
-                    f"  :red_circle: *{r['metric']}*: {direction} {abs(r['pct_diff']):.1f}% "
-                    f"({r['baseline']:.2f} \u2192 {r['current']:.2f})"
-                )
-            else:
-                detail_lines.append(
-                    f"  :large_green_circle: *{r['metric']}*: improved {abs(r['pct_diff']):.1f}% "
-                    f"({r['baseline']:.2f} \u2192 {r['current']:.2f})"
-                )
-
-    details = "\n".join(detail_lines)
+    if status == "completed" and not analysis_result.get("total_comparisons"):
+        # nothing was actually compared — report as a skip, not "no changes"
+        status = "skipped"
 
     user_line = _format_slack_user_line(slack_user)
     owner_line = _format_owner_line(owner)
@@ -524,21 +513,43 @@ def send_regression_notification(
     if parallelism_parts:
         parallelism_line = f"*Parallelism:* {', '.join(parallelism_parts)}\n"
 
-    dashboard_url = _build_dashboard_url(
-        model=model,
-        accelerator=accelerator,
-        current_version=current_version,
-        compare_version=compare_version,
-        profiles=profiles if profiles else None,
-        tp=tp,
-    )
-    dashboard_line = f"*Dashboard:* <{dashboard_url}|View Dashboard>\n"
+    csv_dashboard_enabled = False
+    try:
+        from projects.core.library import config
+
+        if config.project is not None:
+            csv_dashboard_enabled = config.project.get_config(
+                "caliper.postprocess.csv_dashboard.enabled", False
+            )
+    except Exception:
+        pass
+    dashboard_line = ""
+    if csv_dashboard_enabled:
+        dashboard_url = _build_dashboard_url(
+            model=model,
+            accelerator=accelerator,
+            current_version=current_version,
+            compare_version=compare_version,
+            tp=tp,
+        )
+        dashboard_line = f"*Dashboard:* <{dashboard_url}|View Dashboard>\n"
 
     mlflow_url = _build_mlflow_run_url()
     mlflow_line = f"*MLflow:* <{mlflow_url}|View Run>\n" if mlflow_url else ""
 
-    message = (
-        f"{icon} *{headline}*\n"
+    same_version_line = ""
+    if current_version and current_version == compare_version:
+        same_version_line = "*Note:* the same version is used on both sides.\n"
+
+    incomplete_line = ""
+    missing_profiles = analysis_result.get("missing_profiles") or []
+    if missing_profiles:
+        incomplete_line = (
+            f"*Incomplete:* profile(s) {', '.join(missing_profiles)} could not be compared "
+            "(no common concurrency or no usable metrics).\n"
+        )
+
+    header = (
         f"{user_line}"
         f"{owner_line}"
         f"*Job:* `{job_id}`\n"
@@ -546,11 +557,104 @@ def send_regression_notification(
         f"*Accelerator:* {accelerator}\n"
         f"{parallelism_line}"
         f"*Versions:* {current_version} vs {compare_version} (baseline)\n"
-        f"{report_line}"
-        f"{dashboard_line}"
-        f"{mlflow_line}"
-        f"*Changes:*\n{details}"
+        f"{same_version_line}"
+        f"{incomplete_line}"
     )
+
+    if status == "failed":
+        reason = analysis_result.get("error", "unknown error")
+        logger.info("Regression analysis failed: %s", reason)
+        message = (
+            f":warning: *Performance comparison failed*\n"
+            f"{header}"
+            f"*Reason:* {reason}\n"
+            f"{dashboard_line}"
+            f"{mlflow_line}"
+        )
+    elif status == "skipped":
+        reason = analysis_result.get(
+            "reason", "No common concurrency levels between current and baseline"
+        )
+        logger.info("Regression analysis skipped: %s", reason)
+        message = (
+            f":information_source: *Performance comparison skipped*\n"
+            f"{header}"
+            f"*Reason:* {reason}\n"
+            f"{dashboard_line}"
+            f"{mlflow_line}"
+        )
+    elif status != "completed":
+        return True
+    elif not analysis_result.get("regressions") and not analysis_result.get("improvements"):
+        logger.info("No regressions or improvements to report")
+        message = (
+            f":large_green_circle: *No performance changes detected*\n"
+            f"{header}"
+            f"All compared metrics within thresholds.\n"
+            f"{dashboard_line}"
+            f"{mlflow_line}"
+        )
+    else:
+        regressions = analysis_result.get("regressions", [])
+        improvements = analysis_result.get("improvements", [])
+
+        if regressions and improvements:
+            icon = ":warning:"
+            headline = "Performance regressions and improvements detected"
+        elif regressions:
+            icon = ":warning:"
+            headline = "Performance regressions detected"
+        else:
+            icon = ":large_green_circle:"
+            headline = "Performance improvements detected"
+
+        detail_lines = []
+        all_results = analysis_result.get("all_results", [])
+        profiles = sorted(
+            {r["profile"] for r in all_results if r.get("is_regression") or r.get("is_improvement")}
+        )
+
+        for profile in profiles:
+            profile_results = [
+                r
+                for r in all_results
+                if r["profile"] == profile and (r.get("is_regression") or r.get("is_improvement"))
+            ]
+            detail_lines.append(f"\n*{profile}:*")
+            for r in profile_results:
+                if r.get("is_regression"):
+                    direction = "dropped" if r["pct_diff"] < 0 else "increased"
+                    detail_lines.append(
+                        f"  :red_circle: *{r['metric']}*: {direction} {abs(r['pct_diff']):.1f}% "
+                        f"({r['baseline']:.2f} \u2192 {r['current']:.2f})"
+                    )
+                else:
+                    detail_lines.append(
+                        f"  :large_green_circle: *{r['metric']}*: improved {abs(r['pct_diff']):.1f}% "
+                        f"({r['baseline']:.2f} \u2192 {r['current']:.2f})"
+                    )
+
+        details = "\n".join(detail_lines)
+
+        if csv_dashboard_enabled:
+            dashboard_url = _build_dashboard_url(
+                model=model,
+                accelerator=accelerator,
+                current_version=current_version,
+                compare_version=compare_version,
+                profiles=profiles if profiles else None,
+                tp=tp,
+            )
+            dashboard_line = f"*Dashboard:* <{dashboard_url}|View Dashboard>\n"
+
+        message = (
+            f"{icon} *{headline}*\n"
+            f"{header}"
+            f"{report_line}"
+            f"{dashboard_line}"
+            f"{mlflow_line}"
+            f"*Changes:*\n{details}"
+        )
 
     if dry_run:
         logger.info("DRY RUN regression notification:\n%s", message)

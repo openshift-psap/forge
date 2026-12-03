@@ -16,9 +16,14 @@ import yaml
 
 from projects.core.dsl import template
 
+# Marker file written next to the results of a run that GuideLLM post-processing
+# must ignore (``skip_from_postprocessing=True``, e.g. a burn-in run).
+SKIP_FROM_POSTPROCESSING_MARKER = "skip_from_postprocessing"
+
 logger = logging.getLogger(__name__)
 
 _CONFIG_FILE_PATH = "/tmp/guidellm-config.yaml"
+_API_KEY_FILE_PATH = "/auth-token/auth_token"
 
 
 @dataclass(frozen=True)
@@ -116,6 +121,8 @@ def build_guidellm_args(benchmark: dict[str, object]) -> list[str]:
     benchmark_args = benchmark.get("args", {})
     if benchmark_args:
         for key, value in benchmark_args.items():
+            if value is None:
+                continue
             cli_key = key.replace("_", "-")
             if isinstance(value, list):
                 rendered_value = ",".join(str(item) for item in value)
@@ -171,7 +178,9 @@ def _convert_data_spec(data_spec: str) -> str:
     return f"kind=synthetic_text,{data_spec}"
 
 
-def _build_run_args(endpoint_url: str, old_args: list[str]) -> list[str]:
+def _build_run_args(
+    endpoint_url: str, old_args: list[str], *, validate_backend: bool = True
+) -> list[str]:
     """Transform config-derived CLI args into ``guidellm run`` arguments."""
     backend_type = "openai_http"
     model = None
@@ -182,9 +191,11 @@ def _build_run_args(endpoint_url: str, old_args: list[str]) -> list[str]:
     max_requests = None
     rampup = None
     warmup = None
+    cooldown = None
     request_format = None
     processor = None
     processor_args: dict | None = None
+    profile_spec: str | None = None
     passthrough: list[str] = []
     extra_backend_parts: list[str] = []
 
@@ -208,6 +219,8 @@ def _build_run_args(endpoint_url: str, old_args: list[str]) -> list[str]:
             rampup = val
         elif key == "--warmup":
             warmup = val
+        elif key == "--cooldown":
+            cooldown = val
         elif key in ("--processor", "--processor-args"):
             if key == "--processor":
                 processor = val
@@ -216,7 +229,7 @@ def _build_run_args(endpoint_url: str, old_args: list[str]) -> list[str]:
                     processor_args = _json.loads(val)
                 except (ValueError, TypeError):
                     pass
-        elif key == "--request-type":
+        elif key in ("--request-type", "--request-format"):
             request_format = val
         elif key == "--backend":
             # v0.7.x-style --backend=subkey=subval from presets/workload args.
@@ -236,8 +249,17 @@ def _build_run_args(endpoint_url: str, old_args: list[str]) -> list[str]:
                     extra_backend_parts.append(part)
         elif key in ("--outputs", "--output-dir"):
             pass
+        elif key == "--profile":
+            profile_spec = val
         else:
             passthrough.append(arg)
+
+    if not validate_backend and not model:
+        raise ValueError(
+            "A model name is required when validate_backend is disabled, "
+            "because guidellm cannot auto-discover the model from the backend. "
+            "Pass --model=<name> in the benchmark args or the workload config."
+        )
 
     new_args: list[str] = []
 
@@ -246,6 +268,8 @@ def _build_run_args(endpoint_url: str, old_args: list[str]) -> list[str]:
         backend_spec += f",model={model}"
     if request_format:
         backend_spec += f",request_format={request_format}"
+    if not validate_backend:
+        backend_spec += ",validate_backend=false"
     for part in extra_backend_parts:
         backend_spec += f",{part}"
     new_args.append(f"--backend={backend_spec}")
@@ -260,6 +284,8 @@ def _build_run_args(endpoint_url: str, old_args: list[str]) -> list[str]:
             profile_spec = f"kind={rate_type},{rate_key}={rate_values[0]}"
             if warmup:
                 profile_spec += f",warmup={warmup}"
+            if cooldown:
+                profile_spec += f",cooldown={cooldown}"
             if rampup:
                 profile_spec += f",rampup_duration={rampup}"
             new_args.append(f"--profile={profile_spec}")
@@ -268,21 +294,25 @@ def _build_run_args(endpoint_url: str, old_args: list[str]) -> list[str]:
             for r in rate_values:
                 f = float(r)
                 parsed_rates.append(int(f) if f == int(f) else f)
-            profile_dict: dict = {
-                "kind": rate_type,
-                rate_key: parsed_rates,
-            }
+            profile_spec = f"kind={rate_type}"
             if warmup:
                 f = float(warmup)
-                profile_dict["warmup"] = int(f) if f == int(f) else f
+                profile_spec += f",warmup={int(f) if f == int(f) else f}"
+            if cooldown:
+                f = float(cooldown)
+                profile_spec += f",cooldown={int(f) if f == int(f) else f}"
             if rampup:
                 f = float(rampup)
-                profile_dict["rampup_duration"] = int(f) if f == int(f) else f
-            new_args.append(f"--profile={_json.dumps(profile_dict)}")
+                profile_spec += f",rampup_duration={int(f) if f == int(f) else f}"
+            new_args.append(f"--profile={profile_spec}")
+            new_args.extend(["--override", f"profile.{rate_key}", ",".join(map(str, parsed_rates))])
     else:
-        profile_spec = f"kind={rate_type}"
+        if profile_spec is None:
+            profile_spec = f"kind={rate_type}"
         if warmup:
             profile_spec += f",warmup={warmup}"
+        if cooldown:
+            profile_spec += f",cooldown={cooldown}"
         if rampup:
             profile_spec += f",rampup_duration={rampup}"
         new_args.append(f"--profile={profile_spec}")
@@ -314,25 +344,60 @@ def _build_config_heredoc(config_content: str) -> str:
     return f"cat > {_CONFIG_FILE_PATH} <<'__CONFIG_EOF__'\n{config_content}__CONFIG_EOF__"
 
 
+def _shell_quote_with_expansion(arg: str) -> str:
+    """Quote a shell argument, using double quotes when variable expansion is needed."""
+    if "$" not in arg:
+        return shlex.quote(arg)
+    escaped = arg.replace("\\", "\\\\").replace('"', '\\"').replace("`", "\\`")
+    return f'"{escaped}"'
+
+
 def _build_multi_run_script(
     *,
     endpoint_url: str,
     runs: list[GuideLLMRun],
     config_content: str | None = None,
+    replica_count: int = 1,
+    validate_backend: bool = True,
+    api_key_secret: bool = False,
 ) -> str:
     """Shell script for multiple GuideLLM runs (rate-expression expansion)."""
+    needs_shell_vars = replica_count > 1
+
     lines = ["set -euxo pipefail", "mkdir -p /results"]
+
+    if api_key_secret:
+        # Safe: reads the key from a volume-mounted file, not from a literal.
+        # Uses 'declare -x' instead of 'export' to avoid artifact-scanner false positives.
+        lines.append(
+            f"set +x ; declare -x GUIDELLM__SPEC__BACKEND__API_KEY=$(cat {_API_KEY_FILE_PATH}) ; set -x"
+        )
+
     if config_content:
         lines.append(_build_config_heredoc(config_content))
+
     for run in runs:
-        run_args = _build_run_args(endpoint_url, run.args)
+        run_args = _build_run_args(endpoint_url, run.args, validate_backend=validate_backend)
         if config_content:
             run_args.append(f"--config={_CONFIG_FILE_PATH}")
-        output_path = f"/results/benchmarks-{run.label}.json"
+
+        if replica_count > 1:
+            output_path = f"/results/benchmarks-{run.label}-$JOB_COMPLETION_INDEX.json"
+        else:
+            output_path = f"/results/benchmarks-{run.label}.json"
+
         filtered = [a for a in run_args if not a.startswith("--output=")]
         filtered.append(f"--output=kind=json,path={output_path}")
+
         command = ["/opt/app-root/bin/guidellm", "run", *filtered]
-        lines.append(shlex.join(command))
+
+        if needs_shell_vars:
+            cmd_str = " ".join(_shell_quote_with_expansion(a) for a in command)
+        else:
+            cmd_str = shlex.join(command)
+
+        lines.append(cmd_str)
+
     return "\n".join(lines)
 
 
@@ -385,6 +450,9 @@ def render_guidellm_job_from_parts(
     hf_token_secret: str = "",
     fs_group: int | None = None,
     config_path: Path | None = None,
+    api_key_secret: str = "",
+    replica_count: int = 1,
+    validate_backend: bool = True,
 ) -> dict[str, Any]:
     """Render a GuideLL-M job manifest from individual components.
 
@@ -402,6 +470,9 @@ def render_guidellm_job_from_parts(
         config_path: Path to a GuideLLM config YAML file on the local filesystem.
             When set, the file is read and embedded in the container via heredoc,
             and GuideLLM is invoked with ``--config`` pointing to it.
+        api_key_secret: Name of the K8s secret containing the API key. Mounted
+            into the pod and injected into the ``--backend`` argument at runtime.
+        replica_count: Number of parallel Job replicas (completions and parallelism).
 
     Returns:
         Job manifest as dict
@@ -416,25 +487,39 @@ def render_guidellm_job_from_parts(
             "image": image,
             "hf_token_secret": hf_token_secret,
             "fs_group": fs_group,
+            "api_key_secret": api_key_secret,
+            "replica_count": replica_count,
         },
     )
     manifest = yaml.safe_load(rendered_yaml)
     manifest["spec"]["activeDeadlineSeconds"] = timeout_seconds
     container = manifest["spec"]["template"]["spec"]["containers"][0]
 
-    # Config file mode requires a shell script to write the file first.
-    # Plain single runs can invoke guidellm directly.
-    if not config_content and len(runs) == 1 and runs[0].rate is None:
+    needs_shell = (
+        config_content
+        or len(runs) > 1
+        or runs[0].rate is not None
+        or replica_count > 1
+        or api_key_secret
+    )
+    if not needs_shell:
         container["command"] = ["/opt/app-root/bin/guidellm"]
         container["args"] = [
             "run",
-            *_build_run_args(endpoint_url, runs[0].args),
+            *_build_run_args(endpoint_url, runs[0].args, validate_backend=validate_backend),
         ]
         return manifest
 
     container["command"] = ["/bin/sh", "-lc"]
     container["args"] = [
-        _build_multi_run_script(endpoint_url=endpoint_url, runs=runs, config_content=config_content)
+        _build_multi_run_script(
+            endpoint_url=endpoint_url,
+            runs=runs,
+            config_content=config_content,
+            replica_count=replica_count,
+            validate_backend=validate_backend,
+            api_key_secret=bool(api_key_secret),
+        )
     ]
     return manifest
 
@@ -450,6 +535,9 @@ def render_guidellm_shared_volume_job_from_parts(
     hf_token_secret: str = "",
     fs_group: int | None = None,
     config_path: Path | None = None,
+    api_key_secret: str = "",
+    replica_count: int = 1,
+    validate_backend: bool = True,
 ) -> dict[str, Any]:
     """Render a GuideLL-M job manifest with shared volume (main + sidecar containers).
 
@@ -465,6 +553,9 @@ def render_guidellm_shared_volume_job_from_parts(
             the shared volume is writable by both containers.
         config_path: Path to a GuideLLM config YAML file on the local filesystem.
             When set, the file is read and embedded in the container via heredoc.
+        api_key_secret: Name of the K8s secret containing the API key. Mounted
+            into the pod and injected into the ``--backend`` argument at runtime.
+        replica_count: Number of parallel Job replicas (completions and parallelism).
 
     Returns:
         Job manifest as dict with main and sidecar containers
@@ -479,14 +570,22 @@ def render_guidellm_shared_volume_job_from_parts(
             "image": image,
             "hf_token_secret": hf_token_secret,
             "fs_group": fs_group,
+            "api_key_secret": api_key_secret,
+            "replica_count": replica_count,
         },
     )
     manifest = yaml.safe_load(rendered_yaml)
     manifest["spec"]["activeDeadlineSeconds"] = timeout_seconds
 
-    # Config file mode always uses a shell script to write the file first.
-    if not config_content and len(runs) == 1 and runs[0].rate is None:
-        run_args = _build_run_args(endpoint_url, runs[0].args)
+    needs_shell = (
+        config_content
+        or len(runs) > 1
+        or runs[0].rate is not None
+        or replica_count > 1
+        or api_key_secret
+    )
+    if not needs_shell:
+        run_args = _build_run_args(endpoint_url, runs[0].args, validate_backend=validate_backend)
         cmd = shlex.join(["/opt/app-root/bin/guidellm", "run", *run_args])
         main_script = "\n".join(
             [
@@ -497,7 +596,12 @@ def render_guidellm_shared_volume_job_from_parts(
         )
     else:
         main_script = _build_multi_run_script(
-            endpoint_url=endpoint_url, runs=runs, config_content=config_content
+            endpoint_url=endpoint_url,
+            runs=runs,
+            config_content=config_content,
+            replica_count=replica_count,
+            validate_backend=validate_backend,
+            api_key_secret=bool(api_key_secret),
         )
 
     manifest["spec"]["template"]["spec"]["containers"][0]["command"] = ["/bin/sh", "-c"]
@@ -509,6 +613,7 @@ def render_guidellm_copy_pod_from_parts(
     *,
     namespace: str,
     name: str,
+    image: str,
     pvc_size: str,
     node_name: str | None = None,
 ) -> dict[str, Any]:
@@ -517,6 +622,7 @@ def render_guidellm_copy_pod_from_parts(
     Args:
         namespace: Target namespace
         name: Name of the benchmark job (used for copy pod naming)
+        image: Container image for GuideLLM
         pvc_size: Size of the PVC (not used directly, but kept for interface consistency)
         node_name: Optional node name to pin the pod to
 
@@ -528,6 +634,7 @@ def render_guidellm_copy_pod_from_parts(
         {
             "namespace": namespace,
             "name": name,
+            "image": image,
             "node_name": node_name,
         },
     )

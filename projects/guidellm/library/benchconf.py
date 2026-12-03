@@ -34,10 +34,27 @@ def maybe_install_custom_version(_cfg) -> None:
 
     import subprocess
     import sys
+    import tempfile
 
     spec = f"benchconf @ {custom['repo']}@{custom['version']}"
-    logger.info("Installing benchconf: %s", spec)
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", spec])
+    install_dir = Path(tempfile.mkdtemp(prefix="benchconf-"))
+    logger.info("Installing benchconf: %s into %s", spec, install_dir)
+    subprocess.check_call(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "--quiet",
+            "--force-reinstall",
+            "--target",
+            str(install_dir),
+            spec,
+        ]
+    )
+    sys.path.insert(0, str(install_dir))
+    for module_name in [m for m in sys.modules if m == "benchconf" or m.startswith("benchconf.")]:
+        del sys.modules[module_name]
 
 
 def save_version() -> None:
@@ -69,7 +86,7 @@ def resolve_config_path(benchconf_ref: str) -> Path:
 
     Args:
         benchconf_ref: Reference in ``suite/name`` format
-            (e.g. ``"llm-d/concurrent-1k-1k"``).
+            (e.g. ``"psap-inference/concurrent-1k-1k-equal"``).
 
     Returns:
         Path to the resolved YAML config file on the local filesystem.
@@ -86,7 +103,7 @@ def resolve_config_path(benchconf_ref: str) -> Path:
     if len(parts) != 2:
         raise ValueError(
             f"Invalid benchconf reference '{benchconf_ref}'. "
-            "Expected format: 'suite/name' (e.g. 'llm-d/concurrent-1k-1k')"
+            "Expected format: 'suite/name' (e.g. 'psap-inference/concurrent-1k-1k-equal')"
         )
 
     suite, name = parts

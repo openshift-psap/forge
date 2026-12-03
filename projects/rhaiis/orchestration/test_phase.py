@@ -12,6 +12,7 @@ from projects.core.library import env
 from projects.core.library.fournos_status import patch_fjob_relevant_deployments
 from projects.core.library.postprocess import create_test_metadata, run_and_postprocess
 from projects.rhaiis.orchestration import runtime_config
+from projects.rhaiis.postprocess.csv_dashboard import serialize_env_vars
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,24 @@ def _optional_phase_workload_keys(
     """Return workload keys eligible for optional warmup and profiling phases."""
     excluded = set(excluded_workloads)
     return [key for key in workload_keys if key not in excluded]
+
+
+def _effective_profiler_enabled(profiler_cfg: dict, workload_keys: list[str], engine: str) -> bool:
+    """Profiler runs only with vLLM and at least one workload eligible for optional phases."""
+    if not profiler_cfg.get("enabled", False) or engine != "vllm":
+        return False
+
+    from projects.core.library import config
+
+    excluded_workloads = config.project.get_config("rhaiis.optional_phase.excluded_workloads", [])
+    return bool(_optional_phase_workload_keys(workload_keys, excluded_workloads))
+
+
+def _postprocess_enabled() -> bool:
+    """Caliper postprocessing only has records to work on when the benchmark ran."""
+    from projects.core.library import config
+
+    return config.project.get_config("tests.rhaiis.run_benchmark", True)
 
 
 def _write_manifest(manifest: dict, path: Path) -> None:
@@ -48,6 +67,14 @@ def run(
     namespace: str,
     deployment_name: str | None = None,
 ) -> int:
+    from projects.core.library import config
+
+    postprocess_enabled = _postprocess_enabled()
+    if not postprocess_enabled:
+        # no Caliper-parsable artifacts are produced, so postprocessing would
+        # only fail the run; disable it before wrapping the test
+        config.project.set_config("caliper.postprocess.enabled", False)
+
     ret = run_and_postprocess(
         do_test,
         model_key=model_key,
@@ -55,6 +82,12 @@ def run(
         namespace=namespace,
         deployment_name=deployment_name,
     )
+
+    if not postprocess_enabled:
+        # no postprocessing ran, so any *__postprocessing directory in the
+        # artifact tree is stale — don't sync it to the consolidated dashboard
+        logger.info("Postprocessing was skipped: not syncing the dashboard CSV")
+        return ret
 
     try:
         _sync_postprocessed_dashboard_csv(model_key, workload_keys)
@@ -98,7 +131,7 @@ def _run_test(
     cluster_tag = _cfg.project.get_config("rhaiis.cluster_tag", "")
     accelerator_key = f"{gpu_type}_{cluster_tag}".upper() if cluster_tag else gpu_type.upper()
     deploy_cfg = runtime_config.get_deploy_config()
-    benchmark_cfg = runtime_config.get_benchmark_config()
+    benchmark_cfg = runtime_config.get_benchmark_config(model_key)
 
     if not deployment_name:
         base_name = runtime_config.derive_deployment_name(model_cfg["hf_model_id"])
@@ -179,7 +212,9 @@ def _run_test(
     optional_phase_workload_keys = _optional_phase_workload_keys(
         workload_keys, excluded_optional_phase_workloads
     )
-    profiler_enabled = profiler_requested and bool(optional_phase_workload_keys)
+    profiler_enabled = _effective_profiler_enabled(profiler_cfg, workload_keys, engine)
+    if profiler_requested and engine != "vllm":
+        logger.warning("Profiler is only supported with vLLM engine, skipping profiler")
     skipped_optional_phase_workloads = [
         key for key in workload_keys if key not in optional_phase_workload_keys
     ]
@@ -201,7 +236,7 @@ def _run_test(
                 model_cfg,
                 accelerator_key,
                 engine_args,
-                run_uuid=run_uuid,
+                run_uuid=_cfg.project.get_config("ci_job.fjob_name", ""),
                 restrict_profiles=workload_keys or None,
             )
         except Exception:
@@ -218,13 +253,10 @@ def _run_test(
             "deployment_uuid": run_uuid,
         }
         profiler_ranges = None
-        if profiler_enabled and engine == "vllm":
+        if profiler_enabled:
             isvc_labels["vllm-profiler/enabled"] = "true"
             profiler_ranges = profiler_cfg["ranges"]
             logger.info("Enabling PyTorch profiler for forward-pass range %s", profiler_ranges)
-        elif profiler_enabled and engine != "vllm":
-            logger.warning("Profiler is only supported with vLLM engine, skipping profiler")
-            profiler_enabled = False
 
         logger.info("Deploying %s to %s/%s", model_cfg["hf_model_id"], namespace, deployment_name)
         ea = engine_args or {}
@@ -261,6 +293,7 @@ def _run_test(
             model_id=model_cfg["hf_model_id"],
             service_account_name=deploy_cfg.get("service_account_name", ""),
             supplemental_groups=deploy_cfg.get("supplemental_groups"),
+            node_selector=deploy_cfg.get("node_selector"),
             labels=isvc_labels,
             profiler_ranges=profiler_ranges,
         )
@@ -326,13 +359,36 @@ def _run_test(
             )
             if profiler_enabled and wl_key in optional_phase_workload_keys:
                 logger.info("Running profiler for workload=%s", wl_key)
-                _run_profiler_step(**step_kwargs)
+                try:
+                    trace_files = _run_profiler_step(**step_kwargs)
+                    upload_result = _upload_profiler_traces(
+                        model_cfg,
+                        gpu_type,
+                        engine_args,
+                        profiler_cfg,
+                        trace_files=trace_files,
+                    )
+                    if not upload_result.get("dry_run"):
+                        for trace_file in trace_files:
+                            trace_file.unlink()
+                        logger.info("Removed local profiler traces after verified S3 upload")
+                except Exception:
+                    logger.exception("Profiler phase failed for workload=%s", wl_key)
+                    _warnings.append(f"Profiler phase failed for {wl_key}")
+                    from projects.core.library.ci import add_notification_file
+
+                    if not add_notification_file(
+                        f"profiler-{wl_key}-failed",
+                        f"Profiler trace collection or upload failed for {wl_key}. "
+                        "The pipeline will continue to the benchmark phase where enabled; "
+                        "see the test logs.",
+                    ):
+                        logger.error(
+                            "Could not create profiler failure notification for %s", wl_key
+                        )
             elif warmup_enabled and wl_key in optional_phase_workload_keys:
                 logger.info("Running warmup for workload=%s", wl_key)
                 _run_warmup_step(**step_kwargs)
-
-        if profiler_enabled:
-            _upload_profiler_traces(model_cfg, gpu_type, engine_args, profiler_cfg)
 
         # Phase 2: benchmark + post-processing for ALL workloads
         trtllm_cfg = runtime_config.get_trtllm_config() if engine == "trtllm" else None
@@ -346,6 +402,7 @@ def _run_test(
                 gpu_type=gpu_type,
                 serving_image=serving_image,
                 engine_args=engine_args,
+                env_vars=env_vars,
                 benchmark_cfg=benchmark_cfg,
                 deployment_name=deployment_name,
                 namespace=namespace,
@@ -356,6 +413,25 @@ def _run_test(
                 cluster_tag=cluster_tag,
                 trtllm_config=trtllm_cfg,
             )
+
+        if not run_benchmark:
+            # one comparison for the whole run, not one per workload
+            logger.info(
+                "run_benchmark=false: comparing existing S3 data for workloads %s", workload_keys
+            )
+            try:
+                from projects.rhaiis.orchestration.analysis import run_standalone_analysis
+
+                run_standalone_analysis(
+                    model_cfg,
+                    accelerator_key,
+                    engine_args,
+                    run_uuid=config.project.get_config("ci_job.fjob_name", ""),
+                    restrict_profiles=workload_keys,
+                )
+            except Exception:
+                logger.warning("Standalone analysis failed", exc_info=True)
+                _warnings.append("Standalone analysis failed")
 
         try:
             first_workload = runtime_config.get_workload(workload_keys[0])
@@ -407,6 +483,7 @@ def _run_workload_benchmark(
     gpu_type: str,
     serving_image: str,
     engine_args: dict,
+    env_vars: dict[str, object],
     benchmark_cfg: dict,
     deployment_name: str,
     namespace: str,
@@ -429,6 +506,7 @@ def _run_workload_benchmark(
     rates = workload.get("rates", [1])
     max_seconds = workload.get("max_seconds", 180)
     rampup = workload.get("rampup")
+    warmup = workload.get("warmup")
 
     from projects.core.library import config
     from projects.guidellm.toolbox.run_guidellm_benchmark.main import (
@@ -450,27 +528,13 @@ def _run_workload_benchmark(
             accelerator_chip=gpu_type.upper(),
             run_uuid=run_uuid,
             trtllm_config=trtllm_config,
+            env_vars=env_vars,
         )
 
         if not run_benchmark:
             logger.info("run_benchmark=false, skipping main benchmark")
-            try:
-                from projects.rhaiis.orchestration.analysis import run_standalone_analysis
-
-                run_standalone_analysis(
-                    model_cfg,
-                    accelerator_key,
-                    engine_args,
-                    run_uuid=run_uuid,
-                    restrict_profiles=[workload_key],
-                )
-            except Exception:
-                logger.warning("Standalone analysis failed", exc_info=True)
-                _warnings.append(f"Standalone analysis failed for {workload_key}")
         else:
             logger.info("Running benchmark at rates=%s for workload=%s", rates, workload_key)
-
-            benchmark_image = benchmark_cfg.get("image", "ghcr.io/vllm-project/guidellm:v0.7.4")
 
             guidellm_args = runtime_config.build_guidellm_args(
                 benchmark_cfg=benchmark_cfg,
@@ -479,13 +543,14 @@ def _run_workload_benchmark(
                 rates=rates,
                 max_seconds=max_seconds,
                 rampup=rampup,
+                warmup=warmup,
             )
 
             run_guidellm_benchmark(
                 endpoint_url=f"{endpoint_url}/v1",
                 name=_guidellm_job_name("guidellm-bench", workload_key, deployment_name),
                 namespace=namespace,
-                image=benchmark_image,
+                image=benchmark_cfg.get("image"),
                 timeout=benchmark_timeout,
                 pvc_size=benchmark_cfg.get("pvc_size", "5Gi"),
                 guidellm_args=guidellm_args,
@@ -507,6 +572,7 @@ def _create_test_labels(
     accelerator_chip: str = "",
     run_uuid: str = "",
     trtllm_config: dict | None = None,
+    env_vars: dict[str, object] | None = None,
 ) -> None:
     _, image_tag = runtime_config.split_image_tag(serving_image) if serving_image else ("", "")
     parts = [f"{k}: {v}" for k, v in engine_args.items()]
@@ -532,6 +598,7 @@ def _create_test_labels(
         "image_tag": image_tag,
         "cluster_tag": cluster_tag,
         "runtime_args": runtime_args,
+        "env_vars": serialize_env_vars(env_vars),
         "run_uuid": run_uuid,
     }
 
@@ -539,7 +606,10 @@ def _create_test_labels(
         env.ARTIFACT_DIR,
         labels,
     )
-    logger.info("Created test labels: %s", labels)
+    logger.info(
+        "Created test labels: %s",
+        {key: value for key, value in labels.items() if key != "env_vars"},
+    )
 
 
 def _set_mlflow_metadata(
@@ -558,7 +628,7 @@ def _set_mlflow_metadata(
     from projects.core.library import config
 
     image_name, image_tag = runtime_config.split_image_tag(serving_image)
-    guidellm_image = benchmark_cfg.get("image", "ghcr.io/vllm-project/guidellm:v0.7.4")
+    guidellm_image = benchmark_cfg.get("image")
     benchmark_args = benchmark_cfg.get("args", {})
     tp = (
         engine_args.get("tensor-parallel-size")
@@ -583,6 +653,8 @@ def _set_mlflow_metadata(
         "deployment_name": deployment_name,
     }
     for key, value in benchmark_args.items():
+        if value is None:
+            continue
         tags[f"guidellm_{key}"] = str(value)
 
     config.project.set_config("caliper.export.backend.mlflow.config.tags", tags)
@@ -590,20 +662,17 @@ def _set_mlflow_metadata(
 
 
 def _sync_postprocessed_dashboard_csv(model_key: str, workload_keys: list[str]) -> None:
-    """Find the dashboard CSV generated by Caliper dashboard_csv and sync to S3."""
+    """Find the dashboard CSV generated by Caliper dashboard_csv, sync to S3 if enabled, and run regression check."""
     from pathlib import Path
 
     from projects.core.library import config
 
-    csv_dashboard_cfg = config.project.get_config("caliper.postprocess.csv_dashboard", {})
-    if not csv_dashboard_cfg or not csv_dashboard_cfg.get("enabled", False):
-        logger.info("Dashboard CSV S3 sync not enabled")
-        return
-
-    # Find the CSV produced by the dashboard_csv step in the postprocessing directory
+    # Always locate the CSV — Caliper generates it regardless of S3 sync setting.
     postprocess_dirs = sorted(Path(env.ARTIFACT_DIR).glob("*__postprocessing"))
     if not postprocess_dirs:
-        logger.info("No postprocessing directory found, skipping dashboard CSV sync")
+        logger.info(
+            "No postprocessing directory found, skipping dashboard CSV sync and regression check"
+        )
         return
 
     dashboard_csv_output = config.project.get_config(
@@ -611,30 +680,44 @@ def _sync_postprocessed_dashboard_csv(model_key: str, workload_keys: list[str]) 
     )
     csv_path = postprocess_dirs[-1] / dashboard_csv_output
     if not csv_path.exists():
-        logger.info("Dashboard CSV not found at %s, skipping sync", csv_path)
+        logger.info("Dashboard CSV not found at %s, skipping", csv_path)
         return
 
-    logger.info("Found postprocessed dashboard CSV: %s", csv_path)
+    # S3 sync — only when csv_dashboard.enabled is true.
+    csv_dashboard_cfg = config.project.get_config("caliper.postprocess.csv_dashboard", {})
+    if csv_dashboard_cfg and csv_dashboard_cfg.get("enabled", False):
+        logger.info("Found postprocessed dashboard CSV: %s", csv_path)
 
-    from projects.rhaiis.postprocess.s3_dashboard import sync_csv_to_s3
+        from projects.rhaiis.postprocess.s3_dashboard import sync_csv_to_s3
 
-    s3_cfg = config.project.get_config("rhaiis.s3", {})
-    sync_result = sync_csv_to_s3(
-        csv_path,
-        s3_bucket=s3_cfg.get("bucket", ""),
-        s3_key=csv_dashboard_cfg.get("s3_key", ""),
-        vault_name=s3_cfg.get("vault", ""),
-        credentials_file=s3_cfg.get("credentials_file", "aws.credentials"),
-        dry_run=config.project.get_config("caliper.export.dry_run", False),
-    )
-    logger.info("Dashboard CSV sync result: %s", sync_result)
+        s3_cfg = config.project.get_config("rhaiis.s3", {})
+        sync_result = sync_csv_to_s3(
+            csv_path,
+            s3_bucket=s3_cfg.get("bucket", ""),
+            s3_key=csv_dashboard_cfg.get("s3_key", ""),
+            vault_name=s3_cfg.get("vault", ""),
+            credentials_file=s3_cfg.get("credentials_file", "aws.credentials"),
+            dry_run=config.project.get_config("caliper.export.dry_run", False),
+        )
+        logger.info("Dashboard CSV sync result: %s", sync_result)
+    else:
+        logger.info("Dashboard CSV S3 sync not enabled")
 
+    # Regression check — runs regardless of csv_dashboard.enabled, except for
+    # standalone-only runs, where run_standalone_analysis already owns it.
     version = config.project.get_config("tests.rhaiis.version", "")
     compare_version = config.project.get_config("tests.rhaiis.compare_version", "")
+
+    if not config.project.get_config("tests.rhaiis.run_benchmark", True):
+        logger.info(
+            "run_benchmark=false: standalone analysis owns the regression check, skipping here"
+        )
+        return
 
     if compare_version and version:
         model_cfg = runtime_config.get_model(model_key)
         accelerator = runtime_config.get_accelerator()
+        gpu_type = runtime_config.get_gpu_type(accelerator) or accelerator
         engine = runtime_config.get_engine()
         engine_defaults = runtime_config.get_engine_args(engine)
         first_workload = runtime_config.get_workload(workload_keys[0])
@@ -647,14 +730,10 @@ def _sync_postprocessed_dashboard_csv(model_key: str, workload_keys: list[str]) 
             compare_version,
             version,
             model_cfg,
-            accelerator,
-            run_uuid=(
-                config.project.get_config("tests.rhaiis.run_uuid", "", warn=False)
-                or os.environ.get("FJOB_NAME", "")
-            ),
+            gpu_type.upper(),
+            run_uuid=config.project.get_config("ci_job.fjob_name", ""),
             engine_args=ea,
         )
-        return
 
 
 def _upload_predictor_log(run_uuid: str) -> None:
@@ -720,7 +799,7 @@ def _run_warmup_step(
             endpoint_url=f"{endpoint_url}/v1",
             name=_guidellm_job_name("guidellm-warmup", workload_key, deployment_name),
             namespace=namespace,
-            image=benchmark_cfg.get("image", "ghcr.io/vllm-project/guidellm:v0.7.4"),
+            image=benchmark_cfg.get("image"),
             timeout=benchmark_timeout,
             pvc_size=benchmark_cfg.get("pvc_size", "5Gi"),
             guidellm_args=guidellm_args,
@@ -742,14 +821,14 @@ def _run_profiler_step(
     workload: dict,
     workload_key: str,
     benchmark_timeout: int,
-) -> None:
+) -> list[Path]:
     """Run profiler-gated benchmarks: verify prereqs → enable gate → benchmark → disable gate → copy traces."""
     from projects.guidellm.toolbox.run_guidellm_benchmark.main import (
         run as run_guidellm_benchmark,
     )
-    from projects.rhaiis.toolbox.copy_profiler_traces.main import run as copy_profiler_traces
-    from projects.rhaiis.toolbox.enable_profiler_gate.main import run as enable_profiler_gate
-    from projects.rhaiis.toolbox.verify_profiler_prereqs.main import run as verify_profiler_prereqs
+    from projects.kserve.toolbox.copy_profiler_traces.main import run as copy_profiler_traces
+    from projects.kserve.toolbox.enable_profiler_gate.main import run as enable_profiler_gate
+    from projects.kserve.toolbox.verify_profiler_prereqs.main import run as verify_profiler_prereqs
 
     logger.info("Verifying profiler prerequisites")
     verify_profiler_prereqs(namespace=namespace)
@@ -767,7 +846,7 @@ def _run_profiler_step(
 
         gate_value = label if isinstance(label, str) else str(label)
         enable_profiler_gate(
-            name=deployment_name,
+            pod_selector=f"serving.kserve.io/inferenceservice={deployment_name}",
             namespace=namespace,
             gate_value=gate_value,
             clear_traces=label_index == 0,
@@ -787,7 +866,7 @@ def _run_profiler_step(
                 endpoint_url=f"{endpoint_url}/v1",
                 name=_guidellm_job_name("guidellm-profiler", workload_key, deployment_name),
                 namespace=namespace,
-                image=benchmark_cfg.get("image", "ghcr.io/vllm-project/guidellm:v0.7.4"),
+                image=benchmark_cfg.get("image"),
                 timeout=benchmark_timeout,
                 pvc_size=benchmark_cfg.get("pvc_size", "5Gi"),
                 guidellm_args=guidellm_args,
@@ -796,13 +875,18 @@ def _run_profiler_step(
             )
         finally:
             enable_profiler_gate(
-                name=deployment_name,
+                pod_selector=f"serving.kserve.io/inferenceservice={deployment_name}",
                 namespace=namespace,
                 disable=True,
             )
 
     logger.info("Copying profiler traces from pod")
-    copy_profiler_traces(name=deployment_name, namespace=namespace)
+    copy_result = copy_profiler_traces(
+        pod_selector=f"serving.kserve.io/inferenceservice={deployment_name}",
+        namespace=namespace,
+        transfer_timeout_seconds=profiler_cfg.get("transfer_timeout_seconds", 300),
+    )
+    return [Path(path) for path in copy_result.copied_traces]
 
 
 def _derive_profiler_label(workload: dict) -> str:
@@ -838,18 +922,14 @@ def _upload_profiler_traces(
     accelerator: str,
     engine_args: dict,
     profiler_cfg: dict,
-) -> None:
-    from pathlib import Path
-
+    *,
+    trace_files: list[Path],
+) -> dict:
     from projects.core.library import config
     from projects.rhaiis.postprocess.s3_dashboard import (
-        select_rank0_profiler_traces,
         upload_profiler_traces_to_s3,
     )
 
-    trace_files = select_rank0_profiler_traces(
-        Path(env.ARTIFACT_DIR).glob("*__copy_profiler_traces/artifacts/traces/trace_*")
-    )
     if not trace_files:
         raise RuntimeError("No rank-0 profiler traces found to upload")
 
@@ -891,6 +971,7 @@ def _upload_profiler_traces(
             f"Profiler trace upload incomplete: {result.get('uploaded', 0)} "
             f"of {len(trace_files)} files uploaded"
         )
+    return result
 
 
 def _update_fjob_inference_reference(job_name: str, namespace: str, reference: dict | None) -> None:

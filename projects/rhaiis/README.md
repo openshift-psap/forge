@@ -69,7 +69,7 @@ Key sections:
 | `rhaiis.engines.trtllm.trtllm_config` | TRT-LLM server config (KV cache, CUDA graphs, MoE) |
 | `rhaiis.deploy` | Deploy settings (replicas, CPU/memory, image_pull_secrets list, storage) |
 | `rhaiis.s3` | S3 bucket, vault, and credentials for dashboard CSV and profiler trace uploads |
-| `rhaiis.agent_analysis` | Optional regression analysis using the PSAP agent, including its selected model |
+| `rhaiis.agent_analysis` | Optional regression and improvement analysis using the PSAP agent, including its selected model |
 | `rhaiis.warmup` | Warmup benchmark settings applied before each selected workload |
 | `rhaiis.profiler` | PyTorch profiler settings (enable, S3 prefix, rates, labels) |
 | `models` | Model definitions (hf_model_id, per-model `vllm_args` overrides) |
@@ -284,13 +284,17 @@ Available configOverrides:
 | `rhaiis.deploy.storage_pvc` | PVC name for model storage |
 | `rhaiis.deploy.replicas` | Number of predictor replicas |
 | `rhaiis.deploy.memory_request` | Memory request for predictor (e.g. `256Gi` for TRT-LLM) |
+| `rhaiis.deploy.node_selector` | Node selector for predictor pods (e.g. `{kubernetes.io/hostname: my-gpu-node}`) |
 | `rhaiis.engines.vllm.args.*` | vLLM CLI args (e.g. `tensor-parallel-size`, `gpu-memory-utilization`) |
 | `rhaiis.engines.sglang.args.*` | SGLang CLI args (e.g. `tp-size`, `mem-fraction-static`, `context-length`) |
 | `rhaiis.engines.trtllm.args.*` | TRT-LLM CLI args (e.g. `tp_size`, `ep_size`, `max_batch_size`) |
 | `rhaiis.engines.trtllm.trtllm_config.*` | TRT-LLM server config (kv_cache, cuda_graph, moe) |
 | `rhaiis.profiler.enabled` | Enable PyTorch profiler |
 | `rhaiis.profiler.ranges` | vLLM forward-pass range to capture (default: `500-503`) |
-| `rhaiis.agent_analysis.enabled` | Enable AI agent regression analysis |
+| `rhaiis.profiler.transfer_timeout_seconds` | Timeout for each rank-0 trace transfer (default: `300`) |
+| `rhaiis.agent_analysis.enabled` | Enable AI agent regression and improvement analysis |
+| `rhaiis.agent_analysis.model` | Model for the analysis and PR follow-up (default: `gemini-4-neon`) |
+| `rhaiis.agent_analysis.thinking_level` | Thinking level for both requests when using Gemini 4 Neon or Argon. Set `low`, `medium`, or `high` (default), or `null` to use Google's model default. |
 | `caliper.postprocess.csv_dashboard.enabled` | Enable dashboard CSV S3 sync |
 | `benchmarks.guidellm.timeout` | Benchmark timeout in seconds |
 | `benchmarks.guidellm.hf_token_secret` | K8s secret name for HF_TOKEN (omit to skip) |
@@ -439,7 +443,7 @@ Pipeline events are reported to Slack via the topsail bot:
   infrastructure errors). Includes error details, model, accelerator, TP, version,
   and job ID.
 - **Warning alerts**: Sent when the pipeline completes with non-critical warnings
-  (e.g. profiler trace upload failed, predictor log upload failed).
+  (e.g. predictor log upload failed).
 - **Regression alerts**: Sent when regression analysis detects performance changes,
   with a link to the dashboard filtered by the relevant configuration.
 
@@ -455,8 +459,15 @@ before the main benchmarks:
 2. Enable the profiler gate with a workload-specific label (e.g. `isl1000_osl1000`)
 3. Run a GuideLLM benchmark at the configured profiler rates
 4. Disable the profiler gate
-5. Copy Chrome trace JSON files from the vLLM pod
-6. Upload traces to S3 organized by accelerator/model/TP/version/profile
+5. Copy only rank-0 Chrome traces as plain JSON, retrying interrupted transfers
+   and checking each trace against the source SHA-256 before publishing it.
+   Already-compressed pod traces are decoded to JSON after verification.
+6. Upload each workload's verified `.json` traces to S3 under
+   accelerator/model/TP/version/profile, then remove the local copies
+
+If profiler collection or upload still fails, Forge records a visible profiler
+failure and continues to the main benchmarks. The final test status remains
+failed; missing profiler data is never treated as a successful run.
 
 Traces are viewable in `chrome://tracing` or Perfetto UI.
 

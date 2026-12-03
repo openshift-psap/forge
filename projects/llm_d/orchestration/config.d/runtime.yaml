@@ -1,9 +1,12 @@
 selected_preset: null
 model_name: Qwen/Qwen3-0.6B
+model_topology: null
+model_vllm_args: {}
 deployment_profile: approximate-prefix-cache
 smoke_request_key: default
 benchmark_key: short
 job_name: null
+run_uuid: null # shared by all the tests of the job, generated when not set
 namespace: forge-llm-d
 kserve:
   dry_run: false
@@ -17,6 +20,7 @@ kueue:
   local_queue_manifest: manifests/kueue-localqueue.yaml
   disable_above_n_gpus: null
 router:
+  peak_prefill_throughput: null
   template:
     file: manifests/scheduler_config/__router_template__.yaml
     placeholder: __ENDPOINT_PICKER_CONFIG__

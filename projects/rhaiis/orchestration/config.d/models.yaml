@@ -364,6 +364,12 @@ qwen3-8-27b-int4:
   vllm_args:
     tensor-parallel-size: 1
 
+qwen3-8-27b-mxfp4:
+  name: Qwen3.8-27B-MXFP4
+  hf_model_id: RedHatAI/Qwen3.8-27B-MXFP4
+  vllm_args:
+    tensor-parallel-size: 1
+
 qwen3-8-27b-nvfp4:
   name: Qwen3.8-27B-NVFP4
   hf_model_id: RedHatAI/Qwen3.8-27B-NVFP4
@@ -384,6 +390,10 @@ gpt-oss-120b:
   hf_model_id: openai/gpt-oss-120b
   vllm_args:
     tensor-parallel-size: 1
+  benchmarks:
+    guidellm:
+      args:
+        request_type: /v1/completions
 
 gpt-oss-120b-fp8:
   name: GPT-OSS-120B-FP8
@@ -396,6 +406,10 @@ gpt-oss-20b:
   hf_model_id: openai/gpt-oss-20b
   vllm_args:
     tensor-parallel-size: 1
+  benchmarks:
+    guidellm:
+      args:
+        request_type: /v1/completions
 
 # Nemotron 3.1 70B
 nemotron-3-1-70b:
@@ -527,6 +541,19 @@ infomaniak-translategemma-12b:
   hf_model_id: Infomaniak-AI/vllm-translategemma-12b-it
   vllm_args:
     tensor-parallel-size: 1
+    chat-template-content-format: openai
+
+# Google TranslateGemma
+google-translategemma-12b:
+  name: TranslateGemma-12B
+  hf_model_id: google/translategemma-12b-it
+  vllm_args:
+    tensor-parallel-size: 1
+    chat-template-content-format: openai
+  benchmarks:
+    guidellm:
+      args:
+        request_type: /v1/completions
 
 # DeepSeek V4 Pro
 deepseek-v4-pro:

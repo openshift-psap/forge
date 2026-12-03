@@ -14,8 +14,8 @@ import click
 
 from projects.caliper.orchestration.export import ensure_mlflow_destination_marker
 from projects.caliper.orchestration.postprocess_outcome import TestPhaseOutcome
-from projects.core.agentic.config_review import trigger_config_review_for_ci
-from projects.core.agentic.on_failure import agent_review_on_failure
+from projects.core.agentic_review.config_review import trigger_config_review_for_ci
+from projects.core.agentic_review.failure_review import agent_review_on_failure
 from projects.core.ci_entrypoint.fournos_resolve import create_fournos_resolve_entrypoint
 from projects.core.library import ci as ci_lib
 from projects.core.library import config, env, run, vault
@@ -27,7 +27,8 @@ from projects.core.library.export import (
     caliper_export_list_vaults,
 )
 from projects.core.library.postprocess import run_postprocess_after_test
-from projects.core.library.replot import caliper_replot_entrypoint
+from projects.core.orchestration.replot import caliper_replot_entrypoint
+from projects.llm_d.orchestration import dashboard_csv
 from projects.llm_d.orchestration.cleanup_phase import (
     cleanup_operators,
 )
@@ -61,6 +62,8 @@ def init_vaults_for_phase(phase: str):
     extra_mandatory = []
     if phase == "prepare":
         extra_mandatory.extend(rhoai_list_mandatory_vaults())
+    elif phase == "test":
+        extra_mandatory.extend(dashboard_csv.list_vaults())
 
     vault.phase_vault_init(phase, extra_mandatory=(extra_mandatory or None))
 
@@ -90,11 +93,9 @@ def main(ctx, preset):
     """LLM-D Project CI Operations for FORGE."""
     ctx.ensure_object(types.SimpleNamespace)
 
-    presets_list = list(preset)
-    if presets_list and "," in presets_list[0]:
-        lst = presets_list.pop(0)
-        presets_list = lst.split(",") + presets_list
+    presets_list = [p for item in preset for p in item.split(",")]
 
+    if presets_list:
         logger.info(f"Setting preset configuration from CLI: {presets_list}")
 
     init(presets_list)
@@ -106,7 +107,7 @@ def main(ctx, preset):
     init_vaults_for_phase(ctx.invoked_subcommand)
     ensure_mlflow_destination_marker()
 
-    if ctx.invoked_subcommand != "export-artifacts":
+    if ctx.invoked_subcommand not in ("export-artifacts", "replot"):
         ensure_kubeconfig_works()
 
 
@@ -126,6 +127,16 @@ def prepare(ctx) -> int:
 def preflight(ctx) -> int:
     """Preflight check phase - Validate required CRDs exist before testing."""
     return preflight_toolbox_run()
+
+
+def _sync_dashboard_csv() -> None:
+    try:
+        dashboard_csv.sync_dashboard_csv(dashboard_csv.find_dashboard_csv())
+    except Exception as e:
+        ci_lib.add_notification_file(
+            "DASHBOARD_CSV_SYNC_FAILED", f"Could not append the results to the dashboard CSV: {e}"
+        )
+        raise
 
 
 @main.command()
@@ -160,6 +171,10 @@ def test(ctx) -> int:
         if status is None or not status.get("success", False):
             if max_exit_code == 0:
                 max_exit_code = 1  # Set exit code to 1 if post-processing failed but tests passed
+
+        # Only results of fully successful test runs go to the dashboard
+        if max_exit_code == 0 and dashboard_csv.is_enabled():
+            _sync_dashboard_csv()
 
     except Exception as e:
         exit_msg = f"Test failed: {e}"
@@ -224,6 +239,7 @@ main.add_command(
             caliper_export_list_vaults,
             caliper_export_list_optional_vaults,
             caliper_agentic_list_vaults,
+            dashboard_csv.list_vaults,
         ],
         spec_resolver_func=_resolve_spec_defaults,
     )

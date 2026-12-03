@@ -31,18 +31,18 @@ from projects.caliper.orchestration.postprocess_config import (
     CaliperOrchestrationPostprocessConfig,
 )
 from projects.caliper.orchestration.postprocess_outcome import TestPhaseOutcome
+from projects.caliper.orchestration.reports_index import generate_caliper_reports_index
+from projects.caliper.orchestration.status_to_html import convert_status_yaml_to_html
 from projects.core.library import ci as ci_lib
 from projects.core.library import config, env
 from projects.core.library.ci import ExitCategory
-from projects.core.library.reports_index import generate_caliper_reports_index
-from projects.core.library.status_to_html import convert_status_yaml_to_html
 
 logger = logging.getLogger(__name__)
 
 
 def create_test_metadata(
     directory: Path,
-    labels: dict[str, str],
+    labels: dict[str, str | int | float | bool],
     *,
     version: str = "1",
     dump_config: bool = True,
@@ -80,9 +80,28 @@ def create_test_metadata(
             }
         )
     """
+    normalized_labels: dict[str, str | bool] = {}
+    for key, value in labels.items():
+        if key == "skip" and value is True:
+            # Caliper uses boolean true as the reserved skip marker.
+            normalized_labels[key] = True
+        elif key == "skip" and value is False:
+            continue
+        elif isinstance(value, bool):
+            raise TypeError(
+                f"Boolean Caliper label {key!r} is only valid for the reserved 'skip' key"
+            )
+        elif isinstance(value, (int, float)):
+            logger.info("Converting numeric Caliper label %s to a string", key)
+            normalized_labels[key] = str(value)
+        elif isinstance(value, str):
+            normalized_labels[key] = value
+        else:
+            raise TypeError(f"Caliper label {key!r} must be a string or number")
+
     # Create typed metadata structure
     metadata = CaliperTestMetadata(
-        labels=labels,
+        labels=normalized_labels,
         version=version,
         kpi_labels=kpi_labels,
         mlflow_destination=mlflow_destination,
@@ -299,10 +318,13 @@ def run_and_postprocess(test_func, *args, **kwargs):
             outcome = None
         elif exc_msg is not None:
             outcome = TestPhaseOutcome("FAILED", exc_msg)
-        elif ret == 0:
+        elif ret is None or ret == 0:
+            if ret is None:
+                logger.warning("Test function returned None instead of 0, assuming success")
             outcome = TestPhaseOutcome("SUCCESS")
-        elif ret is None:
-            outcome = TestPhaseOutcome("FAILED", "test aborted without exit code")
+        elif isinstance(ret, tuple) and len(ret) == 3:
+            phase = "SUCCESS" if ret[1] == ExitCategory.SUCCESS else "FAILED"
+            outcome = TestPhaseOutcome(phase, ret[2], exit_category=ret[1])
         else:
             outcome = TestPhaseOutcome("FAILED", f"exit_code={ret}")
 

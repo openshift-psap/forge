@@ -1,7 +1,10 @@
+import contextlib
 import logging
+import sys
+from datetime import UTC, datetime
 
-from projects.ag_praxis.toolbox.deploy_praxis import main as deploy_praxis_command
 from projects.core.library import config, env
+from projects.core.library.ci import ExitCategory
 from projects.core.library.postprocess import (
     create_test_metadata,
     run_and_postprocess,
@@ -11,25 +14,25 @@ from projects.core.library.postprocess import (
 
 logger = logging.getLogger(__name__)
 
-SIM_LLMISVC_NAME = "sim-llm"
-SIM_MODEL_NAME = "simulated-llama-3"
 
-
-def test_maas():
-    from projects.ag_praxis.toolbox.maas_sim_test import main as maas_sim_test_command
-
-    maas_sim_test_command.run(action="status")
-    maas_sim_test_command.run(action="cleanup")
-    maas_sim_test_command.run(action="deploy")
-    maas_sim_test_command.run(action="status")
-    maas_sim_test_command.run(action="test")
-    maas_sim_test_command.run(action="cleanup")
-    maas_sim_test_command.run(action="status")
+def _sim_served_model_names():
+    """Return the list of served model names from config."""
+    sim_cfg = config.project.get_config("platform.sim")
+    return sim_cfg.get("served_model_names", [sim_cfg["model_name"]])
 
 
 def test():
-    """Main test function that wraps do_test() with outcome postprocessing."""
+    """Main test function that wraps do_test_praxis() with outcome postprocessing."""
     return run_and_postprocess(do_test_praxis)
+
+
+def _configure_matrix_visualization(matrix_config: dict) -> None:
+    """Populate caliper plugin_settings from matrix visualization config."""
+    viz = matrix_config.get("visualization", {})
+    if not viz:
+        return
+
+    config.project.set_config("caliper.postprocess.visualize.plugin_settings", dict(viz))
 
 
 def _resolve_benchmark_config(benchmark_key: str) -> dict:
@@ -49,6 +52,7 @@ def _resolve_benchmark_config(benchmark_key: str) -> dict:
         "timeout_seconds",
         "fs_group",
         "use_pvc",
+        "replica_count",
     ):
         if key in workloads and key not in benchmark:
             benchmark[key] = workloads[key]
@@ -63,7 +67,9 @@ def _resolve_benchmark_config(benchmark_key: str) -> dict:
     return benchmark
 
 
-def _execute_benchmark(test_namespace, endpoint_url, benchmark, artifact_suffix):
+def _execute_benchmark(
+    test_namespace, endpoint_url, benchmark, artifact_suffix, api_key_file_path=None, ep_name=None
+):
     """Run a resolved benchmark config."""
     from projects.guidellm.library import benchconf as benchconf_lib
     from projects.guidellm.toolbox.run_guidellm_benchmark import build_guidellm_args
@@ -80,9 +86,13 @@ def _execute_benchmark(test_namespace, endpoint_url, benchmark, artifact_suffix)
 
     guidellm_args = build_guidellm_args(benchmark)
 
+    job_name = benchmark.get("job_name")
+    if ep_name:
+        job_name = f"{job_name}-{ep_name.replace('/', '-')}"
+
     run_guidellm_benchmark_command.run(
         endpoint_url=endpoint_url,
-        name=benchmark.get("job_name"),
+        name=job_name,
         namespace=test_namespace,
         image=benchmark.get("image"),
         timeout=benchmark.get("timeout_seconds"),
@@ -92,14 +102,30 @@ def _execute_benchmark(test_namespace, endpoint_url, benchmark, artifact_suffix)
         config_path=config_path,
         fs_group=benchmark.get("fs_group"),
         use_pvc=benchmark.get("use_pvc"),
+        replica_count=_validated_replica_count(benchmark),
         artifact_dirname_suffix=artifact_suffix,
+        api_key_file_path=api_key_file_path,
+        validate_backend=config.project.get_config("workloads.validate_backend"),
+        keep_full_benchmark_file=config.project.get_config("workloads.keep_full_benchmark_file"),
+        drop_request_details=config.project.get_config("workloads.drop_request_details"),
     )
 
 
-def _run_guidellm_benchmark(test_namespace, endpoint_url, benchmark_key):
-    """Resolve a named benchmark and run it."""
-    benchmark = _resolve_benchmark_config(benchmark_key)
-    _execute_benchmark(test_namespace, endpoint_url, benchmark, benchmark_key)
+def _run_guidellm_warmup(
+    test_namespace, endpoint_url, benchmark_key, ep_name=None, api_key_file_path=None
+):
+    """Resolve a named warmup benchmark and run it."""
+
+    with env.NextArtifactDir("benchmark"):
+        benchmark = _resolve_benchmark_config(benchmark_key)
+        _execute_benchmark(
+            test_namespace,
+            endpoint_url,
+            benchmark,
+            benchmark_key,
+            api_key_file_path=api_key_file_path,
+            ep_name=ep_name,
+        )
 
 
 def _build_benchmark_config(payload_name, sweep_name):
@@ -118,7 +144,14 @@ def _build_benchmark_config(payload_name, sweep_name):
     if sweep is None:
         raise ValueError(f"Unknown sweep: {sweep_name!r}. Valid: {list(sweeps)}")
 
-    duration = workloads.get("duration", 180)
+    # Number of requests each stream issues before the level completes. Unlike
+    # a max_duration constraint, max_requests lets every request run fully
+    # through, so no in-flight stream is cancelled at level end (cancellation
+    # bursts trigger the 404 race in the sim's fasthttp server). The trailing
+    # drain period is occluded from the metrics via the profile cooldown.
+    requests_per_stream = payload.get(
+        "requests_per_stream", workloads.get("requests_per_stream", 36)
+    )
 
     benchmark = {}
     for key in (
@@ -129,16 +162,20 @@ def _build_benchmark_config(payload_name, sweep_name):
         "timeout_seconds",
         "fs_group",
         "use_pvc",
+        "replica_count",
     ):
         if key in workloads:
             benchmark[key] = workloads[key]
 
+    model_name = config.project.get_config("platform.sim.model_name")
+
     workload_args = dict(workloads.get("args", {}))
     workload_args.update(
         {
+            "model": model_name,
             "profile": "kind=concurrent,streams={rate}",
             "data": f"kind=synthetic_text,prompt_tokens={payload['prompt_tokens']},output_tokens={payload['output_tokens']}",
-            "constraint": f"kind=max_duration,seconds={duration}",
+            "constraint": f"kind=max_requests,count={{{requests_per_stream}*rate}}",
         }
     )
     benchmark["args"] = workload_args
@@ -157,10 +194,19 @@ def _write_benchmark_dry_run(endpoint_url):
     sweep_name = config.project.get_config("test.sweep")
     benchmark = _build_benchmark_config(payload_name, sweep_name)
 
+    replica_count = _validated_replica_count(benchmark)
+    replica_scaling = []
+    for rate in benchmark.get("rate", []):
+        per_replica_rate = round(rate / replica_count)
+        replica_scaling.append(
+            {"rate": rate, "replica_count": replica_count, "per_replica_rate": per_replica_rate}
+        )
+
     dry_run = {
         "payload": payload_name,
         "sweep": sweep_name,
         "endpoint_url": endpoint_url,
+        "replica_scaling": replica_scaling,
         "guidellm_args": build_guidellm_args(benchmark),
         "benchmark": benchmark,
     }
@@ -180,288 +226,739 @@ def _write_benchmark_dry_run(endpoint_url):
     logger.info("Benchmark dry-run config written to %s", dest)
 
 
-def _run_guidellm(test_namespace: str, endpoint_url: str):
+def _validated_replica_count(benchmark):
+    """Return the replica count from the benchmark config.
+
+    A missing, below-1, or non-integer value is a configuration error.
+    """
+    replica_count = benchmark.get("replica_count")
+    if replica_count is None:
+        raise ValueError("workloads.replica_count is not set: it must be an explicit integer >= 1")
+
+    if not isinstance(replica_count, int) or replica_count < 1:
+        raise ValueError(
+            f"Invalid workloads.replica_count {replica_count!r}: must be an integer >= 1"
+        )
+
+    return replica_count
+
+
+def _run_guidellm(test_namespace: str, endpoint_url: str, api_key_file_path=None, ep_name=None):
     """Run the warmup (if enabled) then the main GuideLLM benchmark."""
     if config.project.get_config("test.run_warmup"):
         warmup_key = config.project.get_config("workloads.warmup_benchmark_key")
         if warmup_key:
             logger.info("Running warmup benchmark: %s", warmup_key)
             with env.NextArtifactDir("warmup"):
-                _run_guidellm_benchmark(test_namespace, endpoint_url, warmup_key)
+                _run_guidellm_warmup(
+                    test_namespace,
+                    endpoint_url,
+                    warmup_key,
+                    ep_name=ep_name,
+                    api_key_file_path=api_key_file_path,
+                )
 
     payload_name = config.project.get_config("test.payload")
     sweep_name = config.project.get_config("test.sweep")
     logger.info("Running benchmark: payload=%s sweep=%s", payload_name, sweep_name)
     benchmark = _build_benchmark_config(payload_name, sweep_name)
-    _execute_benchmark(test_namespace, endpoint_url, benchmark, f"{payload_name}_{sweep_name}")
+
+    rates = benchmark.pop("rate")
+    replica_count = _validated_replica_count(benchmark)
+
+    for rate in rates:
+        per_replica_rate = round(rate / replica_count)
+        run_benchmark = dict(benchmark)
+        run_benchmark["rate"] = per_replica_rate
+        run_benchmark["replica_count"] = replica_count
+        suffix = f"{payload_name}_{sweep_name}_rate{replica_count}x{per_replica_rate}"
+        logger.info(
+            "Running rate=%s (per_replica=%s, replicas=%s)", rate, per_replica_rate, replica_count
+        )
+        _execute_benchmark(
+            test_namespace,
+            endpoint_url,
+            run_benchmark,
+            suffix,
+            api_key_file_path=api_key_file_path,
+            ep_name=ep_name,
+        )
 
 
-def _deploy_sim_llmisvc(test_namespace):
-    """Deploy sim LLMInferenceService without router."""
-    from projects.kserve.toolbox.deploy_sim_llmisvc import main as deploy_sim_llmisvc_command
-
-    sim_cfg = config.project.get_config("platform.sim")
-
-    endpoint = deploy_sim_llmisvc_command.run(
-        namespace=test_namespace,
-        name=SIM_LLMISVC_NAME,
-        gateway_name="",
-        gateway_namespace="",
-        gateway_status_address_name=None,
-        skip_router=True,
-        time_to_first_token=sim_cfg["time_to_first_token"],
-        inter_token_latency=sim_cfg["inter_token_latency"],
-        mode=sim_cfg["mode"],
-        max_num_seqs=sim_cfg["max_num_seqs"],
-    )
-    return endpoint.replace("https://", "http://", 1)
-
-
-def _build_gateway_endpoint(gateway_cfg, test_namespace):
-    """Construct the gateway internal URL."""
-    return (
-        f"http://{gateway_cfg['name']}-{gateway_cfg['gateway_class_name']}"
-        f".{gateway_cfg['namespace']}.svc.cluster.local"
-        f"/{test_namespace}/{SIM_LLMISVC_NAME}"
-    )
-
-
-def _smoke_test(test_namespace, endpoint_url, suffix):
+def _smoke_test(test_namespace, endpoint_url, suffix, served_model_name, api_key_file_path=None):
     from projects.guidellm.toolbox.run_smoke_request import main as run_smoke_request_command
 
     smoke_cfg = config.project.get_config("workloads.smoke_request")
+    kwargs = {}
+    if api_key_file_path:
+        kwargs["api_key_file_path"] = api_key_file_path
+
     run_smoke_request_command.run(
         namespace=test_namespace,
         endpoint_url=endpoint_url,
-        served_model_name=SIM_MODEL_NAME,
+        served_model_name=served_model_name,
         prompt=smoke_cfg["prompt"],
         max_tokens=smoke_cfg["max_tokens"],
         temperature=smoke_cfg["temperature"],
         artifact_dirname_suffix=suffix,
+        **kwargs,
     )
 
 
-def _ensure_gateway(gateway_cfg):
-    from projects.llm_d.toolbox.ensure_gateway import main as ensure_gateway_command
+def _resolve_maas_gateway_url():
+    """Resolve the MaaS gateway URL and internal service name.
 
-    ensure_gateway_command.run(
-        config_dir="",
-        namespace=gateway_cfg["namespace"],
-        name=gateway_cfg["name"],
-        gateway_class_name=gateway_cfg["gateway_class_name"],
-        status_address_name=gateway_cfg["status_address_name"],
-        create_if_missing=gateway_cfg["create_if_missing"],
+    Returns (gateway_url, curl_connect_to):
+        gateway_url: the external hostname-based URL (https://maas.apps.…)
+        curl_connect_to: a --connect-to value mapping the hostname to the internal service
+    """
+    from projects.core.dsl.utils.k8s import oc
+
+    maas_cfg = config.project.get_config("platform.maas")
+    gw_name = maas_cfg["gateway"]["name"]
+    gw_namespace = maas_cfg["gateway"]["namespace"]
+
+    result = oc(
+        "get",
+        "gateway",
+        gw_name,
+        "-n",
+        gw_namespace,
+        "-o",
+        "jsonpath={.spec.gatewayClassName} {.spec.listeners[0].hostname}",
+        log_stdout=True,
+    )
+    parts = result.stdout.strip().split()
+    if len(parts) != 2:
+        raise RuntimeError(
+            f"Failed to resolve gatewayClassName/hostname for {gw_name} in {gw_namespace}: "
+            f"got {result.stdout.strip()!r}"
+        )
+    gateway_class, hostname = parts
+
+    svc_name = f"{gw_name}-{gateway_class}.{gw_namespace}.svc.cluster.local"
+    gateway_url = f"https://{hostname}"
+    curl_connect_to = f"{hostname}:443:{svc_name}:443"
+
+    logger.info("MaaS gateway URL: %s (connect-to: %s)", gateway_url, curl_connect_to)
+    return gateway_url, curl_connect_to
+
+
+def _create_maas_api_key(namespace, maas_gateway_url, curl_connect_to, subscription_name):
+    """Create an ephemeral MaaS API key via the maas-deployer pod."""
+    from projects.ag_praxis.toolbox.create_maas_token import main as create_maas_token_command
+
+    deployer_namespace = config.project.get_config("platform.maas.namespace")
+
+    context = create_maas_token_command.run(
+        namespace=namespace,
+        gateway_url=maas_gateway_url,
+        curl_connect_to=curl_connect_to,
+        subscription_name=subscription_name,
+        deployer_namespace=deployer_namespace,
+    )
+
+    return context.api_key_file_path
+
+
+def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
+    """Toggle praxis activation based on the endpoint name."""
+    from projects.ag_praxis.toolbox.enable_maas_praxis import main as enable_maas_praxis_command
+
+    if ep_name == "maas/praxis":
+        logger.info("Activating praxis for endpoint %s", ep_name)
+        praxis_cfg = config.project.get_config("platform.praxis")
+        enable_maas_praxis_command.run(
+            activate=True,
+            tenant_namespace=maas_cfg["tenant_namespace"],
+            ingress_namespace=maas_cfg["gateway"]["namespace"],
+            gateway_name=maas_cfg["gateway"]["name"],
+            payload_processing_config=praxis_cfg.get("payload_processing"),
+            extproc_max_requests=praxis_cfg.get("extproc_max_requests"),
+            identity_metrics=praxis_cfg.get("identity_metrics"),
+            auth_timeout=praxis_cfg.get("auth_timeout"),
+        )
+    elif ep_name == "maas/ipp":
+        logger.info("Deactivating praxis for endpoint %s", ep_name)
+        enable_maas_praxis_command.run(
+            activate=False,
+            tenant_namespace=maas_cfg["tenant_namespace"],
+            ingress_namespace=maas_cfg["gateway"]["namespace"],
+            gateway_name=maas_cfg["gateway"]["name"],
+        )
+
+
+def _reensure_identity_metrics(maas_cfg):
+    """Re-enforce the identity-metrics flag after model registration.
+
+    maas-controller regenerates the gateway AuthPolicy from its template when a
+    model is registered (the MaaSAuthPolicy reconcile rewrites the gateway
+    policy under a second after the MaaSModelRef creation), reverting the flag
+    enforced during praxis activation -- which cannot cover this, since
+    registration runs after enable_maas_praxis, right here. Without this
+    re-enforcement the benchmark would silently run with authorino's expensive
+    per-request metric-label evaluation back on.
+    """
+    identity_metrics = config.project.get_config("platform.praxis").get("identity_metrics")
+    if identity_metrics is None:
+        return
+
+    from projects.ag_praxis.toolbox.ensure_identity_metrics import main as ensure_command
+
+    ensure_command.run(
+        gateway_name=maas_cfg["gateway"]["name"],
+        ingress_namespace=maas_cfg["gateway"]["namespace"],
+        desired=identity_metrics,
     )
 
 
-def _deploy_praxis(test_namespace, model_endpoint):
-    praxis_cfg = config.project.get_config("platform.praxis")
-    deploy_praxis_command.run(
+def _test_endpoint(
+    ep_name,
+    ep_url,
+    api_key_path,
+    test_namespace,
+    maas_cfg,
+    model_name,
+    run_benchmark,
+    completed_endpoints,
+    matrix_labels=None,
+):
+    from projects.ag_praxis.toolbox.capture_maas_praxis import main as capture_maas_praxis_command
+    from projects.cluster.library.prom.collection import capture_prometheus
+    from projects.cluster.toolbox.capture_cluster_state import main as capture_cluster_state_command
+    from projects.kserve.toolbox.capture_llmisvc_state import main as capture_llmisvc_state_command
+
+    benchmark_start = datetime.now(UTC)
+
+    test_dir = env.ARTIFACT_DIR
+    payload_name = config.project.get_config("test.payload")
+    sweep_name = config.project.get_config("test.sweep")
+    test_labels = {"endpoint": ep_name, **(matrix_labels or {})}
+    create_test_metadata(
+        test_dir,
+        test_labels,
+        kpi_labels={
+            "model_name": model_name,
+            "guidellm_loadshape": f"{payload_name}_{sweep_name}",
+        },
+    )
+    update_test_labels_with_timing(test_dir, "benchmark", "start")
+
+    primary_exc = None
+    finalizer_exc = None
+
+    def _run_finalizer(description, callback, **kwargs):
+        nonlocal finalizer_exc
+        try:
+            callback(**kwargs)
+        except Exception:
+            if primary_exc is None:
+                logger.exception("Finalizer failed: %s", description)
+                finalizer_exc = finalizer_exc or sys.exc_info()
+            else:
+                logger.exception("Ignoring %s failure after primary test failure", description)
+
+    try:
+        _toggle_praxis_for_endpoint(ep_name, maas_cfg)
+
+        if ep_name.startswith("maas"):
+            _register_maas_model(test_namespace, maas_cfg, model_name)
+            if ep_name == "maas/praxis":
+                _reensure_identity_metrics(maas_cfg)
+            maas_gateway_url, maas_curl_connect_to = _resolve_maas_gateway_url()
+            llmisvc_name = maas_cfg["llmisvc_name"]
+            subscription_name = f"{test_namespace}-{llmisvc_name}-subscription"
+            api_key_path = _create_maas_api_key(
+                test_namespace, maas_gateway_url, maas_curl_connect_to, subscription_name
+            )
+
+        _smoke_test(
+            test_namespace,
+            ep_url,
+            ep_name,
+            model_name,
+            api_key_file_path=api_key_path,
+        )
+
+        if run_benchmark:
+            with env.NextArtifactDir("benchmarking"):
+                _run_guidellm(
+                    test_namespace, ep_url, api_key_file_path=api_key_path, ep_name=ep_name
+                )
+    except Exception as e:
+        primary_exc = sys.exc_info()
+        update_test_labels_with_status(test_dir, False, f"Endpoint test failed: {e}")
+    finally:
+        benchmark_end = update_test_labels_with_timing(test_dir, "benchmark", "end")
+
+        if config.project.get_config("test.skip_finalizers"):
+            logger.info("Skipping endpoint finalizers (test.skip_finalizers is True)")
+        else:
+
+            def _capture_prom():
+                with env.NextArtifactDir("prometheus_metrics"):
+                    capture_prometheus(benchmark_start, benchmark_end)
+
+            _run_finalizer("capturing Prometheus metrics", _capture_prom)
+
+            llmisvc_name = maas_cfg["llmisvc_name"]
+            _run_finalizer(
+                "capturing LLMInferenceService state",
+                capture_llmisvc_state_command.run,
+                llmisvc_name=llmisvc_name,
+                namespace=test_namespace,
+            )
+
+            _run_finalizer(
+                "capturing MaaS praxis state",
+                capture_maas_praxis_command.run,
+                ingress_namespace=maas_cfg["gateway"]["namespace"],
+                tenant_namespace=maas_cfg["tenant_namespace"],
+                gateway_name=maas_cfg["gateway"]["name"],
+            )
+
+            _run_finalizer("capturing cluster state", capture_cluster_state_command.run)
+
+    if primary_exc is not None:
+        # primary test status already tracked in the 'except' block
+        raise primary_exc[1].with_traceback(primary_exc[2])
+
+    if not run_benchmark:
+        return
+
+    if finalizer_exc is not None:
+        update_test_labels_with_status(
+            test_dir, False, f"Endpoint test finalizer failed: {finalizer_exc[1]}"
+        )
+        raise finalizer_exc[1].with_traceback(finalizer_exc[2])
+
+    update_test_labels_with_status(test_dir, True, f"Endpoint {ep_name} completed successfully")
+    completed_endpoints.append(ep_name)
+
+
+def _deploy_sim_llmisvc(
+    test_namespace,
+    *,
+    name,
+    gateway_name,
+    gateway_namespace,
+    maas_gateway_label,
+    artifact_dirname_suffix,
+    gateway_status_address_name=None,
+):
+    """Deploy an llm-d simulator LLMInferenceService. Returns the gateway endpoint URL."""
+    from projects.kserve.toolbox.deploy_sim_llmisvc import main as deploy_sim_llmisvc_command
+
+    sim_cfg = config.project.get_config("platform.sim")
+
+    # gateway_status_address_name=None has a distinct meaning in deploy_llmisvc
+    # (different endpoint resolution mode): only forward it when explicitly set,
+    # so unset falls back to the toolbox default.
+    gateway_kwargs = (
+        {"gateway_status_address_name": gateway_status_address_name}
+        if gateway_status_address_name
+        else {}
+    )
+
+    return deploy_sim_llmisvc_command.run(
         namespace=test_namespace,
-        model_endpoint=model_endpoint,
-        praxis_version=praxis_cfg["version"],
-        replicas=praxis_cfg["replicas"],
+        name=name,
+        model_name=sim_cfg["model_name"],
+        image=sim_cfg["image"],
+        gateway_name=gateway_name,
+        gateway_namespace=gateway_namespace,
+        maas_gateway_label=maas_gateway_label,
+        artifact_dirname_suffix=artifact_dirname_suffix,
+        skip_router=False,
+        max_num_seqs=sim_cfg["max_num_seqs"],
+        time_to_first_token=sim_cfg["time_to_first_token"],
+        inter_token_latency=sim_cfg["inter_token_latency"],
+        mode=sim_cfg["mode"],
+        replicas=sim_cfg.get("replicas", 1),
+        **gateway_kwargs,
     )
 
 
-def _prep_direct(test_namespace, gateway_cfg, sim_endpoint):
-    _smoke_test(test_namespace, sim_endpoint, "sim")
-    return sim_endpoint
+def _deploy_maas_sim(test_namespace, maas_cfg):
+    """Deploy a sim for MaaS as an LLMInferenceService with TLS.
 
+    Returns the internal SVC endpoint URL.
+    """
+    maas_gw = maas_cfg["gateway"]
 
-DIRECT_GATEWAY_HTTPROUTE_NAME = "direct-gateway-route"
-SIM_LLMISVC_SVC_NAME = f"{SIM_LLMISVC_NAME}-kserve-workload-svc"
-
-
-def _prep_direct_gateway(test_namespace, gateway_cfg, sim_endpoint):
-    from projects.ag_praxis.toolbox.add_gateway_route import main as add_gateway_route_command
-
-    logger.info("[direct-gateway] model direct endpoint: %s", sim_endpoint)
-    _smoke_test(test_namespace, sim_endpoint, "sim")
-
-    _ensure_gateway(gateway_cfg)
-    gateway_endpoint = add_gateway_route_command.run(
-        namespace=test_namespace,
-        name=DIRECT_GATEWAY_HTTPROUTE_NAME,
-        gateway_name=gateway_cfg["name"],
-        gateway_namespace=gateway_cfg["namespace"],
-        backend_service=SIM_LLMISVC_SVC_NAME,
-        backend_port=8000,
-    )
-    logger.info("[direct-gateway] gateway endpoint: %s", gateway_endpoint)
-    _smoke_test(test_namespace, gateway_endpoint, "gateway")
-    return gateway_endpoint
-
-
-def _prep_praxis(test_namespace, gateway_cfg, sim_endpoint):
-    logger.info("[praxis] model direct endpoint: %s", sim_endpoint)
-    _smoke_test(test_namespace, sim_endpoint, "sim")
-
-    _deploy_praxis(test_namespace, sim_endpoint)
-    praxis_url = f"http://praxis.{test_namespace}.svc:8080"
-    logger.info("[praxis] praxis endpoint: %s", praxis_url)
-    _smoke_test(test_namespace, praxis_url, "praxis")
-    return praxis_url
-
-
-PRAXIS_HTTPROUTE_NAME = "praxis-gateway-route"
-
-
-def _add_gateway_route(test_namespace, gateway_cfg):
-    from projects.ag_praxis.toolbox.add_gateway_route import main as add_gateway_route_command
-
-    return add_gateway_route_command.run(
-        namespace=test_namespace,
-        name=PRAXIS_HTTPROUTE_NAME,
-        gateway_name=gateway_cfg["name"],
-        gateway_namespace=gateway_cfg["namespace"],
-        backend_service="praxis",
-        backend_port=8080,
+    _deploy_sim_llmisvc(
+        test_namespace,
+        name=maas_cfg["llmisvc_name"],
+        gateway_name=maas_gw["name"],
+        gateway_namespace=maas_gw["namespace"],
+        maas_gateway_label=maas_cfg["maas_gateway_label"],
+        artifact_dirname_suffix="maas",
     )
 
+    llmisvc_name = maas_cfg["llmisvc_name"]
+    svc_endpoint = (
+        f"https://{llmisvc_name}-kserve-workload-svc.{test_namespace}.svc.cluster.local:8000"
+    )
 
-def _prep_praxis_gateway(test_namespace, gateway_cfg, sim_endpoint):
-    logger.info("[praxis-gateway] model direct endpoint: %s", sim_endpoint)
-    _smoke_test(test_namespace, sim_endpoint, "sim")
-
-    _deploy_praxis(test_namespace, sim_endpoint)
-    praxis_url = f"http://praxis.{test_namespace}.svc:8080"
-    logger.info("[praxis-gateway] praxis endpoint: %s", praxis_url)
-    _smoke_test(test_namespace, praxis_url, "praxis")
-
-    _ensure_gateway(gateway_cfg)
-    gateway_endpoint = _add_gateway_route(test_namespace, gateway_cfg)
-    logger.info("[praxis-gateway] gateway endpoint: %s", gateway_endpoint)
-    _smoke_test(test_namespace, gateway_endpoint, "gateway")
-    return gateway_endpoint
+    logger.info("LLMInferenceService SVC endpoint: %s", svc_endpoint)
+    return svc_endpoint
 
 
-def _cleanup_llmisvc(test_namespace):
+def _deploy_gw_sim(test_namespace):
+    """Deploy a sim for default-gateway testing as an LLMInferenceService without MaaS.
+
+    Returns the gateway endpoint URL.
+    """
+    gw_cfg = config.project.get_config("platform.default_gateway")
+
+    endpoint_url = _deploy_sim_llmisvc(
+        test_namespace,
+        name=gw_cfg["llmisvc_name"],
+        gateway_name=gw_cfg["name"],
+        gateway_namespace=gw_cfg["namespace"],
+        maas_gateway_label="",
+        gateway_status_address_name=gw_cfg["status_address_name"],
+        artifact_dirname_suffix="gw",
+    )
+
+    logger.info("GW LLMInferenceService endpoint: %s", endpoint_url)
+    return endpoint_url
+
+
+def _register_maas_model(test_namespace, maas_cfg, model_name):
+    """Register the sim LLMInferenceService with MaaS."""
+    from projects.ag_praxis.toolbox.register_maas_model import main as register_maas_model_command
+
+    maas_sim_name = maas_cfg["llmisvc_name"]
+
+    register_maas_model_command.run(
+        model_namespace=test_namespace,
+        tenant_namespace=maas_cfg["tenant_namespace"],
+        llmisvc_name=maas_sim_name,
+        model_ref_kind="LLMInferenceService",
+        token_rate_limit=maas_cfg.get("token_rate_limit", 1_000_000_000),
+        token_rate_limit_window=maas_cfg.get("token_rate_limit_window", "1m"),
+    )
+
+
+def _cleanup_maas_sim(test_namespace, maas_cfg):
+    """Unregister and delete the MaaS sim LLMInferenceService."""
+    from projects.ag_praxis.toolbox.unregister_maas_model import (
+        main as unregister_maas_model_command,
+    )
     from projects.core.dsl.utils.k8s import best_effort_oc
 
-    best_effort_oc("delete", "llminferenceservice", SIM_LLMISVC_NAME, "-n", test_namespace)
+    maas_sim_name = maas_cfg["llmisvc_name"]
 
-
-def _cleanup_praxis(test_namespace):
-    from projects.ag_praxis.toolbox.teardown_praxis import main as teardown_praxis_command
-
-    teardown_praxis_command.run(namespace=test_namespace)
-
-
-def _cleanup_direct(test_namespace):
-    pass
-
-
-def _cleanup_direct_gateway(test_namespace):
-    from projects.core.dsl.utils.k8s import best_effort_oc
-
-    best_effort_oc("delete", "httproute", DIRECT_GATEWAY_HTTPROUTE_NAME, "-n", test_namespace)
-
-
-def _cleanup_praxis_flavor(test_namespace):
-    _cleanup_praxis(test_namespace)
-
-
-def _cleanup_praxis_gateway(test_namespace):
-    from projects.core.dsl.utils.k8s import best_effort_oc
-
-    best_effort_oc("delete", "httproute", PRAXIS_HTTPROUTE_NAME, "-n", test_namespace)
-    _cleanup_praxis(test_namespace)
-
-
-def _endpoint_direct(test_namespace, gateway_cfg):
-    return f"http://{SIM_LLMISVC_SVC_NAME}.{test_namespace}.svc.cluster.local"
-
-
-def _endpoint_gateway(test_namespace, gateway_cfg):
-    return (
-        f"http://{gateway_cfg['name']}-{gateway_cfg['gateway_class_name']}"
-        f".{gateway_cfg['namespace']}.svc.cluster.local"
+    unregister_maas_model_command.run(
+        model_namespace=test_namespace,
+        tenant_namespace=maas_cfg["tenant_namespace"],
+        llmisvc_name=maas_sim_name,
+        model_ref_kind="LLMInferenceService",
     )
 
-
-def _endpoint_praxis(test_namespace, gateway_cfg):
-    return f"http://praxis.{test_namespace}.svc:8080"
+    best_effort_oc("delete", "llminferenceservice", maas_sim_name, "-n", test_namespace)
 
 
-FLAVORS = {
-    "direct": (_prep_direct, _cleanup_direct, _endpoint_direct),
-    "direct-gateway": (_prep_direct_gateway, _cleanup_direct_gateway, _endpoint_gateway),
-    "praxis": (_prep_praxis, _cleanup_praxis_flavor, _endpoint_praxis),
-    "praxis-gateway": (_prep_praxis_gateway, _cleanup_praxis_gateway, _endpoint_gateway),
-}
+def _cleanup_gw_sim(test_namespace):
+    """Delete the default-gateway sim LLMInferenceService."""
+    from projects.core.dsl.utils.k8s import best_effort_oc
+
+    gw_cfg = config.project.get_config("platform.default_gateway")
+    best_effort_oc("delete", "llminferenceservice", gw_cfg["llmisvc_name"], "-n", test_namespace)
+
+
+def _validate_benchmark_rates():
+    """Validate the rate -> replica scaling of every sweep level up front."""
+    benchmark = _build_benchmark_config(
+        config.project.get_config("test.payload"),
+        config.project.get_config("test.sweep"),
+    )
+
+    replica_count = _validated_replica_count(benchmark)
+
+    for rate in benchmark.get("rate", []):
+        per_replica_rate = rate / replica_count
+        if abs(per_replica_rate - round(per_replica_rate)) > 0.01:
+            raise ValueError(
+                f"rate={rate} does not divide evenly by replica_count={replica_count} "
+                f"(got {per_replica_rate})"
+            )
+
+
+def _prepare_test_endpoints(test_namespace, maas_cfg):
+    """Deploy sim(s), resolve gateway(s), and build endpoint list."""
+    selected = config.project.get_config("test.endpoints")
+    has_maas = any(ep.startswith("maas") for ep in selected)
+
+    model_name = config.project.get_config("platform.sim.model_name")
+    endpoint_map = {}
+    maas_endpoint = None
+
+    if has_maas or "svc" in selected:
+        svc_endpoint = _deploy_maas_sim(test_namespace, maas_cfg)
+        endpoint_map["svc"] = (svc_endpoint, None)
+        logger.info("SVC endpoint: %s", svc_endpoint)
+
+    if has_maas:
+        maas_gateway_url, _ = _resolve_maas_gateway_url()
+        llmisvc_name = maas_cfg["llmisvc_name"]
+        maas_endpoint = f"{maas_gateway_url}/{test_namespace}/{llmisvc_name}"
+        logger.info("MaaS external endpoint: %s", maas_endpoint)
+        endpoint_map["maas/ipp"] = (maas_endpoint, None)
+        endpoint_map["maas/praxis"] = (maas_endpoint, None)
+
+    if "gw" in selected:
+        gw_endpoint = _deploy_gw_sim(test_namespace)
+        endpoint_map["gw"] = (gw_endpoint, None)
+
+        if "svc" in selected and "svc" not in endpoint_map:
+            gw_cfg = config.project.get_config("platform.default_gateway")
+            gw_name = gw_cfg["llmisvc_name"]
+            svc_endpoint = (
+                f"https://{gw_name}-kserve-workload-svc.{test_namespace}.svc.cluster.local:8000"
+            )
+            endpoint_map["svc"] = (svc_endpoint, None)
+            logger.info("SVC endpoint (from gw sim): %s", svc_endpoint)
+
+    endpoints = [(name, *endpoint_map[name]) for name in selected if name in endpoint_map]
+
+    return endpoints, model_name, maas_endpoint
+
+
+def _run_endpoint_benchmarking(
+    endpoints,
+    test_namespace,
+    maas_cfg,
+    model_name,
+    run_benchmark,
+    completed_endpoints,
+    matrix_labels=None,
+):
+    """Run smoke tests and benchmarks for each endpoint."""
+
+    for ep_name, ep_url, api_key_path in endpoints:
+        with env.NextArtifactDir(ep_name.replace("/", "_")):
+            _test_endpoint(
+                ep_name,
+                ep_url,
+                api_key_path,
+                test_namespace,
+                maas_cfg,
+                model_name,
+                run_benchmark,
+                completed_endpoints,
+                matrix_labels=matrix_labels,
+            )
+
+
+def _run_test_matrix(
+    simulator_combos,
+    deployment_combos,
+    workload_combos,
+    test_namespace,
+    maas_cfg,
+    run_benchmark,
+    completed_endpoints,
+):
+    """Run the test matrix: simulator combos x deployment combos x workload combos x endpoints."""
+    from projects.core.library.matrix import activate_combination
+
+    for sim_combo in simulator_combos:
+        sim_dir = (
+            env.NextArtifactDir(sim_combo.artifact_dirname)
+            if sim_combo.artifact_dirname
+            else contextlib.nullcontext()
+        )
+        with activate_combination(sim_combo), sim_dir:
+            for dep_combo in deployment_combos:
+                dep_dir = (
+                    env.NextArtifactDir(dep_combo.artifact_dirname)
+                    if dep_combo.artifact_dirname
+                    else contextlib.nullcontext()
+                )
+                with activate_combination(dep_combo), dep_dir:
+                    endpoints, model_name, maas_endpoint = _prepare_test_endpoints(
+                        test_namespace, maas_cfg
+                    )
+                    for wl_combo in workload_combos:
+                        wl_dir = (
+                            env.NextArtifactDir(wl_combo.artifact_dirname)
+                            if wl_combo.artifact_dirname
+                            else contextlib.nullcontext()
+                        )
+                        with activate_combination(wl_combo), wl_dir:
+                            if run_benchmark:
+                                _validate_benchmark_rates()
+
+                            merged_labels = {
+                                **sim_combo.labels,
+                                **dep_combo.labels,
+                                **wl_combo.labels,
+                            }
+
+                            _run_endpoint_benchmarking(
+                                endpoints,
+                                test_namespace,
+                                maas_cfg,
+                                model_name,
+                                run_benchmark,
+                                completed_endpoints,
+                                matrix_labels=merged_labels,
+                            )
+
+    if not run_benchmark:
+        _write_benchmark_dry_run(maas_endpoint)
 
 
 def do_test_praxis():
     logger.info("=== AG Praxis Project Test Phase ===")
+    from projects.cluster.library.prom.collection import (
+        prepare_user_workload_monitoring,
+        validate_user_workload_monitoring,
+    )
+    from projects.core.library.matrix import compute_matrix
     from projects.core.orchestration.utils.k8s import ensure_namespace
+
+    validate_user_workload_monitoring()
+    prepare_user_workload_monitoring(during="test")
 
     test_namespace = config.project.get_config("test.namespace")
     ensure_namespace(test_namespace)
 
-    sim_cfg = config.project.get_config("platform.sim")
-    gateway_cfg = sim_cfg["gateway"]
+    selected = config.project.get_config("test.endpoints")
+    has_maas = any(ep.startswith("maas") for ep in selected)
+    has_gw = "gw" in selected
 
-    sim_endpoint = _deploy_sim_llmisvc(test_namespace)
-    logger.info("Sim LLMInferenceService endpoint: %s", sim_endpoint)
+    maas_cfg = config.project.get_config("platform.maas")
+
+    if has_maas:
+        maas_gw = maas_cfg["gateway"]
+
+        from projects.ag_praxis.orchestration.prepare_phase import _register_namespace_in_gateway
+
+        _register_namespace_in_gateway(test_namespace, maas_gw["name"], maas_gw["namespace"])
+
+    if has_gw:
+        from projects.ag_praxis.orchestration.prepare_phase import ensure_default_gateway
+
+        ensure_default_gateway()
+
+    run_benchmark = config.project.get_config("test.run_benchmark")
+
+    matrix_cfg = config.project.get_config("test.matrix_benchmarking", default_value={})
+
+    simulator_config = matrix_cfg.get("simulator_level", {})
+    workload_config = matrix_cfg.get("workload_level", {})
+    deployment_config = matrix_cfg.get("deployment_level", {})
+
+    simulator_combos = compute_matrix(simulator_config)
+    workload_combos = compute_matrix(workload_config)
+    deployment_combos = compute_matrix(deployment_config)
+
+    matrix_enabled = any(
+        level.get("dimensions") for level in (simulator_config, workload_config, deployment_config)
+    )
+    if matrix_enabled:
+        _configure_matrix_visualization(matrix_cfg)
+
+    primary_exc = None
+    completed_endpoints = []
 
     try:
-        _run_flavor_loop(test_namespace, gateway_cfg, sim_endpoint)
-    finally:
-        if not config.project.get_config("test.skip_cleanup"):
-            _cleanup_llmisvc(test_namespace)
-
-
-def _run_flavor_loop(test_namespace, gateway_cfg, sim_endpoint):
-    flavors = config.project.get_config("test.flavors")
-    continue_on_failure = config.project.get_config("test.continue_on_flavor_failure")
-    failed_flavors = []
-
-    for flavor in flavors:
-        with env.NextArtifactDir(flavor):
-            test_dir = env.ARTIFACT_DIR
-            create_test_metadata(test_dir, {"flavor": flavor})
-
-            flavor_fns = FLAVORS.get(flavor)
-            if flavor_fns is None:
-                raise ValueError(f"Unknown test flavor: {flavor!r}. Valid: {list(FLAVORS)}")
-
-            prep_fn, cleanup_fn, endpoint_fn = flavor_fns
-            logger.info("--- Running test flavor: %s ---", flavor)
-            try:
-                update_test_labels_with_timing(test_dir, "test", "start")
-
-                if not config.project.get_config("test.skip_prepare"):
-                    benchmark_endpoint = prep_fn(test_namespace, gateway_cfg, sim_endpoint)
-                else:
-                    benchmark_endpoint = endpoint_fn(test_namespace, gateway_cfg)
-
-                logger.info("[%s] benchmark endpoint: %s", flavor, benchmark_endpoint)
-
-                if config.project.get_config("test.run_benchmark"):
-                    update_test_labels_with_timing(test_dir, "benchmark", "start")
-                    _run_guidellm(test_namespace, benchmark_endpoint)
-                    update_test_labels_with_timing(test_dir, "benchmark", "end")
-                else:
-                    _write_benchmark_dry_run(benchmark_endpoint)
-            except Exception as e:
-                logger.exception("Flavor %s failed", flavor)
-                update_test_labels_with_status(test_dir, False, f"Flavor {flavor} failed: {e}")
-                if not continue_on_failure:
-                    raise
-                failed_flavors.append(flavor)
-                continue
-            finally:
-                update_test_labels_with_timing(test_dir, "test", "end")
-                if not config.project.get_config("test.skip_cleanup"):
-                    cleanup_fn(test_namespace)
-
-            update_test_labels_with_status(
-                test_dir, True, f"Flavor {flavor} completed successfully"
+        with env.NextArtifactDir("test"):
+            _run_test_matrix(
+                simulator_combos,
+                deployment_combos,
+                workload_combos,
+                test_namespace,
+                maas_cfg,
+                run_benchmark,
+                completed_endpoints,
             )
 
-    if failed_flavors:
-        raise RuntimeError(f"Test flavors failed: {', '.join(failed_flavors)}")
+    except Exception:
+        primary_exc = sys.exc_info()
+        logger.exception("Test phase failed")
+
+    finalizer_exc = _run_cleanup(test_namespace, maas_cfg, primary_exc)
+
+    if primary_exc is not None:
+        raise primary_exc[1].with_traceback(primary_exc[2])
+
+    if finalizer_exc is not None:
+        raise finalizer_exc[1].with_traceback(finalizer_exc[2])
+
+    endpoint_names = ", ".join(completed_endpoints) if completed_endpoints else "none"
+    reason = f"Endpoints benchmarked: {endpoint_names}"
+
+    return 0, ExitCategory.SUCCESS, reason
+
+
+def _run_cleanup(test_namespace, maas_cfg, primary_exc):
+    """Run cleanup finalizers after test phase."""
+    from projects.kserve.toolbox.capture_llmisvc_state import (
+        main as capture_llmisvc_state_command,
+    )
+
+    selected = config.project.get_config("test.endpoints")
+    has_maas = any(ep.startswith("maas") for ep in selected)
+    has_gw = "gw" in selected
+
+    finalizer_exc = None
+
+    def _safe_finalizer(description, callback, **kwargs):
+        nonlocal finalizer_exc
+        try:
+            callback(**kwargs)
+        except Exception:
+            if primary_exc is None:
+                logger.exception("Finalizer failed: %s", description)
+                finalizer_exc = finalizer_exc or sys.exc_info()
+            else:
+                logger.exception("Ignoring %s failure after primary test failure", description)
+
+    if config.project.get_config("test.skip_finalizers"):
+        logger.info("Skipping cleanup finalizers (test.skip_finalizers is True)")
+    else:
+        if has_maas or "svc" in selected:
+            llmisvc_name = maas_cfg["llmisvc_name"]
+            try:
+                capture_llmisvc_state_command.run(
+                    llmisvc_name=llmisvc_name, namespace=test_namespace
+                )
+            except Exception:
+                logger.exception("Failed to capture MaaS LLMInferenceService state before cleanup")
+                if primary_exc is None:
+                    finalizer_exc = sys.exc_info()
+
+        if has_gw:
+            gw_cfg = config.project.get_config("platform.default_gateway")
+            try:
+                capture_llmisvc_state_command.run(
+                    llmisvc_name=gw_cfg["llmisvc_name"], namespace=test_namespace
+                )
+            except Exception:
+                logger.exception("Failed to capture GW LLMInferenceService state before cleanup")
+                if primary_exc is None:
+                    finalizer_exc = finalizer_exc or sys.exc_info()
+
+    if not config.project.get_config("test.skip_cleanup"):
+        if has_maas or "svc" in selected:
+            _safe_finalizer(
+                "cleaning up MaaS sim",
+                _cleanup_maas_sim,
+                test_namespace=test_namespace,
+                maas_cfg=maas_cfg,
+            )
+        if has_gw:
+            _safe_finalizer(
+                "cleaning up GW sim",
+                _cleanup_gw_sim,
+                test_namespace=test_namespace,
+            )
+
+    return finalizer_exc
 
 
 def fournos_resolve_hardware_request(hardware_spec: dict):
@@ -475,11 +972,5 @@ def fournos_resolve_hardware_request(hardware_spec: dict):
 
     """
     logger.info("Hardware resolution: stub implementation - no changes made")
-
-    # Stub implementation - could be extended to:
-    # - Read hardware config from project configuration
-    # - Set hardware requirements based on workload needs
-    # - Handle different hardware profiles (GPU, CPU, memory requirements)
-    # - Example: return {"gpu": {"type": "nvidia-tesla-v100", "count": 1}, "memory": "32Gi"}
 
     return hardware_spec

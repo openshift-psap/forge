@@ -22,6 +22,11 @@ from projects.core.ci_entrypoint.prepare_ci import CI_METADATA_DIRNAME
 from projects.core.library import ci as ci_lib
 from projects.core.library import config, env
 from projects.core.library.ci import ExitStatus
+from projects.core.library.postprocess_outcome import (
+    PostprocessOutcome,
+    classify_postprocess_outcome,
+    postprocess_outcome_emoji,
+)
 from projects.core.library.step_status import StepStatus
 from projects.core.notifications.provider import NotificationContext
 from projects.core.notifications.send import send_notification
@@ -29,6 +34,11 @@ from projects.core.notifications.send import send_notification
 logger = logging.getLogger(__name__)
 
 COMPLETION_NOTIFICATION_FILENAME = "COMPLETION-NOTIFICATION.md"
+
+# DSL user_notification convention (projects/core/dsl/user_notification.py):
+# files named NNN__<level>__<name>.txt under <step>/_user_notification/
+USER_NOTIFICATION_DIRNAME = "_user_notification"
+USER_NOTIFICATION_LEVEL_EMOJI = {"info": "ℹ️", "warning": "⚠️", "error": "❌"}
 
 
 def _calculate_duration(start_time: str, end_time: str) -> str:
@@ -74,6 +84,7 @@ class BackendResult:
     detail: str | None = None
     status: str | None = None
     child_runs: list[dict[str, str]] | None = None
+    workspace: str | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "BackendResult":
@@ -93,6 +104,7 @@ class BackendResult:
             detail=data.get("detail"),
             status=data.get("status"),
             child_runs=data.get("child_runs"),
+            workspace=data.get("workspace"),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -106,6 +118,8 @@ class BackendResult:
             result["run_url"] = self.run_url
         if self.tracking_uri is not None:
             result["tracking_uri"] = self.tracking_uri
+        if self.workspace is not None:
+            result["workspace"] = self.workspace
         if self.detail is not None:
             result["detail"] = self.detail
         if self.status is not None:
@@ -876,12 +890,17 @@ def _get_step_status_section(artifact_dir: Path | None, mlflow_run_url: str | No
 
         if not exit_status.records:
             exit_status_emoji = "❓"
+        elif exit_status.is_skipped:
+            exit_status_emoji = "⏭️"
         elif exit_status.is_success:
             exit_status_emoji = "✅"
         else:
             exit_status_emoji = "❌"
 
-        if step_dir.name.endswith("__export-artifacts"):
+        is_export_step = os.environ.get(
+            "FOURNOS_STEP"
+        ) == "export-artifacts" and step_dir.name == os.environ.get("FOURNOS_STEP_NAME", "")
+        if is_export_step:
             exit_status_emoji = "📤"
 
         exit_reason_suffix = ""
@@ -895,6 +914,11 @@ def _get_step_status_section(artifact_dir: Path | None, mlflow_run_url: str | No
 
         # Read step duration
         duration_str = _read_step_duration(step_dir)
+        if not duration_str and is_export_step:
+            # The export step records its duration only at completion, but this
+            # notification is built while it is still running — compute it live
+            # from the pod start time.
+            duration_str = _read_elapsed_since_pod_start(step_dir)
         duration_suffix = f" `{duration_str}`" if duration_str else ""
 
         mlflow_log_link = _create_mlflow_file_link(step_name, mlflow_run_url, step_dir / "run.log")
@@ -903,6 +927,7 @@ def _get_step_status_section(artifact_dir: Path | None, mlflow_run_url: str | No
         step_status.append(step_title)
 
         step_status.extend(_process_notification_files(step_dir))
+        step_status.extend(_process_user_notification_files(step_dir))
 
         step_details = _process_step_details(step_dir, mlflow_run_url)
         if step_details:
@@ -1251,6 +1276,45 @@ def _process_notification_files(step_dir: Path) -> list[str]:
     return notifications_from_files
 
 
+def _parse_user_notification_level(filename: str) -> str | None:
+    """Extract the level from a user notification filename (NNN__<level>__<name>.txt)."""
+    parts = Path(filename).stem.split("__")
+    if len(parts) < 3:
+        return None
+
+    level = parts[1]
+    return level if level in USER_NOTIFICATION_LEVEL_EMOJI else None
+
+
+def _process_user_notification_files(step_dir: Path) -> list[str]:
+    """Process user notification files (DSL user_notification) from step directory."""
+    notifications_dir = step_dir / USER_NOTIFICATION_DIRNAME
+    if not (notifications_dir.exists() and notifications_dir.is_dir()):
+        return []
+
+    notifications_from_files = []
+    for notification_file in sorted(notifications_dir.glob("*.txt")):
+        with open(notification_file, encoding="utf-8") as f:
+            content = f.read().strip()
+
+        if not content:
+            continue
+
+        level = _parse_user_notification_level(notification_file.name)
+        level_emoji = USER_NOTIFICATION_LEVEL_EMOJI.get(level, "❓")
+
+        # Strip the index and level from the title: NNN__<level>__<name> -> <name>
+        title = notification_file.stem.split("__", 2)[-1]
+        title = title.replace("_", " ").title()
+
+        notifications_from_files.append(f"##### {level_emoji} {title}")
+
+        for line in content.splitlines():
+            notifications_from_files.append(f"> {line}")
+
+    return notifications_from_files
+
+
 def _extract_postprocess_status_info(artifact_dir: Path, get_file_link=None) -> list[str]:
     """Extract post-processing status information from POSTPROCESS_STATUS_FILENAME files.
 
@@ -1277,14 +1341,20 @@ def _extract_postprocess_status_info(artifact_dir: Path, get_file_link=None) -> 
             dir_name = str(relative_dir) if relative_dir != Path(".") else "root"
 
             base_directory = postprocess_data.get("base_directory", "")
-
-            # Extract overall status
-            overall_success = postprocess_data.get("success", False)
             final_status = postprocess_data.get("final_status", "unknown")
+
+            # Classify post-processing health independently of the test-phase outcome:
+            # a failed test must not report the post-processing as failed.
+            classification = classify_postprocess_outcome(postprocess_data)
 
             # Extract individual step statuses
             steps = postprocess_data.get("steps", [])
             step_statuses = []
+
+            # Surface the test-phase outcome as the first step-like entry: a failed
+            # test must not be reported as a post-processing failure, but must stay visible.
+            if classification.test_failed:
+                step_statuses.append("⚠️ test: failed")
 
             for step_dict in steps:
                 for step_name, step_data in step_dict.items():
@@ -1302,13 +1372,14 @@ def _extract_postprocess_status_info(artifact_dir: Path, get_file_link=None) -> 
                         step_statuses.append(f"{status_emoji} {step_label}")
 
             # Format overall line
-            overall_emoji = "✅" if overall_success else "❌"
+            overall_emoji = postprocess_outcome_emoji(classification)
             if step_statuses:
                 steps_str = " " + " | ".join(step_statuses)
             else:
                 steps_str = f" {final_status}"
 
-            postprocess_info_lines.append(f"* {overall_emoji} **{dir_name}**: {steps_str}")
+            overall_line = f"* {overall_emoji} **{dir_name}**: {steps_str}"
+            postprocess_info_lines.append(overall_line)
 
         except Exception as e:
             postprocess_info_lines.append(f"**{postprocess_file.name}**: Error reading file - {e}")
@@ -1393,7 +1464,9 @@ def _read_step_exit_status(
                 return "🔄", StepStatus.ONGOING, exit_status
             return "❓", StepStatus.UNKNOWN, exit_status
 
-        if exit_status.is_success:
+        if exit_status.is_skipped:
+            return "⏭️", StepStatus.SKIPPED, exit_status
+        elif exit_status.is_success:
             return "✅", StepStatus.SUCCESS, exit_status
         else:
             return "❌", StepStatus.FAILURE, exit_status
@@ -1420,19 +1493,38 @@ def _check_postprocess_warnings(step_dir: Path) -> StepStatus:
         if not status_data:
             continue
 
-        # Check top-level success field for warning value
-        success_value = status_data.get("success")
-        if success_value == "warning":
+        # Classify post-processing health independently of the test-phase outcome:
+        # a test failure is already flagged via the step's own exit status.
+        classification = classify_postprocess_outcome(status_data)
+
+        if classification.outcome == PostprocessOutcome.POSTPROCESS_FAILURE:
+            logging.error(
+                f"Post-processing failure detected in {status_file}, raising the FAILURE flag"
+            )
+            return StepStatus.FAILURE
+
+        if classification.outcome == PostprocessOutcome.WARNING:
             logging.warning(
                 f"Post-process warning detected in {status_file}, setting the WARNING flag"
             )
             status = StepStatus.WARNING
 
-        if success_value in ("failure", "error"):
-            logging.error(f"Post-process {success_value} detected, raising the FAILURE flag")
-            return StepStatus.FAILURE
-
     return status
+
+
+def _check_user_notification_warnings(step_dir: Path) -> StepStatus:
+    """Check for warning-level user notification files (DSL user_notification)."""
+    notifications_dir = step_dir / USER_NOTIFICATION_DIRNAME
+    if not notifications_dir.is_dir():
+        return StepStatus.SUCCESS
+
+    if any(notifications_dir.glob("*__warning__*.txt")):
+        logging.warning(
+            f"User notification warning detected in {notifications_dir}, setting the WARNING flag"
+        )
+        return StepStatus.WARNING
+
+    return StepStatus.SUCCESS
 
 
 def _get_overall_status_from_steps(artifact_dir: Path) -> str:
@@ -1461,6 +1553,10 @@ def _get_overall_status_from_steps(artifact_dir: Path) -> str:
             # Check for postprocess warnings in this step (always check, regardless of exit status)
             postprocess_status = _check_postprocess_warnings(step_dir)
             step_statuses.append(postprocess_status)
+
+            # Check for user notification warnings in this step (always check, regardless of exit status)
+            user_notification_status = _check_user_notification_warnings(step_dir)
+            step_statuses.append(user_notification_status)
 
         # Priority: failure > ongoing > warning > unknown > success
         if StepStatus.FAILURE in step_statuses:
@@ -1505,6 +1601,10 @@ def _get_overall_step_status(artifact_dir: Path) -> StepStatus:
             postprocess_status = _check_postprocess_warnings(step_dir)
             step_statuses.append(postprocess_status)
 
+            # Check for user notification warnings in this step (always check, regardless of exit status)
+            user_notification_status = _check_user_notification_warnings(step_dir)
+            step_statuses.append(user_notification_status)
+
         # Priority: failure > ongoing > warning > unknown > success
         if StepStatus.FAILURE in step_statuses:
             return StepStatus.FAILURE
@@ -1538,6 +1638,44 @@ def _read_step_duration(step_dir: Path) -> str:
     except Exception as timing_error:
         logger.warning(f"Failed to read timing file {timing_file}: {timing_error}")
         return ""
+
+
+def _read_elapsed_since_pod_start(step_dir: Path) -> str:
+    """Compute elapsed time from the step pod start until now.
+
+    Reads the start timestamp from test_start.yaml (written at pod start) and
+    returns the time elapsed until datetime.now().
+    """
+
+    from datetime import datetime
+
+    start_file = step_dir / CI_METADATA_DIRNAME / "test_start.yaml"
+    if not start_file.exists():
+        return ""
+
+    try:
+        with open(start_file, encoding="utf-8") as f:
+            start_data = yaml.safe_load(f)
+
+        start_timestamp = start_data.get("start_time", {}).get("timestamp")
+        if start_timestamp is None:
+            return ""
+
+        elapsed_seconds = max(0, datetime.now().timestamp() - start_timestamp)
+    except Exception as start_error:
+        logger.warning(f"Failed to read start time file {start_file}: {start_error}")
+        return ""
+
+    hours = int(elapsed_seconds // 3600)
+    minutes = int((elapsed_seconds % 3600) // 60)
+    seconds = int(elapsed_seconds % 60)
+
+    if hours > 0:
+        return f"{hours}h {minutes}m {seconds}s"
+    elif minutes > 0:
+        return f"{minutes}m {seconds}s"
+    else:
+        return f"{seconds}s"
 
 
 def _read_total_duration(artifact_dir: Path | None) -> str:

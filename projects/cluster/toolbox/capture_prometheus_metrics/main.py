@@ -173,10 +173,6 @@ def create_configmap(args, ctx):
     with config_path.open("w", encoding="utf-8") as f:
         yaml.safe_dump(endpoint_config, f, default_flow_style=False, sort_keys=False)
 
-    variables_path = src_dir / "variables.yaml"
-    with variables_path.open("w", encoding="utf-8") as f:
-        yaml.safe_dump(ctx.variables, f, default_flow_style=False, sort_keys=False)
-
     metric_profiles_dir = src_dir / "metric_profiles"
     metric_profiles_dir.mkdir(parents=True, exist_ok=True)
 
@@ -184,17 +180,37 @@ def create_configmap(args, ctx):
     kb_profiles_dir = src_dir / "kube-burner_profiles"
     kb_profiles_dir.mkdir(parents=True, exist_ok=True)
 
+    if "=" in str(config_path):
+        raise ValueError(
+            f"Artifact path contains '=' which is incompatible with "
+            f"oc create configmap --from-file: {config_path}"
+        )
+
     from_file_args = [f"--from-file=config.yaml={config_path}"]
     for p in ctx.metric_profiles:
         shutil.copy2(p, metric_profiles_dir / p.name)
 
         with p.open("r", encoding="utf-8") as f:
             entries = yaml.safe_load(f)
-        cleaned = [{k: v for k, v in entry.items() if k in KUBE_BURNER_FIELDS} for entry in entries]
+
+        for entry in entries:
+            if isinstance(entry, dict) and "param_defaults" in entry:
+                for k, v in entry["param_defaults"].items():
+                    ctx.variables.setdefault(k, str(v))
+
+        cleaned = [
+            {k: v for k, v in entry.items() if k in KUBE_BURNER_FIELDS}
+            for entry in entries
+            if isinstance(entry, dict) and "metricName" in entry
+        ]
         cleaned_path = kb_profiles_dir / p.name
         with cleaned_path.open("w", encoding="utf-8") as f:
             yaml.safe_dump(cleaned, f, default_flow_style=False, sort_keys=False)
         from_file_args.append(f"--from-file={p.name}={cleaned_path}")
+
+    variables_path = src_dir / "variables.yaml"
+    with variables_path.open("w", encoding="utf-8") as f:
+        yaml.safe_dump(ctx.variables, f, default_flow_style=False, sort_keys=False)
 
     oc(
         "create",

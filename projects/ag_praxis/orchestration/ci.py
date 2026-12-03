@@ -14,8 +14,8 @@ import prepare_phase
 import test_phase
 
 from projects.caliper.orchestration.export import ensure_mlflow_destination_marker
-from projects.core.agentic.config_review import trigger_config_review_for_ci
-from projects.core.agentic.on_failure import agent_review_on_failure
+from projects.core.agentic_review.config_review import trigger_config_review_for_ci
+from projects.core.agentic_review.failure_review import agent_review_on_failure
 from projects.core.ci_entrypoint.fournos_resolve import create_fournos_resolve_entrypoint
 from projects.core.library import ci as ci_lib
 from projects.core.library import config, env, run, vault
@@ -27,7 +27,8 @@ from projects.core.library.export import (
     caliper_export_list_optional_vaults,
     caliper_export_list_vaults,
 )
-from projects.core.library.replot import caliper_replot_entrypoint
+from projects.core.orchestration.replot import caliper_replot_entrypoint
+from projects.rhoai.library.deploy import list_mandatory_vaults as rhoai_list_mandatory_vaults
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +47,11 @@ def init(presets=None):
 def init_vaults_for_phase(phase: str):
     """Initialize vaults for a specific CI phase."""
 
-    vault.phase_vault_init(phase)
+    extra_mandatory = []
+    if phase == "prepare":
+        extra_mandatory.extend(rhoai_list_mandatory_vaults())
+
+    vault.phase_vault_init(phase, extra_mandatory=(extra_mandatory or None))
 
 
 def _signal_callback(sig, frame, log_file):
@@ -78,11 +83,9 @@ def main(ctx, preset):
     """AG Praxis testing project CI operations for FORGE."""
     ctx.ensure_object(types.SimpleNamespace)
 
-    presets_list = list(preset)
-    if presets_list and "," in presets_list[0]:
-        lst = presets_list.pop(0)
-        presets_list = lst.split(",") + presets_list
+    presets_list = [p for item in preset for p in item.split(",")]
 
+    if presets_list:
         logger.info(f"Setting preset configuration from CLI: {presets_list}")
 
     init(presets_list)
@@ -155,6 +158,7 @@ main.add_command(
     create_fournos_resolve_entrypoint(
         vault_list_funcs=[
             vault.phase_vault_list_all,
+            rhoai_list_mandatory_vaults,
             caliper_export_list_vaults,
             caliper_export_list_optional_vaults,
             caliper_agentic_list_vaults,

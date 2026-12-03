@@ -61,6 +61,7 @@ deploy:
   image_pull_secrets: []
   service_account_name: ""
   supplemental_groups: []
+  node_selector: {}
   ready_timeout: 3600
   health_check_timeout: 120
 
@@ -93,8 +94,10 @@ profiler:
   labels: []
   rates: [200]
   max_seconds: 200
+  transfer_timeout_seconds: 300
 
 agent_analysis:
   enabled: false
   severity_threshold: 10
-  model: gemini-3.8-flash
+  model: gemini-4-neon
+  thinking_level: high

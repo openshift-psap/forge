@@ -8,6 +8,7 @@ from projects.caliper.engine.model import (
     BaseTestNode,
     ParseResult,
     PostProcessingPlugin,
+    ReportFile,
     UnifiedRunModel,
 )
 
@@ -71,7 +72,7 @@ class RhaiisPlugin(PostProcessingPlugin):
         report_ids: list[str] | None,
         group_id: str | None,
         visualize_config: dict[str, Any] | None,
-    ) -> list[str]:
+    ) -> list[ReportFile]:
         return []
 
     def compute_kpis(self, model: UnifiedRunModel) -> tuple[list[KpiRecord], KpiComputationStatus]:
@@ -102,6 +103,7 @@ class RhaiisPlugin(PostProcessingPlugin):
                 "output toks": labels.get("output_toks", ""),
                 "image_tag": labels.get("image_tag", ""),
                 "runtime_args": labels.get("runtime_args", ""),
+                "env_vars": labels.get("env_vars", ""),
                 "uuid": labels.get("run_uuid", ""),
                 "guidellm_start_time_ms": labels.get("guidellm_start_time_ms", ""),
                 "guidellm_end_time_ms": labels.get("guidellm_end_time_ms", ""),

@@ -1,17 +1,34 @@
 namespace: forge-praxis
 
 payload: default
-sweep: small
+sweep: smoke
 
-run_benchmark: false
+run_benchmark: true
 run_warmup: true
 
 skip_cleanup: false
 skip_prepare: false
-continue_on_flavor_failure: true
+skip_finalizers: false
 
-flavors:
-  - direct
-  - direct-gateway
-  - praxis
-  - praxis-gateway
+endpoints: [maas/praxis]
+# - svc
+# - gw
+# - maas/ipp
+# - maas/praxis
+
+matrix_benchmarking:
+  simulator_level:
+    labels: {}
+    dimensions: {}
+
+  deployment_level:
+    labels: {}
+    dimensions: {}
+
+  workload_level:
+    labels: {}
+    dimensions: {}
+
+  visualization:
+    legend_keys: {}
+    group_keys: null
