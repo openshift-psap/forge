@@ -176,11 +176,10 @@ def test_hf_vault_is_optional() -> None:
     optional = runtime_config.get_optional_vaults()
     assert "psap-forge-hf" in optional, f"hf vault must be optional, got: {optional}"
     assert "psap-forge-hf" not in mandatory, (
-        f"hf vault must not be mandatory (a pre-provisioned Secret needs no vault): {mandatory}"
+        f"hf vault must not be mandatory (a pre-provisioned Secret needs no vault, "
+        f"and Fournos rejects refs to missing hub vaults): {mandatory}"
     )
-    assert "psap-forge-hf" in runtime_config.get_vaults(), (
-        "the hf vault must still be mounted for jobs that create the Secret"
-    )
+    assert not set(mandatory) & set(optional), "a vault cannot be both mandatory and optional"
 
     rhaiis_image, vanilla_image = runtime_config.get_cpu_images()
     assert rhaiis_image and vanilla_image, "CPU images must be configured"

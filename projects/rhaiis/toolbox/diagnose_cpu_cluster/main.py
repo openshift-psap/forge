@@ -59,9 +59,11 @@ def run(
             both the ``master`` and ``worker`` roles.
         rhaiis_cpu_image: RHAIIS CPU image to display (passed by orchestration).
         vanilla_cpu_image: Vanilla CPU image to display (passed by orchestration).
-        label_state_path: JSON ledger of labels newly applied by --apply-labels.
-            When set, --remove-labels removes only the recorded keys, leaving
-            labels that pre-existed (e.g. applied by an operator) untouched.
+        label_state_path: JSON ledger written by --apply-labels, recording the
+            keys it added and the keys it rewrote or dropped with their previous
+            values. When set, --remove-labels only touches what the ledger
+            records, so labels applied (or values chosen) by an operator are
+            preserved or restored.
     """
     if apply_labels and remove_labels:
         raise ValueError("Cannot use --apply-labels and --remove-labels together")
@@ -90,19 +92,35 @@ def _remove_node_label_keys(node: str, keys: list[str], *, dry_run: bool) -> Non
     print(f"  {node}: removed {', '.join(sorted(keys))}")
 
 
-def _write_label_state(path: str, applied: dict[str, list[str]]) -> None:
-    """Record the label keys newly applied to each node."""
+def _write_label_state(
+    path: str,
+    added: dict[str, list[str]],
+    removed: dict[str, dict[str, str]],
+) -> None:
+    """Record the labels this run added and removed (with their previous values)."""
     state_path = Path(path)
     state_path.parent.mkdir(parents=True, exist_ok=True)
-    state_path.write_text(json.dumps(applied, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    payload = {"added": added, "removed": removed}
+    state_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def _read_label_state(path: str) -> dict[str, list[str]] | None:
-    """Read the ledger of newly applied labels, or None when absent."""
+def _read_label_state(path: str) -> dict[str, dict] | None:
+    """Read the label ledger, or None when absent."""
     state_path = Path(path)
     if not state_path.exists():
         return None
-    return json.loads(state_path.read_text(encoding="utf-8"))
+    payload = json.loads(state_path.read_text(encoding="utf-8"))
+    return {
+        "added": payload.get("added", {}),
+        "removed": payload.get("removed", {}),
+    }
+
+
+def _persist_label_state(
+    args, added: dict[str, list[str]], removed: dict[str, dict[str, str]]
+) -> None:
+    if args.label_state_path and not args.dry_run:
+        _write_label_state(args.label_state_path, added, removed)
 
 
 @task
@@ -304,22 +322,29 @@ def apply_node_labels(args, context):
         raise RuntimeError("No worker nodes found to label")
 
     newly_applied: dict[str, list[str]] = {}
+    newly_removed: dict[str, dict[str, str]] = {}
 
     for node, labels in planned:
-        # Reconcile: remove managed keys absent from newly computed labels.
-        current_managed = find_managed_labels_on_node(context.node_labels.get(node, {}))
-        keys_to_remove = sorted(k for k in current_managed if k not in labels)
-        for key in keys_to_remove:
-            context.node_labels[node].pop(key, None)
+        current = context.node_labels.setdefault(node, {})
 
-        _remove_node_label_keys(node, keys_to_remove, dry_run=args.dry_run)
+        # Reconcile: remove managed keys absent from newly computed labels, but
+        # remember their previous values so cleanup can restore labels an
+        # operator had applied (e.g. cpu-benchmark on an AVX2 node when the
+        # selected tier is AMX).
+        current_managed = find_managed_labels_on_node(current)
+        keys_to_remove = sorted(k for k in current_managed if k not in labels)
+        if keys_to_remove:
+            newly_removed[node] = {key: current[key] for key in keys_to_remove}
+            for key in keys_to_remove:
+                current.pop(key, None)
+            _remove_node_label_keys(node, keys_to_remove, dry_run=args.dry_run)
 
         if not labels:
             print(f"  {node}: no rhaiis labels (missing AVX2 or insufficient CPU)")
+            _persist_label_state(args, newly_applied, newly_removed)
             continue
 
-        before = context.node_labels.get(node, {})
-        new_keys = sorted(key for key in labels if key not in before)
+        new_keys = sorted(key for key in labels if key not in current)
         if new_keys:
             newly_applied[node] = new_keys
 
@@ -327,7 +352,7 @@ def apply_node_labels(args, context):
         cmd = f"oc label node {node} {label_args} --overwrite"
         if args.dry_run:
             print(f"  [dry-run] {cmd}")
-            context.node_labels.setdefault(node, {}).update(labels)
+            current.update(labels)
             continue
         result = oc(
             "label",
@@ -340,12 +365,11 @@ def apply_node_labels(args, context):
         if result.returncode != 0:
             raise RuntimeError(f"Failed to label node {node}: {result.stderr or result.stdout}")
         print(f"  {node}: {', '.join(sorted(labels.keys()))}")
-        context.node_labels.setdefault(node, {}).update(labels)
+        current.update(labels)
 
         # Persist incrementally so a later node failure still leaves cleanup
-        # knowing which labels this run added.
-        if args.label_state_path:
-            _write_label_state(args.label_state_path, newly_applied)
+        # knowing which labels this run added or removed.
+        _persist_label_state(args, newly_applied, newly_removed)
 
     mode = "dry-run" if args.dry_run else "applied"
     benchmark_nodes = sum(1 for _, labels in planned if labels.get(LABEL_CPU_BENCHMARK) == "true")
@@ -398,7 +422,7 @@ def remove_node_labels(args, context):
     if args.label_state_path and recorded is None:
         print("  no recorded label state — leaving pre-existing node labels in place")
         return "Node label removal skipped (no recorded labels)"
-    if recorded is not None and not any(recorded.values()):
+    if recorded is not None and not any(recorded["added"].values() or recorded["removed"].values()):
         print("  recorded label state is empty — nothing to remove")
         return "Node label removal skipped (nothing recorded)"
 
@@ -408,27 +432,47 @@ def remove_node_labels(args, context):
     removed_nodes = 0
     for node in context.nodes:
         if recorded is not None:
-            keys = recorded.get(node, [])
+            keys = recorded["added"].get(node, [])
+            restore = recorded["removed"].get(node, {})
         else:
             keys = find_managed_labels_on_node(context.node_labels.get(node, {}))
-        if not keys:
+            restore = {}
+
+        if not keys and not restore:
             print(f"  {node}: no rhaiis.io CPU labels present")
             continue
-        remove_args = [f"{key}-" for key in sorted(keys)]
-        cmd = f"oc label node {node} {' '.join(remove_args)}"
-        if args.dry_run:
-            print(f"  [dry-run] {cmd}")
-            removed_nodes += 1
-            continue
-        result = oc("label", "node", node, *remove_args, check=False)
-        if result.returncode != 0:
-            raise RuntimeError(
-                f"Failed to remove labels from node {node}: {result.stderr or result.stdout}"
-            )
-        print(f"  {node}: removed {', '.join(sorted(keys))}")
+
+        if keys:
+            remove_args = [f"{key}-" for key in sorted(keys)]
+            cmd = f"oc label node {node} {' '.join(remove_args)}"
+            if args.dry_run:
+                print(f"  [dry-run] {cmd}")
+            else:
+                result = oc("label", "node", node, *remove_args, check=False)
+                if result.returncode != 0:
+                    raise RuntimeError(
+                        f"Failed to remove labels from node {node}: {result.stderr or result.stdout}"
+                    )
+                print(f"  {node}: removed {', '.join(sorted(keys))}")
+
+        # Put back the labels preflight had to rewrite or drop (e.g. a
+        # cpu-benchmark label an operator applied to a lower tier node).
+        if restore:
+            restore_args = [f"{key}={value}" for key, value in sorted(restore.items())]
+            cmd = f"oc label node {node} {' '.join(restore_args)} --overwrite"
+            if args.dry_run:
+                print(f"  [dry-run] {cmd}")
+            else:
+                result = oc("label", "node", node, *restore_args, "--overwrite", check=False)
+                if result.returncode != 0:
+                    raise RuntimeError(
+                        f"Failed to restore labels on node {node}: {result.stderr or result.stdout}"
+                    )
+                print(f"  {node}: restored {', '.join(sorted(restore))}")
+
         removed_nodes += 1
 
-    mode = "dry-run" if args.dry_run else "removed"
+    mode = "dry-run" if args.dry_run else "restored"
     return f"Node labels {mode} on {removed_nodes}/{len(context.nodes)} worker node(s)"
 
 

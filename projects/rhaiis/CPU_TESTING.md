@@ -381,15 +381,26 @@ python -m projects.rhaiis.orchestration.cli cleanup \
   --namespace forge-rhaiis
 ```
 
-CI post-cleanup only removes CPU resources that preflight created: `diagnose_cpu_cluster`
-writes a ledger of newly applied label keys, and preflight records when it creates the
-`storage-config` Secret. A Secret or set of node labels that was already in place is
-left untouched.
+CI post-cleanup only removes CPU resources that preflight created. `diagnose_cpu_cluster`
+writes a ledger of the label keys it added **and** of the keys it dropped or rewrote with
+their previous values, so cleanup removes what preflight added and puts back what it
+replaced (for example a `cpu-benchmark` label an operator applied to a lower-tier node).
+Preflight also records when it creates the `storage-config` Secret.
+
+Both records live at the job artifact root (`ARTIFACT_BASE_DIR` under Fournos, otherwise
+the parent of the step directory), not in the preflight step directory, so post-cleanup
+in a later step finds them.
 
 The `psap-forge-hf` vault is validated non-strictly (`vaults_optional` in `config.yaml`),
 so a job that already has a `storage-config` Secret does not need the vault. Preflight
 fails with an explicit error only when the Secret is missing and the vault cannot supply
 the token.
+
+Optional vaults are also kept out of the FournosJob `spec.secretRefs`: Fournos rejects the
+whole job with `SecretRefNotFound` when the hub does not provide a referenced vault. A
+Fournos CPU job therefore needs a pre-provisioned `storage-config` Secret in its namespace
+(local runs can still create it from the vault). To have Fournos mount
+`psap-forge-hf`, move it from `vaults_optional` to `vaults` in `config.yaml`.
 
 ## Troubleshooting
 

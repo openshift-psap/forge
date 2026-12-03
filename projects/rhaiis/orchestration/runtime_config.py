@@ -197,14 +197,10 @@ def get_optional_vaults() -> list[str]:
 
     CPU preflight only needs psap-forge-hf when it has to create the
     storage-config Secret itself, so a pre-provisioned Secret does not require
-    the vault.
+    the vault. Optional vaults are never added to a FournosJob ``secretRefs``,
+    because Fournos rejects refs to vaults the hub does not provide.
     """
     return list(config.project.get_config("vaults_optional", []) or [])
-
-
-def get_vaults() -> list[str]:
-    """All vaults the job needs mounted, mandatory first then optional."""
-    return [*get_mandatory_vaults(), *get_optional_vaults()]
 
 
 def get_cpu_images() -> tuple[str, str]:

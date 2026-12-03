@@ -211,8 +211,15 @@ def test_label_state_roundtrip() -> None:
         path = f"{tmp}/label_state.json"
         assert _read_label_state(path) is None
 
-        _write_label_state(path, {"worker-1": [LABEL_CPU_BENCHMARK]})
-        assert _read_label_state(path) == {"worker-1": [LABEL_CPU_BENCHMARK]}
+        _write_label_state(
+            path,
+            {"worker-1": [LABEL_CPU_AMX]},
+            {"worker-2": {LABEL_CPU_BENCHMARK: "true"}},
+        )
+        assert _read_label_state(path) == {
+            "added": {"worker-1": [LABEL_CPU_AMX]},
+            "removed": {"worker-2": {LABEL_CPU_BENCHMARK: "true"}},
+        }
     print("  label state ledger  OK")
 
 

@@ -3,6 +3,7 @@
 import base64
 import json
 import logging
+import os
 import types
 from pathlib import Path
 
@@ -25,8 +26,16 @@ logger = logging.getLogger(__name__)
 
 
 def list_vaults() -> list[str]:
+    """Vaults referenced in the FournosJob ``spec.secretRefs``.
+
+    Fournos fails with ``SecretRefNotFound`` when a referenced vault is missing
+    from the hub, so only mandatory vaults are referenced. Optional vaults
+    (``vaults_optional``) are mounted for local runs when present, and a job
+    that needs one (e.g. psap-forge-hf to create ``storage-config``) must
+    otherwise rely on a pre-provisioned Secret.
+    """
     test_rhaiis.init()
-    return runtime_config.get_vaults()
+    return runtime_config.get_mandatory_vaults()
 
 
 def resolve_hardware_request(hardware_spec: dict) -> dict:
@@ -118,12 +127,28 @@ _CPU_LABEL_STATE_FILE = "cpu_label_state.json"
 _CPU_CREATED_SECRET_MARKER = "cpu_created_storage_config"
 
 
+def _cpu_job_state_dir() -> Path:
+    """Directory shared by every step of the job.
+
+    ``BASE_ARTIFACT_DIR`` is the current step's directory, so preflight and
+    post-cleanup would otherwise write and read different files. Fournos exports
+    ``ARTIFACT_BASE_DIR`` as the job artifact root; outside Fournos the parent of
+    the step (or run) directory holds the other phases.
+    """
+    configured_root = os.environ.get("ARTIFACT_BASE_DIR")
+    if configured_root:
+        return Path(configured_root)
+    if env.BASE_ARTIFACT_DIR is None:
+        raise RuntimeError("Cannot locate the CPU job state directory: BASE_ARTIFACT_DIR is unset")
+    return Path(env.BASE_ARTIFACT_DIR).parent
+
+
 def _cpu_label_state_path() -> Path:
-    return env.BASE_ARTIFACT_DIR / _CPU_LABEL_STATE_FILE
+    return _cpu_job_state_dir() / _CPU_LABEL_STATE_FILE
 
 
 def _cpu_created_secret_marker() -> Path:
-    return env.BASE_ARTIFACT_DIR / _CPU_CREATED_SECRET_MARKER
+    return _cpu_job_state_dir() / _CPU_CREATED_SECRET_MARKER
 
 
 def _cleanup_cpu_resources() -> None:
