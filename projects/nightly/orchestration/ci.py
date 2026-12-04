@@ -56,8 +56,11 @@ def _load_target_project_nightly_config() -> None:
 
     config.project.set_config("nightly", {**target_nightly, "project": project_name}, print=False)
     mlflow_config_path = "caliper.export.backend.mlflow.config"
-    for key in ("workspace", "experiment", "run_naming"):
-        config.project.set_config(f"{mlflow_config_path}.{key}", mlflow_config[key], print=False)
+    current_mlflow_config = config.project.get_config(mlflow_config_path, print=False)
+    current_mlflow_config.update(
+        {key: mlflow_config[key] for key in ("workspace", "experiment", "run_naming")}
+    )
+    config.project.set_config(mlflow_config_path, current_mlflow_config, print=False)
 
 
 @click.group(cls=ci_lib.HelpfulGroup)
