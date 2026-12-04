@@ -12,6 +12,7 @@ from pathlib import Path
 
 import yaml
 
+from projects.core import sitemap
 from projects.core.dsl import (  # noqa: F401
     always,
     entrypoint,
@@ -827,9 +828,18 @@ def extract_results(args, ctx):
         )
 
     if args.use_pvc:
-        return extract_results_from_copy_pod(args, ctx, results_dir)
+        extraction_summary = extract_results_from_copy_pod(args, ctx, results_dir)
     else:
-        return extract_results_from_sidecar(args, ctx, results_dir)
+        extraction_summary = extract_results_from_sidecar(args, ctx, results_dir)
+
+    for result_file in sorted(results_dir.glob("benchmarks-*.json")):
+        sitemap.register(
+            result_file,
+            type=sitemap.BenchmarkResults(),
+            description=f"GuideLLM raw results of {result_file.stem}",
+        )
+
+    return extraction_summary
 
 
 def _stage_trim_script(artifact_dir: Path) -> Path:
@@ -1301,6 +1311,7 @@ def capture_guidellm_state(*, artifact_dir: Path, namespace: str, benchmark_name
 
     pod_names = _get_job_pod_names(namespace, benchmark_name)
     for pod_name in pod_names:
+        log_path = logs_dir / f"guidellm_benchmark_{pod_name}.log"
         oc(
             "logs",
             pod_name,
@@ -1309,7 +1320,13 @@ def capture_guidellm_state(*, artifact_dir: Path, namespace: str, benchmark_name
             namespace,
             check=False,
             log_stdout=False,
-            stdout_dest=logs_dir / f"guidellm_benchmark_{pod_name}.log",
+            stdout_dest=log_path,
+        )
+        sitemap.register(
+            log_path,
+            type=sitemap.LogFile(),
+            description=f"GuideLLM benchmark logs of pod {pod_name}",
+            optional=True,  # a pod that never started leaves no logs behind
         )
         oc(
             "describe",

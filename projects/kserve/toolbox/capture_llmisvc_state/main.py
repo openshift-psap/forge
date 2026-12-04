@@ -5,6 +5,7 @@ LLMInferenceService state capture using task-based DSL
 Replaces llmd_capture_llmisvc_state Ansible role
 """
 
+from projects.core import sitemap
 from projects.core.dsl import entrypoint, execute_tasks, shell, task
 from projects.core.dsl.utils.k8s import oc_get_json
 
@@ -264,6 +265,11 @@ def _capture_pod_container_logs(
                 log_file.unlink()
             else:
                 total_files += 1
+                sitemap.register(
+                    log_file,
+                    type=sitemap.LogFile(),
+                    description=f"{description} of pod {pod_name}, container {container_name}",
+                )
 
         captured_count += 1
 
