@@ -137,7 +137,39 @@ def test_reensure_identity_metrics_skipped_when_unset(monkeypatch) -> None:
     test_phase._reensure_identity_metrics({"gateway": {"name": "gw", "namespace": "ns"}})
 
 
-def test_reensure_identity_metrics_runs_with_configured_value(monkeypatch) -> None:
+def test_capture_gateway_authpolicy_writes_yaml_and_reports_values(tmp_path, monkeypatch) -> None:
+    from projects.ag_praxis.toolbox.ensure_identity_metrics import main as ensure_main
+
+    policy = {"metadata": {"name": "maas-gateway-auth"}, "spec": _identity_filter(False)}
+
+    monkeypatch.setattr(ensure_main, "find_gateway_authpolicy", lambda *a: "maas-gateway-auth")
+    monkeypatch.setattr(ensure_main, "oc_get_json", lambda *a, **k: policy)
+
+    message = ensure_main.capture_gateway_authpolicy(
+        "maas-default-gateway", "openshift-ingress", tmp_path
+    )
+
+    dest = tmp_path / "artifacts" / "gateway_authpolicy.yaml"
+    assert dest.exists()
+    assert "maas-gateway-auth" in dest.read_text()
+    assert (
+        "identity metrics: {'/spec/defaults/rules/response/success/filters/identity/metrics': False}"
+        in message
+    )
+
+
+def test_capture_gateway_authpolicy_no_policy(tmp_path, monkeypatch) -> None:
+    from projects.ag_praxis.toolbox.ensure_identity_metrics import main as ensure_main
+
+    monkeypatch.setattr(ensure_main, "find_gateway_authpolicy", lambda *a: None)
+
+    message = ensure_main.capture_gateway_authpolicy(
+        "maas-default-gateway", "openshift-ingress", tmp_path
+    )
+
+    assert "No AuthPolicy owned by Gateway/maas-default-gateway" in message
+    assert not (tmp_path / "artifacts").exists()
+
     from projects.ag_praxis.orchestration import test_phase
     from projects.ag_praxis.toolbox.ensure_identity_metrics import main as ensure_main
     from projects.core.library import config

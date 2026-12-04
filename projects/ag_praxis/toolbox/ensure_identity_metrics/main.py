@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 
-from projects.core.dsl import entrypoint, execute_tasks, retry, task
+from projects.core.dsl import always, entrypoint, execute_tasks, retry, task
 from projects.core.dsl.utils.k8s import oc, oc_get_json
 
 logger = logging.getLogger("DSL")
@@ -16,7 +16,8 @@ def find_gateway_authpolicy(gateway_name, ingress_namespace):
 
     The policy name is derived from the gateway by maas-controller, not by a
     stable rule, so it is discovered through the ownerReference instead.
-    Shared with enable_maas_praxis, which enforces the flag at activation.
+    Shared with ensure_auth_caching, which enforces the cache TTLs on the same
+    policy.
     """
     result = oc(
         "get",
@@ -128,12 +129,16 @@ def run(
     streamed /v1/responses anyway (token metering fails open -- Finding 2 of
     maas-praxis-500-ext-proc-overflow.md).
 
-    This is the re-entrable half of enable_maas_praxis's identity-metrics
-    control: the activation command enforces the flag once its hot-path waits
-    have passed (the ipp->praxis platform transition rewrites the AuthPolicy),
-    and the orchestration re-invokes this command after model registration,
-    which rewrites it again. Fails loudly if the flag never takes effect, so a
+    This is the single enforcement point of the knob: the orchestration invokes
+    it after model registration, right before the test (registration rewrites
+    the gateway AuthPolicy under a second, so an activation-time patch would be
+    reverted before the benchmark -- enable_maas_praxis deliberately does not
+    touch the flag). Fails loudly if the flag never takes effect, so a
     benchmark never silently runs with the expensive per-request evaluation on.
+
+    An always-task captures the gateway AuthPolicy (e.g. maas-gateway-auth)
+    after enforcement, whether it succeeded or timed out: the post-mortem
+    record of what the policy actually held.
 
     Args:
         gateway_name: Name of the MaaS Gateway resource owning the AuthPolicy.
@@ -159,3 +164,44 @@ def enforce(args, ctx):
     if not ok:
         return False, message
     return message
+
+
+def capture_gateway_authpolicy(gateway_name, ingress_namespace, artifact_dir) -> str:
+    """Capture the gateway-owned AuthPolicy (e.g. maas-gateway-auth) to the artifacts.
+
+    The post-mortem record of what the policy actually held when enforcement
+    ended: the verified end state on success, or what maas-controller kept
+    reverting to when enforcement timed out. The identity-metrics values are
+    extracted with the shared layout-agnostic walker and reported in the
+    returned message; the yaml is the robust record (no credentials in
+    AuthPolicies, safe for artifacts).
+    """
+    import yaml
+
+    from projects.ag_praxis.toolbox.capture_maas_praxis.main import identity_metrics_entries
+
+    policy_name = find_gateway_authpolicy(gateway_name, ingress_namespace)
+    if policy_name is None:
+        return f"No AuthPolicy owned by Gateway/{gateway_name} in {ingress_namespace}"
+
+    policy = oc_get_json("authpolicy", name=policy_name, namespace=ingress_namespace)
+
+    artifacts = artifact_dir / "artifacts"
+    artifacts.mkdir(parents=True, exist_ok=True)
+    dest = artifacts / "gateway_authpolicy.yaml"
+    dest.write_text(yaml.safe_dump(policy, sort_keys=False) + "\n", encoding="utf-8")
+
+    entries = dict(identity_metrics_entries(policy.get("spec")))
+    return f"Captured AuthPolicy {policy_name} to {dest} (identity metrics: {entries or 'absent'})"
+
+
+@always
+@task
+def capture_authpolicy(args, ctx):
+    """Capture the gateway AuthPolicy, even when enforcement failed.
+
+    Delegates to capture_gateway_authpolicy; see its docstring. Runs after
+    enforce by task order, so the captured state is the end state of the
+    enforcement (or of the failed attempts at it).
+    """
+    return capture_gateway_authpolicy(args.gateway_name, args.ingress_namespace, args.artifact_dir)
