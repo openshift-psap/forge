@@ -7,6 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 import projects.core.library.config as core_config
+import projects.core.library.env as core_env
+from projects.core.ci_entrypoint.prepare_ci import CI_METADATA_DIRNAME
 from projects.core.library.matrix import MatrixCombination, activate_combination, compute_matrix
 
 PRESETS = {
@@ -82,6 +84,7 @@ def test_preset_scenario_single(fake_project):
     assert combos[0].overrides == PRESETS["auth_caching"]
     assert combos[0].labels == {"scenario": "auth_caching"}
     assert combos[0].artifact_dirname == "auth_caching"
+    assert combos[0].presets == ("auth_caching",)
 
 
 def test_preset_scenario_empty_list_is_baseline(fake_project):
@@ -91,6 +94,7 @@ def test_preset_scenario_empty_list_is_baseline(fake_project):
     assert combos[0].overrides == {}
     assert combos[0].labels == {"scenario": "default"}
     assert combos[0].artifact_dirname == "default"
+    assert combos[0].presets == ()
 
 
 def test_preset_scenario_list_merges_in_order_later_wins(fake_project):
@@ -109,6 +113,7 @@ def test_preset_scenario_list_merges_in_order_later_wins(fake_project):
     }
     assert combos[0].labels == {"scenario": "auth_caching+no_identity_metrics"}
     assert combos[0].artifact_dirname == "auth_caching+no_identity_metrics"
+    assert combos[0].presets == ("auth_caching", "no_identity_metrics")
 
 
 def test_preset_scenario_resolves_extends(fake_project):
@@ -211,6 +216,38 @@ def test_activate_combination_round_trips_preset_overrides(fake_project):
 
     assert fake_project.values["platform.praxis.auth_cache_ttl"] is None
     assert fake_project.values["platform.praxis.auth_evaluator_cache_size"] is None
+
+
+def test_activate_combination_records_applied_presets(fake_project, monkeypatch, tmp_path):
+    """Presets from the matrix 'presets' dimension are saved to presets_applied.txt."""
+    monkeypatch.setattr(core_env, "_tls_artifact_dir", SimpleNamespace(val=tmp_path))
+
+    combos = compute_matrix({"dimensions": {"presets": ["auth_caching"]}, "labels": {}})
+
+    recorded = tmp_path / CI_METADATA_DIRNAME / "presets_applied.txt"
+    assert not recorded.exists()
+
+    with activate_combination(combos[0]):
+        assert recorded.exists()
+
+    content = recorded.read_text()
+    assert "preset[auth_caching] platform.praxis.auth_cache_ttl --> 3600" in content
+    assert "preset[auth_caching] platform.praxis.auth_evaluator_cache_size --> 3" in content
+
+
+def test_activate_combination_without_presets_writes_nothing(fake_project, monkeypatch, tmp_path):
+    monkeypatch.setattr(core_env, "_tls_artifact_dir", SimpleNamespace(val=tmp_path))
+
+    combination = MatrixCombination(
+        overrides={"test.payload": "XS"},
+        labels={},
+        artifact_dirname="XS",
+    )
+
+    with activate_combination(combination):
+        pass
+
+    assert not (tmp_path / CI_METADATA_DIRNAME / "presets_applied.txt").exists()
 
 
 def test_plain_dimensions_still_work_without_config(monkeypatch):

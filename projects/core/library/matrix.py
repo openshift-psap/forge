@@ -1,4 +1,5 @@
 import logging
+import pathlib
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -26,6 +27,9 @@ class MatrixCombination:
     overrides: dict[str, Any] = field(default_factory=dict)
     labels: dict[str, str] = field(default_factory=dict)
     artifact_dirname: str = ""
+    # Names of the presets applied by the 'presets' dimension, in application
+    # order. Recorded to presets_applied.txt by activate_combination().
+    presets: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -93,6 +97,8 @@ def compute_matrix(matrix_config: dict) -> list[MatrixCombination]:
     Returns:
         List of MatrixCombination, one per cross-product point.
         Empty dimensions returns a single no-op combination.
+        Combinations from a 'presets' dimension carry the applied preset names
+        in their `presets` field.
     """
     dimensions = matrix_config.get("dimensions", {})
     label_map = matrix_config.get("labels", {})
@@ -120,9 +126,11 @@ def compute_matrix(matrix_config: dict) -> list[MatrixCombination]:
         overrides: dict[str, Any] = {}
         labels = {}
         dirname_parts = []
+        preset_names: tuple[str, ...] = ()
         for path, value, label_key in zip(config_paths, values, label_keys, strict=True):
             if isinstance(value, _PresetScenario):
                 overrides.update(value.overrides)
+                preset_names += value.names
                 display = _scenario_display(value)
             else:
                 overrides[path] = value
@@ -136,6 +144,7 @@ def compute_matrix(matrix_config: dict) -> list[MatrixCombination]:
                 overrides=overrides,
                 labels=labels,
                 artifact_dirname="_".join(dirname_parts),
+                presets=preset_names,
             )
         )
 
@@ -143,10 +152,47 @@ def compute_matrix(matrix_config: dict) -> list[MatrixCombination]:
     return combinations
 
 
+def _record_presets_applied(preset_names: tuple[str, ...]) -> None:
+    """Append the presets a matrix combination applies to presets_applied.txt.
+
+    Uses the same 'preset[name] key --> value' line format as
+    Config.apply_preset(), so matrix runs and project-args runs produce
+    comparable artifacts.
+    """
+    from projects.core.ci_entrypoint.prepare_ci import CI_METADATA_DIRNAME
+    from projects.core.library import config, env
+
+    artifact_dir = env.ARTIFACT_DIR
+    if artifact_dir is None:
+        raise ValueError(
+            "env.ARTIFACT_DIR is not initialized. "
+            "Call env.init() before running a matrix with presets."
+        )
+
+    lines = []
+    for name in preset_names:
+        for key, value in config.project.resolve_preset(name).items():
+            lines.append(f"preset[{name}] {key} --> {value}")
+
+    dest = pathlib.Path(artifact_dir) / CI_METADATA_DIRNAME / "presets_applied.txt"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with open(dest, "a") as f:
+        print("\n".join(lines), file=f)
+
+    logger.info("Matrix: recorded applied presets: %s", "+".join(preset_names))
+
+
 @contextmanager
 def activate_combination(combination: MatrixCombination):
-    """Temporarily set config values for a matrix combination."""
+    """Temporarily set config values for a matrix combination.
+
+    If the combination applies presets (from the 'presets' dimension), they are
+    recorded in presets_applied.txt under the current ARTIFACT_DIR.
+    """
     from projects.core.library import config
+
+    if combination.presets:
+        _record_presets_applied(combination.presets)
 
     if not combination.overrides:
         yield combination
