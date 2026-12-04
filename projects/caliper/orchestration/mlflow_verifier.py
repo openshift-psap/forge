@@ -1,7 +1,8 @@
 """Reusable MLflow nightly verifier.
 
 Connects to the MLflow tracking server, queries runs in the project's
-experiment, and extracts the version from the most recent run name.
+experiment, and extracts the version from the latest run name. If that name
+does not match the configured pattern, the verifier treats history as empty.
 
 Projects reuse this by subclassing in their nightly_resolvers/ package
 and setting NAME = "mlflow".  The version extraction pattern is read from
@@ -97,18 +98,19 @@ class CaliperMLflowVerifier(NightlyVerifier):
             logger.info("No runs found in MLflow experiment '%s'.", self.experiment)
             return None
 
-        latest_run = runs[0]
-        run_name = latest_run.info.run_name or ""
-        logger.info("Latest MLflow run: %s", run_name)
-
-        return self._extract_version(run_name)
-
-    def _extract_version(self, run_name: str) -> str:
-        match = self._version_re.search(run_name)
-        if not match:
-            raise ValueError(
-                f"Could not extract version from run name '{run_name}' "
-                f"using pattern '{self._version_re.pattern}'."
+        run_name = runs[0].info.run_name or ""
+        version = self._extract_version(run_name)
+        if version is None:
+            logger.info(
+                "Latest MLflow run '%s' does not match the configured version pattern; "
+                "treating history as empty.",
+                run_name,
             )
+            return None
 
-        return match.group(1)
+        logger.info("Latest MLflow run: %s", run_name)
+        return version
+
+    def _extract_version(self, run_name: str) -> str | None:
+        match = self._version_re.search(run_name)
+        return match.group(1) if match else None
