@@ -872,8 +872,14 @@ def do_test_praxis():
         prepare_user_workload_monitoring,
         validate_user_workload_monitoring,
     )
+    from projects.core.library.ci import ensure_kubeconfig_works
     from projects.core.library.matrix import compute_matrix
     from projects.core.orchestration.utils.k8s import ensure_namespace
+
+    # Fail fast if no kubeconfig is available: without it, oc falls back to the
+    # pod service account and user workload monitoring fails with a confusing
+    # 'Forbidden' error on the openshift-monitoring configmap.
+    ensure_kubeconfig_works()
 
     validate_user_workload_monitoring()
     prepare_user_workload_monitoring(during="test")

@@ -149,6 +149,12 @@ def prepare():
     logger.info("=== AG Praxis Project Prepare Phase ===")
 
     from projects.cluster.library.prom.collection import prepare_user_workload_monitoring
+    from projects.core.library.ci import ensure_kubeconfig_works
+
+    # Fail fast if no kubeconfig is available: without it, oc falls back to the
+    # pod service account and user workload monitoring fails with a confusing
+    # 'Forbidden' error on the openshift-monitoring configmap.
+    ensure_kubeconfig_works()
 
     prepare_user_workload_monitoring(during="prepare")
 
