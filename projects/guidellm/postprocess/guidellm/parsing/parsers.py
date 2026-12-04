@@ -374,6 +374,11 @@ class GuideLLMParser:
         # Extract latency metrics (request_latency is already in seconds from guidellm)
         request_latency_median = get_metric_value("request_latency", "median")
         request_latency_p95 = get_metric_value("request_latency", "p95")
+        request_latency_p10 = get_metric_value("request_latency", "p10")
+        request_latency_p25 = get_metric_value("request_latency", "p25")
+        request_latency_p50 = get_metric_value("request_latency", "p50")
+        request_latency_p75 = get_metric_value("request_latency", "p75")
+        request_latency_p90 = get_metric_value("request_latency", "p90")
 
         # Extract TTFT percentiles
         ttft_median = get_metric_value("time_to_first_token_ms", "median") / 1000.0
@@ -461,6 +466,11 @@ class GuideLLMParser:
             # Latency metrics (already in seconds)
             request_latency_median=request_latency_median,
             request_latency_p95=request_latency_p95,
+            request_latency_p10=request_latency_p10,
+            request_latency_p25=request_latency_p25,
+            request_latency_p50=request_latency_p50,
+            request_latency_p75=request_latency_p75,
+            request_latency_p90=request_latency_p90,
             ttft_median=ttft_median,
             ttft_p10=ttft_p10,
             ttft_p25=ttft_p25,
@@ -601,6 +611,11 @@ class GuideLLMParser:
             "tpot_p99": [],
             "request_latency_median": [],
             "request_latency_p95": [],
+            "request_latency_p10": [],
+            "request_latency_p25": [],
+            "request_latency_p50": [],
+            "request_latency_p75": [],
+            "request_latency_p90": [],
             "successful_requests": [],
             "errored_requests": [],
             "request_concurrency": [],  # Effective concurrency to curves
@@ -638,6 +653,11 @@ class GuideLLMParser:
             curves["tpot_p99"].append(benchmark.tpot_p99)
             curves["request_latency_median"].append(benchmark.request_latency_median)
             curves["request_latency_p95"].append(benchmark.request_latency_p95)
+            curves["request_latency_p10"].append(benchmark.request_latency_p10)
+            curves["request_latency_p25"].append(benchmark.request_latency_p25)
+            curves["request_latency_p50"].append(benchmark.request_latency_p50)
+            curves["request_latency_p75"].append(benchmark.request_latency_p75)
+            curves["request_latency_p90"].append(benchmark.request_latency_p90)
             curves["successful_requests"].append(benchmark.successful_requests)
             curves["errored_requests"].append(benchmark.errored_requests)
             curves["request_concurrency"].append(
