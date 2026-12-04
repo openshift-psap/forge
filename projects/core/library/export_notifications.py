@@ -480,7 +480,6 @@ def _send_detailed_completion_notification(
     step_status,
     dry_run: bool = False,
 ) -> bool:
-
     notification_status, notification_success = _build_enhanced_notification(
         artifact_dir, project, finish_reason, status, step_status
     )
