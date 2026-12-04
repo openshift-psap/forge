@@ -364,16 +364,25 @@ def _create_maas_api_key(namespace, maas_gateway_url, curl_connect_to, subscript
 def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
     """Toggle praxis activation based on the endpoint name.
 
-    maas/default touches nothing: the MaaS configuration is benchmarked exactly
-    as deployed (the 3.5 baseline, or the operator default on later versions).
-    It does NOT clean forge-owned leftovers from previous praxis/ipp runs
-    (payload-processing-type annotation, AUTH_SERVICE_TIMEOUT override) -- the
-    destructive cleanup phase is the reset between campaigns.
+    maas/default benchmarks the platform defaults: the forge-owned knobs a
+    previous praxis/ipp run can leave behind (payload-processing annotations,
+    payload spec, AUTH_SERVICE_TIMEOUT override, PodMonitors) are reset, the
+    hot-path pods bumped for freshness like every other endpoint, and the
+    default state verified -- so a baseline is never silently benchmarked
+    with a leftover knob in effect.
     """
     from projects.ag_praxis.toolbox.enable_maas_praxis import main as enable_maas_praxis_command
 
     if ep_name == "maas/default":
-        logger.info("Endpoint %s: leaving the default MaaS configuration untouched", ep_name)
+        logger.info("Endpoint %s: ensuring the default MaaS configuration is in effect", ep_name)
+
+        from projects.ag_praxis.toolbox.ensure_maas_default import main as ensure_maas_default
+
+        ensure_maas_default.run(
+            tenant_namespace=maas_cfg["tenant_namespace"],
+            ingress_namespace=maas_cfg["gateway"]["namespace"],
+            gateway_name=maas_cfg["gateway"]["name"],
+        )
         return
 
     if ep_name == "maas/praxis":
