@@ -44,6 +44,7 @@ class _PlotRegistry:
         )
         from .plotting.request_scatter import generate_request_scatter_report
         from .plotting.request_status import generate_request_status_report
+        from .plotting.test_status import generate_test_status_report
 
         self._registry = {
             "report_performance_analysis": {
@@ -81,6 +82,15 @@ class _PlotRegistry:
                     "report_title": "GuideLLM Request Scatter",
                 },
                 "description": "per-request latency and output tokens per response over time, colored by concurrency level",
+            },
+            "report_test_status": {
+                "function": generate_test_status_report,
+                "type": "report",
+                "title": "Test Status Report",
+                "kwargs": {
+                    "report_title": "Test Status Report",
+                },
+                "description": "red-flag status report: error rate, throughput, TTFT/TPOT indicators per rate point",
             },
         }
         return self._registry
@@ -251,6 +261,9 @@ class GuideLLMPlugin(PostProcessingPlugin):
                     kwargs["legend_keys"] = legend_keys
                 if group_keys is not None and "group_keys" in sig.parameters:
                     kwargs["group_keys"] = group_keys
+                status_thresholds = settings.get("test_status_thresholds")
+                if status_thresholds is not None and "thresholds" in sig.parameters:
+                    kwargs["thresholds"] = status_thresholds
 
             if plot_config["type"] == "report":
                 kwargs["report_number"] = report_counter
