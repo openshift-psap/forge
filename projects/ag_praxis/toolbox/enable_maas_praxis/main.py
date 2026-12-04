@@ -221,10 +221,7 @@ def run(
     gateway_name: str = "maas-default-gateway",
     payload_processing_config: dict | None = None,
     extproc_max_requests: int | None = None,
-    identity_metrics: bool | None = None,
     auth_timeout: str | None = None,
-    auth_cache_ttl: int | None = None,
-    auth_evaluator_cache_size: int | None = None,
 ):
     """Activate or deactivate praxis payload processing on a MaasTenantConfig.
 
@@ -241,6 +238,14 @@ def run(
     (container port 9090) and the gateway pods' Envoy/kuadrant stats
     (istio-proxy port 15020) — both visible through thanos-querier; they are
     verified (verify_podmonitors) and removed on deactivation.
+
+    The identity-metrics and auth-caching knobs (platform.praxis.identity_metrics,
+    auth_cache_ttl, auth_evaluator_cache_size) are deliberately NOT applied here:
+    model registration, which the orchestration runs right after activation,
+    rewrites the gateway AuthPolicy within a second and would revert them before
+    the benchmark. They are enforced by their own toolbox commands
+    (ensure_identity_metrics, ensure_auth_caching), invoked by the orchestration
+    after model registration -- right before the test.
 
     Args:
         activate: True to enable praxis, False to disable.
@@ -259,15 +264,6 @@ def run(
             ext_proc calls the gateway sheds requests with an empty HTTP 500 before auth.
             Valid range 1-1024. The effective limits are verified against the gateway's
             live Envoy config (see verify_extproc_limits).
-        identity_metrics: Value for the `metrics` field of the identity response filter
-            on the gateway AuthPolicy (maas-controller hardcodes true). False removes
-            authorino's per-request metric-label evaluation (~38% of its CPU per auth;
-            the labels feed usage metering that is broken on streamed /v1/responses
-            anyway). True restores it for metering-focused runs. None keeps the
-            controller default. Enforced after the hot-path waits, self-healing, by
-            ensure_identity_metrics (see its docstring for why enforcing earlier is
-            reverted), and re-enforced after model registration by the orchestration
-            (the toolbox command ensure_identity_metrics).
         auth_timeout: Timeout of the kuadrant wasm shim's auth-service hop to
             authorino, in Envoy duration format (e.g. "200ms", "2s", "1m"). RHCL
             configures the shim with a 200ms default and failureMode deny
@@ -284,27 +280,6 @@ def run(
             the platform baseline (the RHCL 200ms) -- also on deactivation,
             since the env var is a cluster-wide change that must not outlive
             the praxis campaign.
-        auth_cache_ttl: TTL (seconds) of the evaluation caches on the gateway
-            AuthPolicy (maas-gateway-auth; maas-controller ships ttl 60 on
-            every cached rule). The praxis workload uses one shared API key,
-            so a long TTL (e.g. 3600) makes the full auth pipeline (CEL
-            compiles, OPA, maas-api metadata hops) run once per TTL and every
-            other Check a cheap cache hit -- a perf-run choice: auth-focused
-            runs must keep it low, since one cache exercise per TTL leaves the
-            auth path basically unmeasured. The wasm shim still sends a Check
-            per request; the TTL caches the evaluation inside authorino, it
-            does not remove the RPC. Enforced self-healing after the hot-path
-            waits by ensure_auth_caching (see its docstring for the
-            maas-controller revert dynamics), and re-enforced after model
-            registration by the orchestration (the toolbox command
-            ensure_auth_caching). None keeps the maas-controller default (60).
-        auth_evaluator_cache_size: Size (MB) of authorino's evaluator cache
-            (spec.evaluatorCacheSize on the Authorino CR, default 1). Not
-            optional when raising the TTL (CONNLINK-2020): the cache
-            (freecache) silently refuses entries larger than 1/1024 of its
-            size, and the cache keys embed the raw API key -- at the default
-            1 MB nothing may store, with no log or metric showing it. None
-            keeps the default.
     """
     if (
         extproc_max_requests is not None
@@ -323,13 +298,6 @@ def run(
             f'Expected an Envoy duration (e.g. "500ms", "2s", "1m") matching '
             f"{AUTH_TIMEOUT_PATTERN.pattern}."
         )
-
-    for knob in (auth_cache_ttl, auth_evaluator_cache_size):
-        if knob is not None and knob < 1:
-            raise ValueError(
-                f"Invalid auth caching value: {knob!r}. "
-                "auth_cache_ttl and auth_evaluator_cache_size must be positive."
-            )
 
     return execute_tasks(locals())
 
@@ -842,87 +810,6 @@ def verify_extproc_limits(args, ctx):
         return False, "No extproc cluster carries circuit_breakers thresholds yet"
 
     return f"ExtProc budget {expected} in effect on: {', '.join(sorted(seen))}"
-
-
-@retry(attempts=30, delay=10, backoff=1.0)
-@task
-def ensure_identity_metrics(args, ctx):
-    """Enforce the identity-metrics flag on the gateway AuthPolicy, self-healing.
-
-    maas-controller hardcodes `metrics: true` on the identity response filter
-    (with it on, authorino re-compiles and re-evaluates the filter's CEL label
-    expressions on every request: metricLabels, 72-88% of its CPU in pprof
-    profiles; turning it off cut authorino CPU per successful auth by ~38%) and
-    regenerates the whole AuthPolicy from its template when its platform
-    reconcile completes. Enforcing this late -- after wait_for_deployment_images
-    and the readiness waits -- is what makes the patch stick: the payload
-    deployment roll those waits observe is downstream of the AuthPolicy
-    rewrite, so once they pass, the ipp->praxis transition that toggle_annotation
-    started is done (observed 2026-12-01: a patch applied right after the
-    toggle was reverted ~4 minutes later, when the controller's platform
-    reconcile -- itself delayed by an IPP-writer termination -- regenerated the
-    policy).
-
-    The loop still re-applies the patch on every mismatch, so a later
-    maas-controller reconcile reverting the flag mid-verification is healed
-    instead of failing the run; model registration, which rewrites the policy
-    again, is covered by the orchestration re-invoking ensure_identity_metrics
-    after _register_maas_model. Fails the run only if the flag never takes
-    effect on both the AuthPolicy and the kuadrant-derived AuthConfigs, instead
-    of silently benchmarking with the expensive per-request metric-label
-    evaluation on.
-    """
-    if not args.activate or args.identity_metrics is None:
-        return "Skipped: no identity metrics to enforce"
-
-    from projects.ag_praxis.toolbox.ensure_identity_metrics.main import enforce_once
-
-    ok, message = enforce_once(
-        args.gateway_name, args.ingress_namespace, args.kuadrant_namespace, args.identity_metrics
-    )
-    if not ok:
-        return False, message
-    return message
-
-
-@retry(attempts=30, delay=10, backoff=1.0)
-@task
-def ensure_auth_caching(args, ctx):
-    """Enforce the auth caching settings (cache TTL, evaluator cache size).
-
-    maas-controller regenerates the whole gateway AuthPolicy from its template
-    on platform reconciles and on model registration, resetting every cache
-    TTL to its shipped 60 -- the same revert dynamics as the identity-metrics
-    flag (see ensure_identity_metrics). Like there, enforcing this late --
-    after the hot-path waits -- is what makes the patch stick, and the loop
-    re-applies on every mismatch so a reconcile landing mid-verification is
-    healed instead of failing the run. Model registration, which rewrites the
-    policy again, is covered by the orchestration re-invoking the toolbox
-    command ensure_auth_caching after _register_maas_model.
-
-    Fails the run only if the settings never take effect on their ground
-    truth layers: the kuadrant-derived AuthConfigs for the TTL (what authorino
-    actually evaluates) and the authorino Deployment for the evaluator cache
-    size (the --evaluator-cache-size container arg rolled by the
-    authorino-operator).
-    """
-    if not args.activate:
-        return "Skipped: praxis is being deactivated"
-    if args.auth_cache_ttl is None and args.auth_evaluator_cache_size is None:
-        return "Skipped: no auth caching configured"
-
-    from projects.ag_praxis.toolbox.ensure_auth_caching.main import enforce_once
-
-    ok, message = enforce_once(
-        args.gateway_name,
-        args.ingress_namespace,
-        args.kuadrant_namespace,
-        args.auth_cache_ttl,
-        args.auth_evaluator_cache_size,
-    )
-    if not ok:
-        return False, message
-    return message
 
 
 @retry(attempts=30, delay=10, backoff=1.0)

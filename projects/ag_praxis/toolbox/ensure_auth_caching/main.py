@@ -268,12 +268,12 @@ def run(
       keys embed the raw API key -- at the default 1 MB nothing may store,
       with no log or metric showing it.
 
-    This is the re-entrable half of enable_maas_praxis's auth-caching control:
-    the activation command enforces the settings once its hot-path waits have
-    passed (the ipp->praxis platform transition rewrites the AuthPolicy), and
-    the orchestration re-invokes this command after model registration, which
-    rewrites it again. Fails loudly if the settings never take effect, so a
-    benchmark never silently runs against the 60s TTL and the 1 MB cache.
+    This is the single enforcement point of the knobs: the orchestration invokes
+    it after model registration, right before the test (registration rewrites
+    the gateway AuthPolicy under a second, so an activation-time patch would be
+    reverted before the benchmark -- enable_maas_praxis deliberately does not
+    touch the cache settings). Fails loudly if the settings never take effect,
+    so a benchmark never silently runs against the 60s TTL and the 1 MB cache.
 
     Args:
         gateway_name: Name of the MaaS Gateway resource owning the AuthPolicy.
@@ -285,6 +285,13 @@ def run(
         evaluator_cache_size: Evaluator cache size (MB) to enforce on the
             Authorino CR. None leaves the cache size alone.
     """
+    for knob in (auth_cache_ttl, evaluator_cache_size):
+        if knob is not None and knob < 1:
+            raise ValueError(
+                f"Invalid auth caching value: {knob!r}. "
+                "auth_cache_ttl and evaluator_cache_size must be positive."
+            )
+
     return execute_tasks(locals())
 
 

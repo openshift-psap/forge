@@ -375,10 +375,7 @@ def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
             gateway_name=maas_cfg["gateway"]["name"],
             payload_processing_config=praxis_cfg.get("payload_processing"),
             extproc_max_requests=praxis_cfg.get("extproc_max_requests"),
-            identity_metrics=praxis_cfg.get("identity_metrics"),
             auth_timeout=praxis_cfg.get("auth_timeout"),
-            auth_cache_ttl=praxis_cfg.get("auth_cache_ttl"),
-            auth_evaluator_cache_size=praxis_cfg.get("auth_evaluator_cache_size"),
         )
     elif ep_name == "maas/ipp":
         logger.info("Deactivating praxis for endpoint %s", ep_name)
@@ -391,15 +388,15 @@ def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
 
 
 def _reensure_identity_metrics(maas_cfg):
-    """Re-enforce the identity-metrics flag after model registration.
+    """Enforce the identity-metrics flag after model registration.
 
-    maas-controller regenerates the gateway AuthPolicy from its template when a
-    model is registered (the MaaSAuthPolicy reconcile rewrites the gateway
-    policy under a second after the MaaSModelRef creation), reverting the flag
-    enforced during praxis activation -- which cannot cover this, since
-    registration runs after enable_maas_praxis, right here. Without this
-    re-enforcement the benchmark would silently run with authorino's expensive
-    per-request metric-label evaluation back on.
+    This is the single enforcement point of the knob: maas-controller
+    regenerates the gateway AuthPolicy from its template when a model is
+    registered (the MaaSAuthPolicy reconcile rewrites the gateway policy under
+    a second after the MaaSModelRef creation), so an activation-time patch
+    would be reverted before the benchmark anyway -- the flag is enforced
+    here, right before the test. Without it the benchmark would silently run
+    with authorino's expensive per-request metric-label evaluation back on.
     """
     identity_metrics = config.project.get_config("platform.praxis").get("identity_metrics")
     if identity_metrics is None:
@@ -415,13 +412,13 @@ def _reensure_identity_metrics(maas_cfg):
 
 
 def _reensure_auth_caching(maas_cfg):
-    """Re-enforce the auth caching settings after model registration.
+    """Enforce the auth caching settings after model registration.
 
     Same revert window as the identity-metrics flag: the MaaSAuthPolicy
     reconcile rewrites the gateway AuthPolicy on registration, resetting every
-    cache TTL to the maas-controller default (60). Without this re-enforcement
-    the benchmark would silently run the auth pipeline once per 60s window
-    instead of the configured TTL.
+    cache TTL to the maas-controller default (60). Like there, this is the
+    single enforcement point -- the settings are applied right before the
+    test, when nothing rewrites the policy afterwards.
     """
     praxis_cfg = config.project.get_config("platform.praxis")
     auth_cache_ttl = praxis_cfg.get("auth_cache_ttl")
