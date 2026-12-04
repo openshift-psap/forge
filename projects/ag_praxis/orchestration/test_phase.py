@@ -823,14 +823,16 @@ def _run_test_matrix(
             if sim_combo.artifact_dirname
             else contextlib.nullcontext()
         )
-        with activate_combination(sim_combo), sim_dir:
+        # enter the artifact dir first so that activate_combination() records
+        # the applied presets inside the combination's own artifact dir
+        with sim_dir, activate_combination(sim_combo):
             for dep_combo in deployment_combos:
                 dep_dir = (
                     env.NextArtifactDir(dep_combo.artifact_dirname)
                     if dep_combo.artifact_dirname
                     else contextlib.nullcontext()
                 )
-                with activate_combination(dep_combo), dep_dir:
+                with dep_dir, activate_combination(dep_combo):
                     endpoints, model_name, maas_endpoint = _prepare_test_endpoints(
                         test_namespace, maas_cfg
                     )
@@ -840,7 +842,7 @@ def _run_test_matrix(
                             if wl_combo.artifact_dirname
                             else contextlib.nullcontext()
                         )
-                        with activate_combination(wl_combo), wl_dir:
+                        with wl_dir, activate_combination(wl_combo):
                             if run_benchmark:
                                 _validate_benchmark_rates()
 
