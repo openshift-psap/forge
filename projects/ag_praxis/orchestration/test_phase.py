@@ -362,8 +362,19 @@ def _create_maas_api_key(namespace, maas_gateway_url, curl_connect_to, subscript
 
 
 def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
-    """Toggle praxis activation based on the endpoint name."""
+    """Toggle praxis activation based on the endpoint name.
+
+    maas/default touches nothing: the MaaS configuration is benchmarked exactly
+    as deployed (the 3.5 baseline, or the operator default on later versions).
+    It does NOT clean forge-owned leftovers from previous praxis/ipp runs
+    (payload-processing-type annotation, AUTH_SERVICE_TIMEOUT override) -- the
+    destructive cleanup phase is the reset between campaigns.
+    """
     from projects.ag_praxis.toolbox.enable_maas_praxis import main as enable_maas_praxis_command
+
+    if ep_name == "maas/default":
+        logger.info("Endpoint %s: leaving the default MaaS configuration untouched", ep_name)
+        return
 
     if ep_name == "maas/praxis":
         logger.info("Activating praxis for endpoint %s", ep_name)
@@ -737,6 +748,7 @@ def _prepare_test_endpoints(test_namespace, maas_cfg):
         llmisvc_name = maas_cfg["llmisvc_name"]
         maas_endpoint = f"{maas_gateway_url}/{test_namespace}/{llmisvc_name}"
         logger.info("MaaS external endpoint: %s", maas_endpoint)
+        endpoint_map["maas/default"] = (maas_endpoint, None)
         endpoint_map["maas/ipp"] = (maas_endpoint, None)
         endpoint_map["maas/praxis"] = (maas_endpoint, None)
 

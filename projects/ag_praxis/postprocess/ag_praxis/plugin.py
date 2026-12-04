@@ -39,7 +39,7 @@ class AgPraxisPlugin(GuideLLMPlugin):
         PLOT_REGISTRY[OVERHEAD_REPORT_ID] = {
             "function": None,
             "type": "report",
-            "description": "Endpoint overhead analysis comparing svc, maas/ipp, and maas/praxis",
+            "description": "Endpoint overhead analysis comparing svc, maas/default, maas/ipp, and maas/praxis",
         }
         PLOT_REGISTRY[AUTH_SATURATION_REPORT_ID] = {
             "function": None,

@@ -13,6 +13,7 @@ skip_finalizers: false
 endpoints: [maas/praxis]
 # - svc
 # - gw
+# - maas/default
 # - maas/ipp
 # - maas/praxis
 
