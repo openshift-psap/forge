@@ -109,7 +109,7 @@ praxis:
   # maas-praxis-500-ext-proc-overflow.md). Set true for metering-focused runs;
   # null keeps the controller default. Can also be used as a matrix
   # deployment_level dimension ([true, false]) for A/B measurements.
-  identity_metrics: false
+  identity_metrics: true
   # Timeout of the kuadrant wasm shim's auth-service hop to authorino, in Envoy
   # duration format (e.g. "200ms", "2s", "1m"). RHCL configures the shim with a
   # 200ms default and failureMode deny (RHOAIENG-71638): under high concurrency
