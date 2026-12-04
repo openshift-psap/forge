@@ -20,6 +20,9 @@ from projects.core.library import config, env, run, vault
 from projects.core.library.run_parallel import Parallel
 from projects.core.notifications.send import send_notification
 from projects.fournos_launcher.orchestration import job_management, pr_args, tunnelling
+from projects.fournos_launcher.toolbox.cleanup_fjob.main import (
+    run as cleanup_fjob,
+)
 from projects.fournos_launcher.toolbox.submit_and_wait.main import (
     run as submit_and_wait,
 )
@@ -46,7 +49,7 @@ def _signal_handler_sigterm(sig, frame):
 def _cleanup_fjob(job_name):
     """Clean up a FournosJob, creating a notification if the MLFlow link is missing."""
     try:
-        ctx = _cleanup_fjob(
+        ctx = cleanup_fjob(
             job_name=job_name,
             namespace=config.project.get_config("fournos.namespace"),
         )
