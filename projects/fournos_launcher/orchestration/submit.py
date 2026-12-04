@@ -216,21 +216,6 @@ def send_github_notification(
         ocpci_results_link = get_ocpci_link("", is_raw_file=False, is_dir=True)
         execution_logs_link = get_ocpci_link("run.log", is_raw_file=True)
 
-        # Collect individual task log files
-        task_log_links = []
-        for log_file in artifact_dir.glob("**/task_logs/*"):
-            if log_file.is_file():
-                rel_path = log_file.relative_to(artifact_dir)
-                ci_link = get_ocpci_link(str(rel_path), is_raw_file=True)
-                task_log_links.append(f"  - [{log_file.name}]({ci_link})")
-
-        # Format task logs section
-        if task_log_links:
-            task_logs_section = "* Task logs:\n" + "\n".join(task_log_links)
-        else:
-            task_logs_dir_link = get_ocpci_link("task_logs", is_raw_file=False, is_dir=True)
-            task_logs_section = f"* [Task logs]({task_logs_dir_link})"
-
         # Calculate duration if start_time is provided
         duration_str = ""
         if start_time is not None:
@@ -259,7 +244,6 @@ def send_github_notification(
 <summary>{status_flag} Submission of <code>{project_name} {presets}</code> {status_verb} <code>{duration_str.strip()}</code> {status_flag}</summary>
 
 * [OCPCI Test results]({ocpci_results_link})
-{task_logs_section}
 * [Execution logs]({execution_logs_link})
 * {test_results_link.replace("[Test Results]", "[MLFlow Test Results]")}
 
