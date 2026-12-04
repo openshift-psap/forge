@@ -24,6 +24,7 @@ from subprocess import TimeoutExpired
 
 import yaml
 
+from projects.core import sitemap
 from projects.core.dsl import entrypoint, execute_tasks, shell, task
 from projects.core.dsl.utils.k8s import oc, oc_get_json
 
@@ -483,6 +484,7 @@ def capture_kserve_controller_logs(args, context):
         controller_logs_dir,
         namespace=namespace,
         selector=selector,
+        description="KServe controller current logs",
     )
 
     # Create previous logs subdirectory
@@ -496,6 +498,7 @@ def capture_kserve_controller_logs(args, context):
         selector=selector,
         file_suffix=".previous",
         oc_flags="--previous",
+        description="KServe controller previous logs",
     )
 
     if captured_count == 0:
@@ -516,6 +519,7 @@ def _capture_pod_container_logs(
     selector,
     file_suffix="",
     oc_flags="",
+    description="logs",
 ):
     """
     Capture logs from pods matching a label selector - one file per container.
@@ -528,6 +532,7 @@ def _capture_pod_container_logs(
         selector: Label selector of the pods
         file_suffix: Suffix for log files (e.g., ".previous")
         oc_flags: Additional flags for oc logs command (e.g., "--previous")
+        description: Description of the log files, for the artifact sitemap
 
     Returns:
         Tuple of (captured_pod_count, total_non_empty_files)
@@ -572,6 +577,11 @@ def _capture_pod_container_logs(
                 log_file.unlink()
             else:
                 total_files += 1
+                sitemap.register(
+                    log_file,
+                    type=sitemap.LogFile(),
+                    description=f"{description} of pod {pod_name}, container {container_name}",
+                )
 
         captured_count += 1
 
@@ -589,6 +599,7 @@ def capture_pod_logs(args, context):
         logs_dir,
         namespace=context.target_namespace,
         selector=f"app.kubernetes.io/name={args.llmisvc_name}",
+        description="current logs",
     )
 
     if captured_count == 0:
@@ -614,6 +625,7 @@ def capture_pod_previous_logs(args, context):
         selector=f"app.kubernetes.io/name={args.llmisvc_name}",
         file_suffix=".previous",
         oc_flags="--previous",
+        description="previous logs",
     )
 
     if captured_count == 0:

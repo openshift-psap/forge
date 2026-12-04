@@ -8,6 +8,7 @@ from pathlib import Path
 
 import yaml
 
+from projects.core import sitemap
 from projects.core.dsl import (
     EarlyReturn,
     always,
@@ -114,6 +115,12 @@ def copy_manifest_to_src(args, ctx):
     # Copy the manifest to src directory
     src_path = src_dir / original_path.name
     shutil.copy2(original_path, src_path)
+
+    sitemap.register(
+        src_path,
+        type=sitemap.ManifestBundle(),
+        description=f"LLMInferenceService manifest of {ctx.inference_service_name}, as deployed",
+    )
 
     # Store the src path in context for other tasks to use
     ctx.src_manifest_path = str(src_path)

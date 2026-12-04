@@ -896,3 +896,81 @@ def test_push_trim_script_pushed_with_drop_request_details(monkeypatch, tmp_path
     assert copied["container"] == "guidellm-sidecar"
     # the staged script is kept in the artifacts for traceability
     assert (tmp_path / "scripts" / "trim_benchmark.py").exists()
+
+
+# --------------------------------------------------------------------------------------
+# Sitemap registration
+# --------------------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def _artifact_dir(tmp_path, monkeypatch):
+    """A per-test ARTIFACT_DIR, initialized like projects/core/tests/conftest.py does."""
+    import projects.core.library.env as env
+
+    artifact = tmp_path / "artifact"
+    artifact.mkdir()
+    monkeypatch.setenv("ARTIFACT_DIR", str(artifact))
+    env.init()
+    return artifact
+
+
+def test_capture_guidellm_state_registers_pod_logs(monkeypatch, _artifact_dir):
+    from types import SimpleNamespace
+
+    import yaml
+
+    from projects.core import sitemap
+    from projects.guidellm.toolbox.run_guidellm_benchmark import main as guidellm_main
+
+    def fake_oc(*command, stdout_dest=None, **kwargs):
+        if stdout_dest is None:
+            return SimpleNamespace(stdout="guidellm-bench-pod\n", returncode=0)
+        stdout_dest.parent.mkdir(parents=True, exist_ok=True)  # setup_directories task
+        stdout_dest.write_text("benchmark log line\n")
+        return SimpleNamespace(stdout="", returncode=0)
+
+    monkeypatch.setattr(guidellm_main, "oc", fake_oc)
+
+    guidellm_main.capture_guidellm_state(
+        artifact_dir=_artifact_dir, namespace="test-namespace", benchmark_name="guidellm-bench"
+    )
+
+    document = yaml.safe_load(sitemap.flush().read_text())
+
+    entry = document["entries"]["artifacts/logs/guidellm_benchmark_guidellm-bench-pod.log"]
+    assert entry["type"] == "log_file"
+    assert entry["level"] == "info"
+    assert entry["category"] == "diagnostic"
+    assert entry["optional"] is True
+    assert entry["producer"].startswith("projects/guidellm/toolbox/run_guidellm_benchmark/main.py:")
+
+
+def test_extract_results_registers_the_result_files(monkeypatch, _artifact_dir):
+    from types import SimpleNamespace
+
+    import yaml
+
+    from projects.core import sitemap
+    from projects.guidellm.toolbox.run_guidellm_benchmark import main as guidellm_main
+
+    def fake_extract(args, ctx, results_dir):
+        (results_dir / "benchmarks-rate10.json").write_text("{}")
+        return "extracted"
+
+    monkeypatch.setattr(guidellm_main, "extract_results_from_copy_pod", fake_extract)
+
+    args = SimpleNamespace(artifact_dir=_artifact_dir, use_pvc=True, skip_from_postprocessing=False)
+    result = guidellm_main.extract_results.__wrapped__(args, SimpleNamespace())
+
+    assert result == "extracted"
+
+    document = yaml.safe_load(sitemap.flush().read_text())
+
+    entry = document["entries"]["results/benchmarks-rate10.json"]
+    assert entry["type"] == "benchmark_results"
+    assert entry["format"] == "json"
+    assert entry["level"] == "info"
+    assert entry["category"] == "result"
+    assert entry["description"] == "GuideLLM raw results of benchmarks-rate10"
+    assert entry["producer"].startswith("projects/guidellm/toolbox/run_guidellm_benchmark/main.py:")
