@@ -34,6 +34,7 @@ def _write_benchmark_file(
             {
                 "config": {"strategy": {"type_": "concurrent", "streams": streams}},
                 "scheduler": {"state": {"start_time": 0, "end_time": 10}},
+                "request_totals": {"successful": streams * 10, "errored": 2},
                 "metrics": {
                     "requests_per_second": {"successful": {"mean": effective_rate}},
                     input_metric_name: {"successful": {"mean": input_tokens_rate}},
@@ -153,6 +154,28 @@ def test_parser_orders_by_intended_concurrency_not_request_rate(tmp_path: Path) 
         50.0,
         75.0,
     ]  # Rates in intended_concurrency order (8→100, 16→50, 32→75)
+
+
+def test_parser_emits_exact_request_totals_curves(tmp_path: Path) -> None:
+    """Parser-built records carry exact successful/errored counts from request totals."""
+    test_dir = tmp_path / "run"
+    test_dir.mkdir()
+    benchmark = test_dir / "benchmarks-rate-32.json"
+    _write_benchmark_file(benchmark, streams=32)
+
+    parser = GuideLLMParser()
+    node = BaseTestNode(
+        directory=test_dir,
+        test_labels={"labels": {"guidellm_loadshape": "concurrent"}},
+        artifact_paths=[benchmark],
+    )
+
+    result = parser.parse([node])
+
+    assert result.warnings == []
+    curves = result.records[0].metrics["performance_curves"]
+    assert curves["successful_requests"] == [320]
+    assert curves["errored_requests"] == [2]
 
 
 def test_parser_falls_back_to_legacy_input_tokens_metric_name(tmp_path: Path) -> None:

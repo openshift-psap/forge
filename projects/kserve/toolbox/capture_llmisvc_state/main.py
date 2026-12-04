@@ -3,7 +3,22 @@
 """
 LLMInferenceService state capture using task-based DSL
 Replaces llmd_capture_llmisvc_state Ansible role
+
+Artifact layout:
+    artifacts/
+        llmisvc/     LLMInferenceService resource, workloads and pod logs
+        kserve/      KServe platform objects, webhook server and controller state
+        namespace/   Namespace-wide pod and service listings
+        nodes/       Node YAML, pod->node and node->GPU mappings
+
+The KServe webhook/controller capture matters when the LLMInferenceService
+could not even be created (for example when `oc apply` fails with
+"failed calling webhook ... no endpoints available for service
+'llmisvc-webhook-server-service'"): in that case the llmisvc/ directory is
+mostly empty and the kserve/ directory holds the actual failure evidence.
 """
+
+import yaml
 
 from projects.core.dsl import entrypoint, execute_tasks, shell, task
 from projects.core.dsl.utils.k8s import oc_get_json
@@ -27,11 +42,18 @@ def run(llmisvc_name: str, *, namespace: str = ""):
 
 @task
 def setup_directories(args, context):
-    """Create the artifacts directory"""
+    """Create the artifacts directory tree"""
 
-    shell.mkdir("artifacts")
-    shell.mkdir("artifacts/logs")
-    return "Artifacts directory created"
+    for directory in (
+        "artifacts",
+        "artifacts/llmisvc",
+        "artifacts/llmisvc/logs",
+        "artifacts/kserve",
+        "artifacts/namespace",
+        "artifacts/nodes",
+    ):
+        shell.mkdir(directory)
+    return "Artifact directories created"
 
 
 @task
@@ -60,7 +82,7 @@ def capture_llminferenceservice_yaml(args, context):
     """Capture the LLMInferenceService definition"""
     shell.run(
         f"oc get llminferenceservice {args.llmisvc_name} -n {context.target_namespace} -oyaml",
-        stdout_dest=args.artifact_dir / "artifacts/llminferenceservice.yaml",
+        stdout_dest=args.artifact_dir / "artifacts/llmisvc/llminferenceservice.yaml",
         check=False,
     )
     return "LLMInferenceService YAML captured"
@@ -71,10 +93,21 @@ def capture_llminferenceservice_json(args, context):
     """Capture LLMInferenceService status in JSON for easier parsing"""
     shell.run(
         f"oc get llminferenceservice {args.llmisvc_name} -n {context.target_namespace} -ojson",
-        stdout_dest=args.artifact_dir / "artifacts/llminferenceservice.json",
+        stdout_dest=args.artifact_dir / "artifacts/llmisvc/llminferenceservice.json",
         check=False,
     )
     return "LLMInferenceService JSON captured"
+
+
+@task
+def capture_llminferenceservice_describe(args, context):
+    """Capture describe output for the LLMInferenceService"""
+    shell.run(
+        f"oc describe llminferenceservice {args.llmisvc_name} -n {context.target_namespace}",
+        stdout_dest=args.artifact_dir / "artifacts/llmisvc/llminferenceservice.describe.txt",
+        check=False,
+    )
+    return "LLMInferenceService describe captured"
 
 
 @task
@@ -82,7 +115,7 @@ def capture_related_pods_yaml(args, context):
     """Capture all pods related to the LLMInferenceService"""
     shell.run(
         f'oc get pods -l "app.kubernetes.io/name={args.llmisvc_name}" -n {context.target_namespace} -oyaml',
-        stdout_dest=args.artifact_dir / "artifacts/llminferenceservice.pods.yaml",
+        stdout_dest=args.artifact_dir / "artifacts/llmisvc/llminferenceservice.pods.yaml",
         check=False,
     )
     return "Related pods YAML captured"
@@ -93,7 +126,7 @@ def capture_related_deployments(args, context):
     """Capture deployments related to the LLMInferenceService"""
     shell.run(
         f'oc get deployments -l "app.kubernetes.io/name={args.llmisvc_name}" -n {context.target_namespace} -oyaml',
-        stdout_dest=args.artifact_dir / "artifacts/llminferenceservice.deployments.yaml",
+        stdout_dest=args.artifact_dir / "artifacts/llmisvc/llminferenceservice.deployments.yaml",
         check=False,
     )
     return "Related deployments captured"
@@ -104,7 +137,7 @@ def capture_related_deployments_json(args, context):
     """Capture deployments related to the LLMInferenceService in JSON format for easier parsing"""
     shell.run(
         f'oc get deployments -l "app.kubernetes.io/name={args.llmisvc_name}" -n {context.target_namespace} -ojson',
-        stdout_dest=args.artifact_dir / "artifacts/llminferenceservice.deployments.json",
+        stdout_dest=args.artifact_dir / "artifacts/llmisvc/llminferenceservice.deployments.json",
         check=False,
     )
     return "Related deployments JSON captured"
@@ -115,32 +148,10 @@ def capture_related_replicasets(args, context):
     """Capture replicasets related to the LLMInferenceService"""
     shell.run(
         f'oc get replicasets -l "app.kubernetes.io/name={args.llmisvc_name}" -n {context.target_namespace} -oyaml',
-        stdout_dest=args.artifact_dir / "artifacts/llminferenceservice.replicasets.yaml",
+        stdout_dest=args.artifact_dir / "artifacts/llmisvc/llminferenceservice.replicasets.yaml",
         check=False,
     )
     return "Related replicasets captured"
-
-
-@task
-def capture_namespace_pods(args, context):
-    """Capture all pods in the namespace with wide output"""
-    shell.run(
-        f"oc get pods -owide -n {context.target_namespace}",
-        stdout_dest=args.artifact_dir / "artifacts/namespace.pods.status.txt",
-        check=False,
-    )
-    return "Namespace pods status captured"
-
-
-@task
-def capture_namespace_services(args, context):
-    """Capture all services in the namespace"""
-    shell.run(
-        f"oc get svc -n {context.target_namespace}",
-        stdout_dest=args.artifact_dir / "artifacts/namespace.services.status.txt",
-        check=False,
-    )
-    return "Namespace services captured"
 
 
 @task
@@ -148,7 +159,8 @@ def capture_servicemonitors(args, context):
     """Capture ServiceMonitors for monitoring"""
     shell.run(
         f'oc get servicemonitor -l "app.kubernetes.io/name={args.llmisvc_name}" -n {context.target_namespace} -oyaml',
-        stdout_dest=args.artifact_dir / "artifacts/llminferenceservice.servicemonitors.yaml",
+        stdout_dest=args.artifact_dir
+        / "artifacts/llmisvc/llminferenceservice.servicemonitors.yaml",
         check=False,
     )
     return "ServiceMonitors captured"
@@ -159,172 +171,17 @@ def capture_podmonitors(args, context):
     """Capture PodMonitors for monitoring"""
     shell.run(
         f'oc get podmonitor -l "app.kubernetes.io/name={args.llmisvc_name}" -n {context.target_namespace} -oyaml',
-        stdout_dest=args.artifact_dir / "artifacts/llminferenceservice.podmonitors.yaml",
+        stdout_dest=args.artifact_dir / "artifacts/llmisvc/llminferenceservice.podmonitors.yaml",
         check=False,
     )
     return "PodMonitors captured"
 
 
 @task
-def capture_kserve_objects(args, context):
-    """Capture KServe objects in YAML format (ignoring errors)"""
-
-    # Capture ServingRuntimes (namespaced)
-    shell.run(
-        f"oc get servingruntimes -n {context.target_namespace} -oyaml",
-        stdout_dest=args.artifact_dir / "artifacts/kserve.servingruntimes.yaml",
-        check=False,
-    )
-
-    # Capture ClusterServingRuntimes (cluster-scoped)
-    shell.run(
-        "oc get clusterservingruntimes -oyaml",
-        stdout_dest=args.artifact_dir / "artifacts/kserve.clusterservingruntimes.yaml",
-        check=False,
-    )
-
-    # Capture InferenceServices (if any exist alongside LLMInferenceServices)
-    shell.run(
-        f"oc get inferenceservices -n {context.target_namespace} -oyaml",
-        stdout_dest=args.artifact_dir / "artifacts/kserve.inferenceservices.yaml",
-        check=False,
-    )
-
-    # Capture KServe MutatingWebhookConfigurations
-    shell.run(
-        'oc get mutatingwebhookconfigurations -l "app.kubernetes.io/part-of=kserve" -oyaml',
-        stdout_dest=args.artifact_dir / "artifacts/kserve.mutatingwebhooks.yaml",
-        check=False,
-    )
-
-    # Capture KServe ValidatingWebhookConfigurations
-    shell.run(
-        'oc get validatingwebhookconfigurations -l "app.kubernetes.io/part-of=kserve" -oyaml',
-        stdout_dest=args.artifact_dir / "artifacts/kserve.validatingwebhooks.yaml",
-        check=False,
-    )
-
-    return "KServe objects captured (errors ignored)"
-
-
-def _capture_pod_container_logs(
-    args, context, output_dir, file_suffix="", oc_flags="", description="logs"
-):
-    """
-    Helper function to capture logs from LLMInferenceService pods - one file per container.
-
-    Args:
-        args: Task arguments
-        context: Task context
-        output_dir: Directory to save log files
-        file_suffix: Suffix for log files (e.g., ".previous")
-        oc_flags: Additional flags for oc logs command (e.g., "--previous")
-        description: Description for return message
-
-    Returns:
-        Tuple of (captured_pod_count, total_non_empty_files)
-    """
-    result = shell.run(
-        f'oc get pods -l "app.kubernetes.io/name={args.llmisvc_name}" -n {context.target_namespace} -o jsonpath="{{.items[*].metadata.name}}"',
-        check=False,
-        log_stdout=False,
-    )
-
-    pod_names = result.stdout.strip().split()
-    if not pod_names or not result.stdout.strip():
-        return 0, 0
-
-    captured_count = 0
-    total_files = 0
-
-    for pod_name in pod_names:
-        # Get container names for this pod
-        container_result = shell.run(
-            f'oc get pod {pod_name} -n {context.target_namespace} -o jsonpath="{{.spec.containers[*].name}}"',
-            check=False,
-            log_stdout=False,
-        )
-
-        container_names = container_result.stdout.strip().split()
-        if not container_names:
-            continue
-
-        for container_name in container_names:
-            log_file = output_dir / f"{pod_name}-{container_name}{file_suffix}.log"
-
-            # Build oc logs command
-            cmd = f"oc logs {pod_name} -c {container_name} -n {context.target_namespace}"
-            if oc_flags:
-                cmd += f" {oc_flags}"
-
-            shell.run(cmd, stdout_dest=log_file, check=False)
-
-            # Check if log file is too small and delete if so
-            if log_file.exists() and log_file.stat().st_size < 10:
-                log_file.unlink()
-            else:
-                total_files += 1
-
-        captured_count += 1
-
-    return captured_count, total_files
-
-
-@task
-def capture_pod_logs(args, context):
-    """Capture logs from LLMInferenceService pods - one file per container"""
-    logs_dir = args.artifact_dir / "artifacts/logs"
-
-    captured_count, total_files = _capture_pod_container_logs(
-        args, context, logs_dir, description="current logs"
-    )
-
-    if captured_count == 0:
-        return "No pods found to capture logs"
-
-    return (
-        f"Pod logs captured for {captured_count} pods ({total_files} non-empty container log files)"
-    )
-
-
-@task
-def capture_pod_previous_logs(args, context):
-    """Capture previous logs from LLMInferenceService pods if available - one file per container"""
-    # Create previous logs subdirectory
-    previous_logs_dir = args.artifact_dir / "artifacts/logs/previous"
-    shell.mkdir("artifacts/logs/previous")
-
-    captured_count, total_files = _capture_pod_container_logs(
-        args,
-        context,
-        previous_logs_dir,
-        file_suffix=".previous",
-        oc_flags="--previous",
-        description="previous logs",
-    )
-
-    if captured_count == 0:
-        return "No pods found to capture previous logs"
-
-    return f"Pod previous logs captured for {captured_count} pods ({total_files} non-empty container log files in logs/previous/)"
-
-
-@task
-def capture_llminferenceservice_describe(args, context):
-    """Capture describe output for the LLMInferenceService"""
-    shell.run(
-        f"oc describe llminferenceservice {args.llmisvc_name} -n {context.target_namespace}",
-        stdout_dest=args.artifact_dir / "artifacts/llminferenceservice.describe.txt",
-        check=False,
-    )
-    return "LLMInferenceService describe captured"
-
-
-@task
 def capture_workload_overview(args, context):
     """Capture deployment, replicaset, and pod overview for debugging"""
 
-    workload_overview_path = args.artifact_dir / "artifacts/workload_overview.txt"
+    workload_overview_path = args.artifact_dir / "artifacts/llmisvc/workload_overview.txt"
 
     # Capture deployment, replicaset, and pod overview with wide output
     shell.run(
@@ -340,7 +197,7 @@ def capture_workload_overview(args, context):
 def capture_workload_descriptions(args, context):
     """Capture workload descriptions for deployments, replicasets, and pods in a single file"""
 
-    descriptions_file = args.artifact_dir / "artifacts/workload_descriptions.txt"
+    descriptions_file = args.artifact_dir / "artifacts/llmisvc/workload_descriptions.txt"
 
     with open(descriptions_file, "w") as handle:
         # Capture deployments descriptions
@@ -388,7 +245,7 @@ def capture_pods_describe(args, context):
     if not pod_names or not result.stdout.strip():
         return "No pods found to describe"
 
-    describe_file = args.artifact_dir / "artifacts/llminferenceservice.pods.describe.txt"
+    describe_file = args.artifact_dir / "artifacts/llmisvc/llminferenceservice.pods.describe.txt"
 
     with open(describe_file, "w") as handle:
         for pod_name in pod_names:
@@ -402,6 +259,351 @@ def capture_pods_describe(args, context):
             handle.write("\n")
 
     return f"Pod describe output captured for {len(pod_names)} pods"
+
+
+@task
+def capture_namespace_pods(args, context):
+    """Capture all pods in the namespace with wide output"""
+    shell.run(
+        f"oc get pods -owide -n {context.target_namespace}",
+        stdout_dest=args.artifact_dir / "artifacts/namespace/pods.status.txt",
+        check=False,
+    )
+    return "Namespace pods status captured"
+
+
+@task
+def capture_namespace_services(args, context):
+    """Capture all services in the namespace"""
+    shell.run(
+        f"oc get svc -n {context.target_namespace}",
+        stdout_dest=args.artifact_dir / "artifacts/namespace/services.status.txt",
+        check=False,
+    )
+    return "Namespace services captured"
+
+
+@task
+def capture_kserve_objects(args, context):
+    """Capture KServe objects in YAML format (ignoring errors)"""
+
+    kserve_dir = args.artifact_dir / "artifacts/kserve"
+
+    # Capture ServingRuntimes (namespaced)
+    shell.run(
+        f"oc get servingruntimes -n {context.target_namespace} -oyaml",
+        stdout_dest=kserve_dir / "servingruntimes.yaml",
+        check=False,
+    )
+
+    # Capture ClusterServingRuntimes (cluster-scoped)
+    shell.run(
+        "oc get clusterservingruntimes -oyaml",
+        stdout_dest=kserve_dir / "clusterservingruntimes.yaml",
+        check=False,
+    )
+
+    # Capture InferenceServices (if any exist alongside LLMInferenceServices)
+    shell.run(
+        f"oc get inferenceservices -n {context.target_namespace} -oyaml",
+        stdout_dest=kserve_dir / "inferenceservices.yaml",
+        check=False,
+    )
+
+    # Capture KServe MutatingWebhookConfigurations
+    shell.run(
+        'oc get mutatingwebhookconfigurations -l "app.kubernetes.io/part-of=kserve" -oyaml',
+        stdout_dest=kserve_dir / "mutatingwebhooks.yaml",
+        check=False,
+    )
+
+    # Capture KServe ValidatingWebhookConfigurations
+    shell.run(
+        'oc get validatingwebhookconfigurations -l "app.kubernetes.io/part-of=kserve" -oyaml',
+        stdout_dest=kserve_dir / "validatingwebhooks.yaml",
+        check=False,
+    )
+
+    return "KServe objects captured (errors ignored)"
+
+
+def _llmisvc_webhook_service(webhook: dict) -> dict | None:
+    """Return the clientConfig.service of a webhook if it targets LLMInferenceServices."""
+
+    service = (webhook.get("clientConfig") or {}).get("service") or {}
+    webhook_name = webhook.get("name", "").lower()
+    service_name = service.get("name", "")
+
+    if "llminferenceservice" in webhook_name and "kserve" in webhook_name:
+        return service
+    if "llmisvc" in service_name:
+        return service
+    return None
+
+
+@task
+def resolve_kserve_webhook_service(args, context):
+    """Resolve the KServe LLMISVC webhook Service name and namespace.
+
+    Reads the service reference from the MutatingWebhookConfigurations
+    (looking for the llminferenceservice defaulter webhook, served by
+    llmisvc-webhook-server-service) so that the controller namespace does
+    not need to be hardcoded.
+    """
+
+    context.kserve_webhook_service = ""
+    context.kserve_controller_namespace = ""
+
+    try:
+        webhook_configs = oc_get_json("mutatingwebhookconfigurations") or {}
+    except Exception as exc:
+        return f"Could not list MutatingWebhookConfigurations, skipping webhook capture: {exc}"
+
+    for config in webhook_configs.get("items", []):
+        for webhook in config.get("webhooks", []):
+            service = _llmisvc_webhook_service(webhook)
+            if not service:
+                continue
+
+            context.kserve_webhook_service = service.get("name", "")
+            context.kserve_controller_namespace = service.get("namespace", "")
+            return (
+                f"KServe LLMISVC webhook service: {context.kserve_webhook_service} "
+                f"in namespace {context.kserve_controller_namespace} "
+                f"(from {config.get('metadata', {}).get('name', '<unknown>')})"
+            )
+
+    return "No KServe LLMISVC webhook service found in MutatingWebhookConfigurations"
+
+
+@task
+def capture_kserve_webhook_service(args, context):
+    """Capture the KServe webhook Service and its Endpoints.
+
+    Empty Endpoints is the signature of the 'failed calling webhook ... no
+    endpoints available' apply failure, so this is captured even when the
+    LLMInferenceService itself could not be created.
+    """
+    if not context.kserve_webhook_service:
+        return "No KServe LLMISVC webhook service resolved, skipping webhook capture"
+
+    webhook_dir = args.artifact_dir / "artifacts/kserve/webhook"
+    namespace = context.kserve_controller_namespace
+    service = context.kserve_webhook_service
+
+    shell.run(
+        f"oc get svc {service} -n {namespace} -oyaml",
+        stdout_dest=webhook_dir / "service.yaml",
+        check=False,
+    )
+    shell.run(
+        f"oc get endpoints {service} -n {namespace} -oyaml",
+        stdout_dest=webhook_dir / "endpoints.yaml",
+        check=False,
+    )
+
+    return f"Webhook Service and Endpoints captured to {webhook_dir}"
+
+
+@task
+def capture_kserve_controller_state(args, context):
+    """Capture the pods and events of the KServe controller namespace.
+
+    Shows whether the controller-manager pods (which serve the webhook) are
+    running, crashlooping, or unscheduled.
+    """
+    if not context.kserve_controller_namespace:
+        return "No KServe controller namespace resolved, skipping controller capture"
+
+    controller_dir = args.artifact_dir / "artifacts/kserve/controller"
+    namespace = context.kserve_controller_namespace
+
+    shell.run(
+        f"oc get pods -n {namespace} -owide",
+        stdout_dest=controller_dir / "pods.status.txt",
+        check=False,
+    )
+    shell.run(
+        f"oc get pods -n {namespace} -oyaml",
+        stdout_dest=controller_dir / "pods.yaml",
+        check=False,
+    )
+    shell.run(
+        f"oc describe pods -n {namespace}",
+        stdout_dest=controller_dir / "pods.describe.txt",
+        check=False,
+    )
+    shell.run(
+        f"oc get events -n {namespace} --sort-by=.lastTimestamp",
+        stdout_dest=controller_dir / "events.txt",
+        check=False,
+    )
+
+    return f"KServe controller state captured to {controller_dir}"
+
+
+@task
+def capture_kserve_controller_logs(args, context):
+    """Capture logs of the pods backing the KServe webhook service"""
+    if not context.kserve_webhook_service:
+        return "No KServe LLMISVC webhook service resolved, skipping controller logs"
+
+    namespace = context.kserve_controller_namespace
+
+    service = oc_get_json(
+        "svc", name=context.kserve_webhook_service, namespace=namespace, ignore_not_found=True
+    )
+    selector_map = (service or {}).get("spec", {}).get("selector") or {}
+    if not selector_map:
+        return f"No pod selector on webhook service {context.kserve_webhook_service}, skipping controller logs"
+
+    selector = ",".join(f"{key}={value}" for key, value in selector_map.items())
+
+    controller_logs_dir = args.artifact_dir / "artifacts/kserve/controller/logs"
+    shell.mkdir("artifacts/kserve/controller/logs")
+    captured_count, total_files = _capture_pod_container_logs(
+        args,
+        context,
+        controller_logs_dir,
+        namespace=namespace,
+        selector=selector,
+    )
+
+    # Create previous logs subdirectory
+    previous_logs_dir = args.artifact_dir / "artifacts/kserve/controller/logs/previous"
+    shell.mkdir("artifacts/kserve/controller/logs/previous")
+    _, previous_files = _capture_pod_container_logs(
+        args,
+        context,
+        previous_logs_dir,
+        namespace=namespace,
+        selector=selector,
+        file_suffix=".previous",
+        oc_flags="--previous",
+    )
+
+    if captured_count == 0:
+        return f"No pods found backing the webhook service (selector: {selector})"
+
+    return (
+        f"KServe controller logs captured for {captured_count} pods "
+        f"({total_files} current + {previous_files} previous non-empty container log files)"
+    )
+
+
+def _capture_pod_container_logs(
+    args,
+    context,
+    output_dir,
+    *,
+    namespace,
+    selector,
+    file_suffix="",
+    oc_flags="",
+):
+    """
+    Capture logs from pods matching a label selector - one file per container.
+
+    Args:
+        args: Task arguments
+        context: Task context
+        output_dir: Directory to save log files
+        namespace: Namespace of the pods
+        selector: Label selector of the pods
+        file_suffix: Suffix for log files (e.g., ".previous")
+        oc_flags: Additional flags for oc logs command (e.g., "--previous")
+
+    Returns:
+        Tuple of (captured_pod_count, total_non_empty_files)
+    """
+    result = shell.run(
+        f'oc get pods -l "{selector}" -n {namespace} -o jsonpath="{{.items[*].metadata.name}}"',
+        check=False,
+        log_stdout=False,
+    )
+
+    pod_names = result.stdout.strip().split()
+    if not pod_names or not result.stdout.strip():
+        return 0, 0
+
+    captured_count = 0
+    total_files = 0
+
+    for pod_name in pod_names:
+        # Get container names for this pod
+        container_result = shell.run(
+            f'oc get pod {pod_name} -n {namespace} -o jsonpath="{{.spec.containers[*].name}}"',
+            check=False,
+            log_stdout=False,
+        )
+
+        container_names = container_result.stdout.strip().split()
+        if not container_names:
+            continue
+
+        for container_name in container_names:
+            log_file = output_dir / f"{pod_name}-{container_name}{file_suffix}.log"
+
+            # Build oc logs command
+            cmd = f"oc logs {pod_name} -c {container_name} -n {namespace}"
+            if oc_flags:
+                cmd += f" {oc_flags}"
+
+            shell.run(cmd, stdout_dest=log_file, check=False)
+
+            # Check if log file is too small and delete if so
+            if log_file.exists() and log_file.stat().st_size < 10:
+                log_file.unlink()
+            else:
+                total_files += 1
+
+        captured_count += 1
+
+    return captured_count, total_files
+
+
+@task
+def capture_pod_logs(args, context):
+    """Capture logs from LLMInferenceService pods - one file per container"""
+    logs_dir = args.artifact_dir / "artifacts/llmisvc/logs"
+
+    captured_count, total_files = _capture_pod_container_logs(
+        args,
+        context,
+        logs_dir,
+        namespace=context.target_namespace,
+        selector=f"app.kubernetes.io/name={args.llmisvc_name}",
+    )
+
+    if captured_count == 0:
+        return "No pods found to capture logs"
+
+    return (
+        f"Pod logs captured for {captured_count} pods ({total_files} non-empty container log files)"
+    )
+
+
+@task
+def capture_pod_previous_logs(args, context):
+    """Capture previous logs from LLMInferenceService pods if available - one file per container"""
+    # Create previous logs subdirectory
+    previous_logs_dir = args.artifact_dir / "artifacts/llmisvc/logs/previous"
+    shell.mkdir("artifacts/llmisvc/logs/previous")
+
+    captured_count, total_files = _capture_pod_container_logs(
+        args,
+        context,
+        previous_logs_dir,
+        namespace=context.target_namespace,
+        selector=f"app.kubernetes.io/name={args.llmisvc_name}",
+        file_suffix=".previous",
+        oc_flags="--previous",
+    )
+
+    if captured_count == 0:
+        return "No pods found to capture previous logs"
+
+    return f"Pod previous logs captured for {captured_count} pods ({total_files} non-empty container log files in logs/previous/)"
 
 
 @task
@@ -434,7 +636,7 @@ def capture_pod_node_mapping(args, context):
     if not result.stdout.strip():
         return "No pod->node mapping found"
 
-    mapping_file = args.artifact_dir / "artifacts/pod_node_mapping.yaml"
+    mapping_file = args.artifact_dir / "artifacts/nodes/pod_node_mapping.yaml"
     pod_node_mapping = {}
 
     for line in result.stdout.strip().split("\n"):
@@ -444,8 +646,6 @@ def capture_pod_node_mapping(args, context):
                 pod_name = parts[0]
                 node_name = parts[1] if parts[1] != "<none>" else None
                 pod_node_mapping[pod_name] = node_name
-
-    import yaml
 
     with open(mapping_file, "w") as f:
         yaml.safe_dump(
@@ -502,9 +702,7 @@ def capture_node_gpu_mapping(args, context):
 
         node_gpu_mapping[node_name] = gpu_type
 
-    mapping_file = args.artifact_dir / "artifacts/node_gpu_mapping.yaml"
-
-    import yaml
+    mapping_file = args.artifact_dir / "artifacts/nodes/node_gpu_mapping.yaml"
 
     with open(mapping_file, "w") as f:
         yaml.safe_dump(
@@ -523,7 +721,6 @@ def capture_used_nodes_yaml(args, context):
         return "No nodes to capture YAML for"
 
     nodes_dir = args.artifact_dir / "artifacts/nodes"
-    shell.mkdir("artifacts/nodes")
 
     captured_count = 0
     for node_name in context.used_nodes:

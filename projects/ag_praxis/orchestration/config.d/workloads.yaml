@@ -58,6 +58,7 @@ sweeps:
   large: [256, 512, 1024]
   limit: [1000, 2000]
   full: [64, 128, 256, 512, 1024]
+  custom: null
 
 benchmarks:
   warmup:

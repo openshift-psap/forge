@@ -374,6 +374,11 @@ class GuideLLMParser:
         # Extract latency metrics (request_latency is already in seconds from guidellm)
         request_latency_median = get_metric_value("request_latency", "median")
         request_latency_p95 = get_metric_value("request_latency", "p95")
+        request_latency_p10 = get_metric_value("request_latency", "p10")
+        request_latency_p25 = get_metric_value("request_latency", "p25")
+        request_latency_p50 = get_metric_value("request_latency", "p50")
+        request_latency_p75 = get_metric_value("request_latency", "p75")
+        request_latency_p90 = get_metric_value("request_latency", "p90")
 
         # Extract TTFT percentiles
         ttft_median = get_metric_value("time_to_first_token_ms", "median") / 1000.0
@@ -417,15 +422,16 @@ class GuideLLMParser:
         output_tokens_per_second_p75 = get_metric_value("output_tokens_per_second", "p75")
         output_tokens_per_second_p90 = get_metric_value("output_tokens_per_second", "p90")
 
-        # Calculate requests completed and tokens per request
+        # Exact request totals from the benchmark report; never estimated from
+        # throughput, so error ratios stay reliable.
         totals = (
             benchmark_data.get("scheduler_metrics", {}).get("requests_made", {})
             or benchmark_data.get("request_totals", {})
             or benchmark_data.get("run_stats", {}).get("requests_made", {})
             or metrics.get("request_totals", {})
         )
-        failed_requests = int(totals.get("errored", 0))
-        completed_requests = int(request_rate * duration) if request_rate > 0 else 0
+        successful_requests = int(totals.get("successful", 0))
+        errored_requests = int(totals.get("errored", 0))
         input_tokens_per_request = (
             (input_tokens_per_second / request_rate) if request_rate > 0 else 0.0
         )
@@ -451,8 +457,8 @@ class GuideLLMParser:
             request_rate=request_rate,
             request_concurrency=intended_concurrency,
             intended_concurrency=int(intended_concurrency),
-            completed_requests=completed_requests,
-            failed_requests=failed_requests,
+            successful_requests=successful_requests,
+            errored_requests=errored_requests,
             # Token metrics per request
             input_tokens_per_request=input_tokens_per_request,
             output_tokens_per_request=output_tokens_per_request,
@@ -460,6 +466,11 @@ class GuideLLMParser:
             # Latency metrics (already in seconds)
             request_latency_median=request_latency_median,
             request_latency_p95=request_latency_p95,
+            request_latency_p10=request_latency_p10,
+            request_latency_p25=request_latency_p25,
+            request_latency_p50=request_latency_p50,
+            request_latency_p75=request_latency_p75,
+            request_latency_p90=request_latency_p90,
             ttft_median=ttft_median,
             ttft_p10=ttft_p10,
             ttft_p25=ttft_p25,
@@ -600,8 +611,13 @@ class GuideLLMParser:
             "tpot_p99": [],
             "request_latency_median": [],
             "request_latency_p95": [],
-            "completed_requests": [],
-            "failed_requests": [],
+            "request_latency_p10": [],
+            "request_latency_p25": [],
+            "request_latency_p50": [],
+            "request_latency_p75": [],
+            "request_latency_p90": [],
+            "successful_requests": [],
+            "errored_requests": [],
             "request_concurrency": [],  # Effective concurrency to curves
             "intended_concurrency": [],  # Intended concurrency to curves
             "output_tokens_per_second_p10": [],
@@ -637,8 +653,13 @@ class GuideLLMParser:
             curves["tpot_p99"].append(benchmark.tpot_p99)
             curves["request_latency_median"].append(benchmark.request_latency_median)
             curves["request_latency_p95"].append(benchmark.request_latency_p95)
-            curves["completed_requests"].append(benchmark.completed_requests)
-            curves["failed_requests"].append(benchmark.failed_requests)
+            curves["request_latency_p10"].append(benchmark.request_latency_p10)
+            curves["request_latency_p25"].append(benchmark.request_latency_p25)
+            curves["request_latency_p50"].append(benchmark.request_latency_p50)
+            curves["request_latency_p75"].append(benchmark.request_latency_p75)
+            curves["request_latency_p90"].append(benchmark.request_latency_p90)
+            curves["successful_requests"].append(benchmark.successful_requests)
+            curves["errored_requests"].append(benchmark.errored_requests)
             curves["request_concurrency"].append(
                 benchmark.request_concurrency
             )  # Add effective concurrency per rate point

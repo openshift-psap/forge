@@ -3,5 +3,27 @@ __multiple: true
 praxis:
   test.endpoints: [maas/praxis]
 
+# Benchmark the MaaS gateway exactly as deployed, nothing toggled -- the
+# default-configuration baseline (e.g. MaaS 3.5, where praxis does not exist).
+maas-default:
+  test.endpoints: [maas/default]
+  platform.praxis.auth_timeout: "10s"
+  platform.praxis.extproc_max_requests: 1024
+
+# Long authorino evaluation-cache TTL + the evaluator cache size to hold it
+# (CONNLINK-2020: at the default 1 MB, cache entries embedding the raw API key
+# silently no-store). The perf-campaign values (§6/§8 of the STREAMED loadtest
+# settings reference): with the workload's one shared API key, the full auth
+# pipeline (CEL compiles, OPA, maas-api metadata hops) runs once per hour and
+# every other Check is a cheap cache hit. PERF-RUN CHOICE: do not use for
+# auth-focused runs -- one cache exercise per TTL leaves the auth path
+# basically unmeasured.
+auth_caching:
+  platform.praxis.auth_cache_ttl: 3600
+  platform.praxis.auth_evaluator_cache_size: 3
+
+no_identity_metrics:
+  platform.praxis.identity_metrics: false
+
 large:
   test.sweep: large

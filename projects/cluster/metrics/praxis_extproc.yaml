@@ -2,16 +2,23 @@
 # payload-processing pods (odh-praxis-extproc image, container port 9090
 # named "metrics", path /metrics).
 #
-# These pods live in openshift-ingress and are not scraped by Prometheus by
-# default. The PodMonitor making them visible is created by enable_maas_praxis
-# (see verify_podmonitor in that command) and is picked up by the SYSTEM
-# Prometheus (prometheus-k8s): openshift-ingress is a platform namespace
+# These pods live in openshift-ingress. NOTHING can currently scrape their
+# metrics endpoint on OCP 4.21 (Finding 6 of
+# ag_praxis/orchestration/poc/maas-praxis-500-ext-proc-overflow.md):
+# payload-pre-processing answers 401 (metrics_auth enabled in its config),
+# and payload-processing serves /metrics without a Content-Type header,
+# which Prometheus 3 rejects. The forge PodMonitor that used to target them
+# was dropped for that reason. The ai-gateway-controller's own
+# payload-processing-metrics ServiceMonitor targets the same port (the
+# payload-processing pod only) and will carry the series once the upstream
+# endpoints are fixed — the system Prometheus (prometheus-k8s) scrapes it
+# because openshift-ingress is a platform namespace
 # (openshift.io/cluster-monitoring label), which the system Prometheus
-# requires and user-workload-monitoring excludes — the same mechanism behind
-# the platform's own maas-default-gateway-metrics PodMonitor for the istio
-# stats. The series reach thanos-querier either way, which is what these
-# queries go through. Note: they will NOT appear in the
-# capture_prometheus_db_uwm TSDB dump (UWM never scrapes this namespace).
+# requires and user-workload-monitoring excludes. The series then reach
+# thanos-querier, which is what these queries go through. Note: they will
+# NOT appear in the capture_prometheus_db_uwm TSDB dump (UWM never scrapes
+# this namespace). Until the upstream fix lands, this capture group returns
+# nothing.
 #
 # Why these series matter (Finding 1 of
 # ag_praxis/orchestration/poc/maas-praxis-500-ext-proc-overflow.md): every

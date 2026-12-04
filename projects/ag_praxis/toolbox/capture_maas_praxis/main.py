@@ -397,7 +397,7 @@ def capture_auth_policies(args, ctx):
 
     The AuthPolicy yaml records whether the identity response filter had its
     metric-label evaluation on or off during the run (platform.praxis.
-    identity_metrics / enable_maas_praxis) -- without it, runs are not
+    identity_metrics / ensure_identity_metrics) -- without it, runs are not
     comparable. The summary file extracts just that flag; the yaml is the
     robust record (no credentials in AuthPolicies, safe for artifacts).
     """

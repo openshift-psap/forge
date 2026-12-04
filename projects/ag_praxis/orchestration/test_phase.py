@@ -362,8 +362,28 @@ def _create_maas_api_key(namespace, maas_gateway_url, curl_connect_to, subscript
 
 
 def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
-    """Toggle praxis activation based on the endpoint name."""
+    """Toggle praxis activation based on the endpoint name.
+
+    maas/default benchmarks the platform defaults: the forge-owned knobs a
+    previous praxis/ipp run can leave behind (payload-processing annotations,
+    payload spec, AUTH_SERVICE_TIMEOUT override, PodMonitors) are reset, the
+    hot-path pods bumped for freshness like every other endpoint, and the
+    default state verified -- so a baseline is never silently benchmarked
+    with a leftover knob in effect.
+    """
     from projects.ag_praxis.toolbox.enable_maas_praxis import main as enable_maas_praxis_command
+
+    if ep_name == "maas/default":
+        logger.info("Endpoint %s: ensuring the default MaaS configuration is in effect", ep_name)
+
+        from projects.ag_praxis.toolbox.ensure_maas_default import main as ensure_maas_default
+
+        ensure_maas_default.run(
+            tenant_namespace=maas_cfg["tenant_namespace"],
+            ingress_namespace=maas_cfg["gateway"]["namespace"],
+            gateway_name=maas_cfg["gateway"]["name"],
+        )
+        return
 
     if ep_name == "maas/praxis":
         logger.info("Activating praxis for endpoint %s", ep_name)
@@ -375,7 +395,6 @@ def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
             gateway_name=maas_cfg["gateway"]["name"],
             payload_processing_config=praxis_cfg.get("payload_processing"),
             extproc_max_requests=praxis_cfg.get("extproc_max_requests"),
-            identity_metrics=praxis_cfg.get("identity_metrics"),
             auth_timeout=praxis_cfg.get("auth_timeout"),
         )
     elif ep_name == "maas/ipp":
@@ -389,15 +408,15 @@ def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
 
 
 def _reensure_identity_metrics(maas_cfg):
-    """Re-enforce the identity-metrics flag after model registration.
+    """Enforce the identity-metrics flag after model registration.
 
-    maas-controller regenerates the gateway AuthPolicy from its template when a
-    model is registered (the MaaSAuthPolicy reconcile rewrites the gateway
-    policy under a second after the MaaSModelRef creation), reverting the flag
-    enforced during praxis activation -- which cannot cover this, since
-    registration runs after enable_maas_praxis, right here. Without this
-    re-enforcement the benchmark would silently run with authorino's expensive
-    per-request metric-label evaluation back on.
+    This is the single enforcement point of the knob: maas-controller
+    regenerates the gateway AuthPolicy from its template when a model is
+    registered (the MaaSAuthPolicy reconcile rewrites the gateway policy under
+    a second after the MaaSModelRef creation), so an activation-time patch
+    would be reverted before the benchmark anyway -- the flag is enforced
+    here, right before the test. Without it the benchmark would silently run
+    with authorino's expensive per-request metric-label evaluation back on.
     """
     identity_metrics = config.project.get_config("platform.praxis").get("identity_metrics")
     if identity_metrics is None:
@@ -409,6 +428,31 @@ def _reensure_identity_metrics(maas_cfg):
         gateway_name=maas_cfg["gateway"]["name"],
         ingress_namespace=maas_cfg["gateway"]["namespace"],
         desired=identity_metrics,
+    )
+
+
+def _reensure_auth_caching(maas_cfg):
+    """Enforce the auth caching settings after model registration.
+
+    Same revert window as the identity-metrics flag: the MaaSAuthPolicy
+    reconcile rewrites the gateway AuthPolicy on registration, resetting every
+    cache TTL to the maas-controller default (60). Like there, this is the
+    single enforcement point -- the settings are applied right before the
+    test, when nothing rewrites the policy afterwards.
+    """
+    praxis_cfg = config.project.get_config("platform.praxis")
+    auth_cache_ttl = praxis_cfg.get("auth_cache_ttl")
+    evaluator_cache_size = praxis_cfg.get("auth_evaluator_cache_size")
+    if auth_cache_ttl is None and evaluator_cache_size is None:
+        return
+
+    from projects.ag_praxis.toolbox.ensure_auth_caching import main as ensure_command
+
+    ensure_command.run(
+        gateway_name=maas_cfg["gateway"]["name"],
+        ingress_namespace=maas_cfg["gateway"]["namespace"],
+        auth_cache_ttl=auth_cache_ttl,
+        evaluator_cache_size=evaluator_cache_size,
     )
 
 
@@ -465,6 +509,7 @@ def _test_endpoint(
             _register_maas_model(test_namespace, maas_cfg, model_name)
             if ep_name == "maas/praxis":
                 _reensure_identity_metrics(maas_cfg)
+                _reensure_auth_caching(maas_cfg)
             maas_gateway_url, maas_curl_connect_to = _resolve_maas_gateway_url()
             llmisvc_name = maas_cfg["llmisvc_name"]
             subscription_name = f"{test_namespace}-{llmisvc_name}-subscription"
@@ -548,8 +593,15 @@ def _deploy_sim_llmisvc(
 ):
     """Deploy an llm-d simulator LLMInferenceService. Returns the gateway endpoint URL."""
     from projects.kserve.toolbox.deploy_sim_llmisvc import main as deploy_sim_llmisvc_command
+    from projects.kserve.toolbox.wait_kserve_ready import main as wait_kserve_ready
 
     sim_cfg = config.project.get_config("platform.sim")
+
+    # Wait for the serving control plane to settle before creating the service:
+    # the kserve/llmisvc controllers can briefly stop serving their admission
+    # webhook after losing leader election, which makes the apply fail with
+    # "no endpoints available for service 'llmisvc-webhook-server-service'".
+    wait_kserve_ready.run(namespace=config.project.get_config("platform.rhoai")["namespace"])
 
     # gateway_status_address_name=None has a distinct meaning in deploy_llmisvc
     # (different endpoint resolution mode): only forward it when explicitly set,
@@ -705,6 +757,7 @@ def _prepare_test_endpoints(test_namespace, maas_cfg):
         llmisvc_name = maas_cfg["llmisvc_name"]
         maas_endpoint = f"{maas_gateway_url}/{test_namespace}/{llmisvc_name}"
         logger.info("MaaS external endpoint: %s", maas_endpoint)
+        endpoint_map["maas/default"] = (maas_endpoint, None)
         endpoint_map["maas/ipp"] = (maas_endpoint, None)
         endpoint_map["maas/praxis"] = (maas_endpoint, None)
 
@@ -770,14 +823,16 @@ def _run_test_matrix(
             if sim_combo.artifact_dirname
             else contextlib.nullcontext()
         )
-        with activate_combination(sim_combo), sim_dir:
+        # enter the artifact dir first so that activate_combination() records
+        # the applied presets inside the combination's own artifact dir
+        with sim_dir, activate_combination(sim_combo):
             for dep_combo in deployment_combos:
                 dep_dir = (
                     env.NextArtifactDir(dep_combo.artifact_dirname)
                     if dep_combo.artifact_dirname
                     else contextlib.nullcontext()
                 )
-                with activate_combination(dep_combo), dep_dir:
+                with dep_dir, activate_combination(dep_combo):
                     endpoints, model_name, maas_endpoint = _prepare_test_endpoints(
                         test_namespace, maas_cfg
                     )
@@ -787,7 +842,7 @@ def _run_test_matrix(
                             if wl_combo.artifact_dirname
                             else contextlib.nullcontext()
                         )
-                        with activate_combination(wl_combo), wl_dir:
+                        with wl_dir, activate_combination(wl_combo):
                             if run_benchmark:
                                 _validate_benchmark_rates()
 
@@ -817,8 +872,14 @@ def do_test_praxis():
         prepare_user_workload_monitoring,
         validate_user_workload_monitoring,
     )
+    from projects.core.library.ci import ensure_kubeconfig_works
     from projects.core.library.matrix import compute_matrix
     from projects.core.orchestration.utils.k8s import ensure_namespace
+
+    # Fail fast if no kubeconfig is available: without it, oc falls back to the
+    # pod service account and user workload monitoring fails with a confusing
+    # 'Forbidden' error on the openshift-monitoring configmap.
+    ensure_kubeconfig_works()
 
     validate_user_workload_monitoring()
     prepare_user_workload_monitoring(during="test")
