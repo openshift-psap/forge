@@ -52,13 +52,19 @@ def test_type_name_derivation():
 def test_duplicate_type_rejected():
     import dataclasses
 
-    @sitemap_types.sitemap_type
-    @dataclasses.dataclass(frozen=True)
-    class DupVersionMarker:  # same YAML name as VersionMarker
-        pass
+    def make_dup():
+        @dataclasses.dataclass(frozen=True)
+        class DupVersionMarker:
+            pass
 
+        return DupVersionMarker
+
+    first, second = make_dup(), make_dup()
+    assert first is not second  # two distinct classes deriving the same YAML name
+
+    sitemap_types.sitemap_type(first)
     try:
-        sitemap_types.sitemap_type(DupVersionMarker)
+        sitemap_types.sitemap_type(second)
         raise AssertionError("expected a ValueError for the duplicate type")
     except ValueError as e:
         assert "dup_version_marker" in str(e)
@@ -101,7 +107,7 @@ def test_entry_level_coercion():
 
 
 def test_entry_category_lint():
-    for bad in ("Result", "re sult", "1result", ""):
+    for bad in ("Result", "re sult", "1result", "", "result\n"):  # \n: $-anchor trap
         try:
             sitemap.Entry(type=sitemap.LogFile(), category=bad)
             raise AssertionError(f"expected a ValueError for the category {bad!r}")
@@ -109,6 +115,25 @@ def test_entry_category_lint():
             pass
 
     assert sitemap.Entry(type=sitemap.LogFile(), category="result").category == "result"
+
+
+def test_entry_rejects_unregistered_type_instance():
+    class RogueLogFile(sitemap.LogFile):  # subclass: not the class owning the name
+        pass
+
+    try:
+        sitemap.Entry(type=RogueLogFile())
+        raise AssertionError("expected a TypeError for the unregistered subclass")
+    except TypeError:
+        pass
+
+
+def test_required_metadata_field_cannot_be_none():
+    try:
+        sitemap.Entry(type=sitemap.PrometheusDatabase(time_range=None))
+        raise AssertionError("expected a ValueError for the None required field")
+    except ValueError as e:
+        assert "time_range" in str(e)
 
 
 def test_entry_requires_sitemap_type_instance():
@@ -238,6 +263,20 @@ def test_flush_validates_existence():
         assert "never-written.csv" in str(e)
 
 
+def test_flush_degrades_when_task_failed():
+    """The sitemap of a failed run is the most valuable one: publish what exists."""
+    _seed_framework_files()
+    sitemap.register("never-written.csv", type=sitemap.KpiTable(metrics=("tps",)))
+    sitemap.register("partial.csv", type=sitemap.KpiTable(metrics=("tps",)), optional=True)
+    (_artifact_dir() / "partial.csv").write_text("tps\n")
+
+    document = yaml.safe_load(sitemap.flush(task_failed=True).read_text())
+
+    assert "never-written.csv" not in document["entries"]
+    assert _entry(document, "partial.csv")["optional"] is True
+    assert _entry(document, "task.log")["type"] == "log_file"
+
+
 def test_flush_allows_optional_missing():
     _seed_framework_files()
     sitemap.register("partial-results.csv", type=sitemap.KpiTable(metrics=("tps",)), optional=True)
@@ -282,10 +321,67 @@ def test_flush_format_falls_back_to_suffix():
 
 def test_flush_pops_the_buffer():
     _seed_framework_files()
-    _flushed()
+    payload = sitemap.register("kpi.csv", type=sitemap.KpiTable(metrics=("tps",)))
+    payload.write_text("tps\n")
 
-    # this command's dir was popped; other tests' dirs may hold their own residue
+    assert "kpi.csv" in writer._BUFFER[_artifact_dir().resolve()]  # buffered, not yet published
+
+    document = _flushed()
+
+    assert _entry(document, "kpi.csv")["type"] == "kpi_table"
+    # this command's registrations were consumed by the successful publication;
+    # other tests' dirs may hold their own residue
     assert _artifact_dir().resolve() not in writer._BUFFER
+
+
+def test_flush_keeps_the_buffer_when_publication_fails(monkeypatch):
+    _seed_framework_files()
+    payload = sitemap.register("kpi.csv", type=sitemap.KpiTable(metrics=("tps",)))
+    payload.write_text("tps\n")
+
+    real_dump = writer._dump
+
+    def failing_dump(*dump_args, **dump_kwargs):
+        monkeypatch.setattr(writer, "_dump", real_dump)  # fail once, then behave
+        raise RuntimeError("dump failed")
+
+    monkeypatch.setattr(writer, "_dump", failing_dump)
+    try:
+        sitemap.flush()
+        raise AssertionError("expected the dump failure to propagate")
+    except RuntimeError:
+        pass
+
+    # the registrations survive a failed publication, and are consumed by the retry
+    assert "kpi.csv" in writer._BUFFER[_artifact_dir().resolve()]
+    document = _flushed()
+    assert _entry(document, "kpi.csv")["type"] == "kpi_table"
+    assert _artifact_dir().resolve() not in writer._BUFFER
+
+
+def test_dump_failure_preserves_the_previous_sitemap(monkeypatch):
+    _seed_framework_files()
+    first_path = sitemap.flush()
+    assert first_path is not None  # a valid sitemap is already on disk
+    first_document = yaml.safe_load(first_path.read_text())
+
+    def broken_dump(document, handle, **kwargs):
+        handle.write("schema_version: 1\nentries: {par")  # crash mid-serialization
+        raise RuntimeError("crashed mid-dump")
+
+    monkeypatch.setattr(writer.yaml, "safe_dump", broken_dump)
+    payload = sitemap.register("kpi.csv", type=sitemap.KpiTable(metrics=("tps",)))
+    payload.write_text("tps\n")
+    try:
+        sitemap.flush()
+        raise AssertionError("expected the dump failure to propagate")
+    except RuntimeError:
+        pass
+
+    # the previous sitemap is intact, not truncated, and no temporary file leaks
+    sitemap_path = _artifact_dir() / writer.SITEMAP_RELPATH
+    assert yaml.safe_load(sitemap_path.read_text()) == first_document
+    assert not list(sitemap_path.parent.glob("*.tmp"))
 
 
 def test_user_notification_registers_its_files():
@@ -304,6 +400,25 @@ def test_user_notification_registers_its_files():
         _entry(document, "_user_notification/001__error__token-refresh-failed.txt")["level"]
         == "critical"
     )
+    # the directory entry is a directory: no text parse hint on it
+    directory = _entry(document, "_user_notification")
+    assert directory["type"] == "notification_directory"
+    assert "format" not in directory
+
+
+def test_user_notification_registers_with_a_relative_artifact_dir(tmp_path, monkeypatch):
+    """A relative ARTIFACT_DIR must not make the registration path double itself."""
+    from projects.core.dsl import user_notification
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(env, "_GLOBAL_ARTIFACT_DIR", Path("artifact"))
+    _seed_framework_files()
+
+    result = user_notification.warning("relative-dir", "the artifact dir is relative")
+    assert result is not None
+
+    buffered = writer._BUFFER[(tmp_path / "artifact").resolve()]
+    assert list(buffered) == ["_user_notification/000__warning__relative-dir.txt"]
 
 
 # --------------------------------------------------------------------------------------
@@ -356,6 +471,26 @@ def test_execute_tasks_flushes_the_sitemap_on_failure():
     assert _entry(document, "task.log")["type"] == "log_file"
 
 
+def test_execute_tasks_surfaces_a_sitemap_flush_failure(monkeypatch):
+    """A sitemap failure must not mask the command result, but must be visible."""
+    from projects.core.dsl import runtime
+
+    reset_script_manager()
+
+    @task
+    def ok(args, ctx):
+        return "fine"
+
+    def broken_flush(*args, **kwargs):
+        raise RuntimeError("sitemap flush exploded")
+
+    monkeypatch.setattr(runtime.sitemap, "flush", broken_flush)
+    execute_tasks({"ok": ok})  # the command result is preserved
+
+    notifications = list(_artifact_dir().glob("*__*/_user_notification/*sitemap*"))
+    assert notifications, "expected a user notification for the sitemap flush failure"
+
+
 # --------------------------------------------------------------------------------------
 # write()
 # --------------------------------------------------------------------------------------
@@ -397,6 +532,31 @@ def test_write_validates_existence(tmp_path):
         raise AssertionError("expected a ValueError for the missing file")
     except ValueError as e:
         assert "gone.yaml" in str(e)
+
+
+def test_write_rejects_absolute_entry_path(tmp_path):
+    step_dir = tmp_path / "step"
+    step_dir.mkdir()
+    elsewhere = tmp_path / "elsewhere.yaml"
+    elsewhere.write_text("a: b\n")
+
+    try:
+        sitemap.write(step_dir, {str(elsewhere): sitemap.ConfigFile()})
+        raise AssertionError("expected a ValueError for the absolute entry path")
+    except ValueError as e:
+        assert "relative" in str(e)
+
+
+def test_write_rejects_escaping_entry_path(tmp_path):
+    step_dir = tmp_path / "step"
+    step_dir.mkdir()
+    (tmp_path / "outside.yaml").write_text("a: b\n")
+
+    try:
+        sitemap.write(step_dir, {"../outside.yaml": sitemap.ConfigFile()})
+        raise AssertionError("expected a ValueError for the escaping entry path")
+    except ValueError as e:
+        assert "outside the sitemap directory" in str(e)
 
 
 def test_write_rejects_empty(tmp_path):

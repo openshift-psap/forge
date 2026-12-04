@@ -73,12 +73,26 @@ def sitemap_type(cls):
 
 
 def metadata_of(instance) -> dict:
-    """Serialized metadata fields of a type instance — None-valued fields omitted."""
-    return {
-        field.name: getattr(instance, field.name)
-        for field in dataclasses.fields(instance)
-        if getattr(instance, field.name) is not None
-    }
+    """Serialized metadata fields of a type instance — None-valued optional fields omitted.
+
+    A required field (no default) explicitly set to None is rejected: the published
+    entry must carry every field the registry promises to consumers.
+    """
+    result = {}
+    for field in dataclasses.fields(instance):
+        value = getattr(instance, field.name)
+        if value is None:
+            if (
+                field.default is dataclasses.MISSING
+                and field.default_factory is dataclasses.MISSING
+            ):
+                raise ValueError(
+                    f"Required metadata field {field.name!r} of "
+                    f"{type(instance).__name__} cannot be None"
+                )
+            continue
+        result[field.name] = value
+    return result
 
 
 def registry_data() -> dict:
@@ -87,7 +101,10 @@ def registry_data() -> dict:
     for name, cls in sorted(_REGISTRY.items()):
         entry = {
             "metadata_fields": {
-                field.name: {"required": field.default is dataclasses.MISSING}
+                field.name: {
+                    "required": field.default is dataclasses.MISSING
+                    and field.default_factory is dataclasses.MISSING
+                }
                 for field in dataclasses.fields(cls)
             },
         }
@@ -154,6 +171,19 @@ class NotificationFile:
 
 @sitemap_type
 @dataclasses.dataclass(frozen=True)
+class NotificationDirectory:
+    """Directory gathering the user notification messages emitted during the run.
+
+    A distinct type from NotificationFile: a directory has no text parse hint, and
+    the individual files are indexed separately, each with its own level.
+    """
+
+    default_level = Level.INFO
+    default_category = "result"
+
+
+@sitemap_type
+@dataclasses.dataclass(frozen=True)
 class PrometheusDatabase:
     """Snapshot of a Prometheus TSDB, importable for offline querying."""
 
@@ -182,6 +212,16 @@ class KpiTable:
     metrics: tuple[str, ...]
 
     default_format = "csv"
+    default_level = Level.INFO
+    default_category = "result"
+
+
+@sitemap_type
+@dataclasses.dataclass(frozen=True)
+class BenchmarkResults:
+    """Raw output of a benchmark run, consumed by the post-processing."""
+
+    default_format = "json"
     default_level = Level.INFO
     default_category = "result"
 

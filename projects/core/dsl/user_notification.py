@@ -68,7 +68,7 @@ def _write(level: str, name: str, message: str) -> str | None:
             f.write(message)
 
         sitemap.register(
-            file_path,
+            file_path.resolve(),
             type=sitemap.NotificationFile(),
             level=_SITEMAP_LEVELS[level],
         )

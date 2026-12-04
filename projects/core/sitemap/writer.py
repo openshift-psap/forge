@@ -18,7 +18,10 @@ provenance, not identity: the first registration wins.
 
 import dataclasses
 import inspect
+import logging
+import os
 import re
+import tempfile
 import threading
 from pathlib import Path
 
@@ -31,10 +34,13 @@ from projects.core.sitemap.types import (
     FailureReport,
     Level,
     LogFile,
-    NotificationFile,
+    NotificationDirectory,
     Script,
+    get_registry,
     metadata_of,
 )
+
+logger = logging.getLogger(__name__)
 
 SITEMAP_RELPATH = "_meta/sitemap.yaml"
 
@@ -42,7 +48,7 @@ SITEMAP_RELPATH = "_meta/sitemap.yaml"
 # package itself, never the registering code.
 _SKIP_FRAME_DIRS = (Path(__file__).resolve().parent,)
 
-_CATEGORY_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+_CATEGORY_RE = re.compile(r"[a-z][a-z0-9_]*")
 
 _SUFFIX_FORMATS = {
     ".yaml": "yaml",
@@ -83,9 +89,18 @@ class Entry:
             raise TypeError(
                 f"Sitemap entry type must be a @sitemap_type instance, got {self.type!r}"
             )
+        # the exact class must be registered under that name: rejects subclasses of a
+        # registered type and instances of a type whose registration was rolled back
+        if get_registry().get(self.type.type_name) is not type(self.type):
+            raise TypeError(
+                f"{type(self.type).__name__!r} is not a registered @sitemap_type "
+                f"(its type_name {self.type.type_name!r} is owned by another class)"
+            )
+        # fail fast on required metadata fields explicitly set to None
+        metadata_of(self.type)
         if isinstance(self.level, str):
             object.__setattr__(self, "level", Level(self.level))
-        if self.category is not None and not _CATEGORY_RE.match(self.category):
+        if self.category is not None and not _CATEGORY_RE.fullmatch(self.category):
             raise ValueError(
                 f"Invalid sitemap category {self.category!r}: "
                 "expected a lowercase snake_case string"
@@ -180,6 +195,11 @@ def write(target_dir, entries) -> Path:
 
     resolved: dict[str, tuple[Entry, str]] = {}
     for rel, value in entries.items():
+        if Path(rel).is_absolute():
+            raise ValueError(
+                f"Sitemap entry path {str(rel)!r} must be relative to the sitemap "
+                f"directory {target_dir}"
+            )
         entry = value if isinstance(value, Entry) else Entry(type=value)
         key = Path(rel).as_posix()
         if key in resolved and resolved[key][0] != entry:
@@ -193,7 +213,7 @@ def write(target_dir, entries) -> Path:
     return _dump(target_dir, resolved)
 
 
-def flush(artifact_dir=None) -> Path | None:
+def flush(artifact_dir=None, *, task_failed: bool = False) -> Path | None:
     """
     Write _meta/sitemap.yaml for a command artifact dir.
 
@@ -201,13 +221,21 @@ def flush(artifact_dir=None) -> Path | None:
     entries of the framework-generated files, merges the buffered registrations,
     validates their existence, and writes the file.
 
+    Args:
+        artifact_dir: the command artifact dir; defaults to the current ARTIFACT_DIR.
+        task_failed: when the command failed, entries pointing to files the task
+            never got to write are omitted (with a warning) instead of aborting the
+            publication — the sitemap of a failed run is the most valuable one, and
+            the task error is already raised. Strict otherwise.
+
     Returns:
         The path of the written sitemap, or None when there is nothing to describe.
     """
     artifact_dir = Path(artifact_dir or env.ARTIFACT_DIR).resolve()
 
     with _LOCK:
-        registered = _BUFFER.pop(artifact_dir, {})
+        # snapshot: registrations may be added while the publication is running
+        registered = dict(_BUFFER.get(artifact_dir, {}))
 
     entries = _framework_entries(artifact_dir)
     for rel, value in registered.items():
@@ -222,8 +250,31 @@ def flush(artifact_dir=None) -> Path | None:
     if not entries:
         return None
 
-    _validate_entries(artifact_dir, entries)
-    return _dump(artifact_dir, entries)
+    missing = _missing_entries(artifact_dir, entries)
+    if missing:
+        if not task_failed:
+            raise ValueError(_missing_entries_error(missing))
+        logger.warning(
+            "The task failed before these sitemap entries were written; "
+            "omitting them from the sitemap: %s",
+            ", ".join(missing),
+        )
+        entries = {rel: value for rel, value in entries.items() if rel not in set(missing)}
+
+    _check_containment(artifact_dir, entries)
+    sitemap_path = _dump(artifact_dir, entries)
+
+    # consume the published registrations only now that the file is on disk, and only
+    # those: registrations added while the dump was running stay buffered
+    with _LOCK:
+        pending = _BUFFER.get(artifact_dir)
+        if pending is not None:
+            for rel in registered:
+                pending.pop(rel, None)
+            if not pending:
+                _BUFFER.pop(artifact_dir, None)
+
+    return sitemap_path
 
 
 def _framework_entries(artifact_dir: Path) -> dict[str, tuple[Entry, str]]:
@@ -287,7 +338,7 @@ def _framework_entries(artifact_dir: Path) -> dict[str, tuple[Entry, str]]:
         (
             "_user_notification",
             Entry(
-                type=NotificationFile(),
+                type=NotificationDirectory(),
                 description="User notification messages emitted during the run",
                 optional=True,
             ),
@@ -299,16 +350,38 @@ def _framework_entries(artifact_dir: Path) -> dict[str, tuple[Entry, str]]:
 
 
 def _validate_entries(artifact_dir: Path, entries: dict[str, tuple[Entry, str]]) -> None:
-    missing = [
+    """Strict validation for direct write() callers: no escape, nothing missing."""
+    _check_containment(artifact_dir, entries)
+    missing = _missing_entries(artifact_dir, entries)
+    if missing:
+        raise ValueError(_missing_entries_error(missing))
+
+
+def _check_containment(artifact_dir: Path, entries: dict[str, tuple[Entry, str]]) -> None:
+    """Every entry must resolve inside the artifact dir — symlink swaps included."""
+    escaping = [
+        rel for rel in entries if not (artifact_dir / rel).resolve().is_relative_to(artifact_dir)
+    ]
+    if escaping:
+        raise ValueError(
+            f"Sitemap entries resolve outside the sitemap directory {artifact_dir}: "
+            f"{', '.join(sorted(escaping))}"
+        )
+
+
+def _missing_entries(artifact_dir: Path, entries: dict[str, tuple[Entry, str]]) -> list[str]:
+    return sorted(
         rel
         for rel, (entry, _) in entries.items()
         if not entry.optional and not (artifact_dir / rel).exists()
-    ]
-    if missing:
-        raise ValueError(
-            "Sitemap entries point to missing files (mark them optional=True if they "
-            f"may legitimately be absent): {', '.join(sorted(missing))}"
-        )
+    )
+
+
+def _missing_entries_error(missing: list[str]) -> str:
+    return (
+        "Sitemap entries point to missing files (mark them optional=True if they "
+        f"may legitimately be absent): {', '.join(missing)}"
+    )
 
 
 def _dump(artifact_dir: Path, entries: dict[str, tuple[Entry, str]]) -> Path:
@@ -322,8 +395,18 @@ def _dump(artifact_dir: Path, entries: dict[str, tuple[Entry, str]]) -> Path:
 
     sitemap_path = artifact_dir / SITEMAP_RELPATH
     sitemap_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(sitemap_path, "w", encoding="utf-8") as f:
-        yaml.safe_dump(document, f, sort_keys=False)
+
+    # write-then-replace: a failed dump must never leave a truncated sitemap behind
+    fd, tmp_path = tempfile.mkstemp(
+        dir=sitemap_path.parent, prefix=f"{sitemap_path.name}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            yaml.safe_dump(document, f, sort_keys=False)
+        os.replace(tmp_path, sitemap_path)
+    except BaseException:
+        Path(tmp_path).unlink(missing_ok=True)
+        raise
     return sitemap_path
 
 
