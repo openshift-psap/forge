@@ -185,7 +185,7 @@ def transform_fournos_config_to_variable_overrides(fjob: dict) -> dict:
         - spec.exclusive -> ci_job.exclusive
         - spec.hardware -> ci_job.hardware
         - status.cluster after admission -> ci_job.cluster
-        - spec.cluster before admission for a pinned job -> ci_job.cluster
+        - spec.cluster before admission for a pinned or primary-cluster job -> ci_job.cluster
         - spec.owner -> ci_job.owner
         - spec.displayName -> ci_job.display_name
     """
@@ -230,10 +230,10 @@ def transform_fournos_config_to_variable_overrides(fjob: dict) -> dict:
         variable_overrides["ci_job.cluster"] = assigned_cluster
     elif status.get("phase") in {"Admitted", "Running", "Stopping", "Succeeded"}:
         raise ValueError("Admitted FournosJob has no assigned cluster")
-    elif fjob_spec.get("clusterPool"):
-        variable_overrides.pop("ci_job.cluster", None)
     elif fjob_spec.get("cluster"):
         variable_overrides["ci_job.cluster"] = fjob_spec["cluster"]
+    elif fjob_spec.get("clusterPool"):
+        variable_overrides.pop("ci_job.cluster", None)
 
     if "displayName" in fjob_spec:
         variable_overrides["ci_job.display_name"] = fjob_spec["displayName"]

@@ -70,6 +70,15 @@ def test_resolving_pool_job_has_no_cluster_override() -> None:
     assert "ci_job.cluster" not in overrides
 
 
+def test_primary_with_pool_uses_primary_for_resolution_and_assignment_for_execution() -> None:
+    spec = {"cluster": "hera", "clusterPool": "rhaiis-cpt-pool"}
+    resolving = _fjob(spec, {"phase": "Resolving"})
+    admitted = _fjob(spec, {"phase": "Admitted", "cluster": "zeus"})
+
+    assert transform_fournos_config_to_variable_overrides(resolving)["ci_job.cluster"] == "hera"
+    assert transform_fournos_config_to_variable_overrides(admitted)["ci_job.cluster"] == "zeus"
+
+
 def test_admitted_pool_job_requires_an_assigned_cluster() -> None:
     fjob = _fjob({"clusterPool": "rhaiis-cpt-pool"}, {"phase": "Admitted"})
 
