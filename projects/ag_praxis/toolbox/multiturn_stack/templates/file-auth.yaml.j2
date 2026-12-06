@@ -1,0 +1,127 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: praxis-file-policy
+  namespace: {{ namespace | tojson }}
+data:
+  api-key-policy.yaml: |
+    engine_settings:
+      dispatch: policy
+    plugins:
+      - name: benchmark-file-keys
+        kind: identity/api-key
+        hooks: [identity.resolve]
+        on_error: fail
+        config:
+          credential: {kind: header, name: Authorization}
+          prefix: "Bearer "
+          provider:
+            kind: file
+            path: /etc/praxis/file-auth/api-keys.yaml
+            index: sha256
+          record_map:
+            subject: {id: username, roles: groups}
+    global:
+      authentication: [benchmark-file-keys]
+      authorization:
+        pre_invocation: ["require(authenticated)"]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: praxis-file-config, namespace: {{ namespace | tojson }}}
+data:
+  praxis.yaml: |
+    admin:
+      metrics_address: "0.0.0.0:9901"
+    metrics:
+      filter_duration: true
+    runtime:
+      max_connections: 2048
+      subrequest_max_connections: 2048
+      subrequest_pool_size: 1024
+      max_open_files: 65536
+      shed_on_fd_pressure: true
+
+    listeners:
+      - name: ai-gateway
+        address: "0.0.0.0:8080"
+        max_connections: 2048
+        tls:
+          certificates:
+            - cert_path: /etc/praxis/tls/tls.crt
+              key_path: /etc/praxis/tls/tls.key
+        filter_chains: [responses]
+
+    filter_chains:
+      - name: responses
+        filters:
+          - filter: policy
+            config_path: /etc/praxis/api-key-policy.yaml
+            require_protocol_metadata: false
+          - filter: identity_header_guard
+            prefix: x-tenant-
+          - filter: headers
+            request_remove: [authorization]
+          - filter: ai_operation
+          - filter: openai_responses_request
+            initialize_state: false
+            on_invalid: reject
+            headers:
+              format: x-praxis-ai-format
+              model: x-praxis-ai-model
+              stream: x-praxis-ai-stream
+          - filter: openai_responses_request
+            on_invalid: reject
+            headers:
+              format: null
+              model: null
+              stream: null
+              mode: null
+          - filter: state_owner
+            mode: single_tenant
+            tenant_id: default
+          - filter: openai_responses_store
+            backend: postgres
+            database_url: "postgres://praxis@postgres.{{ namespace }}.svc:5432/praxis"
+            responses_table: openai_responses
+            conversations_table: openai_conversations
+            allow_private_database_url: true
+            ssl_mode: verify-full
+            ssl_root_cert: /etc/praxis/pg-ca/ca.crt
+            pool:
+              max_connections: 64
+              min_connections: 16
+              idle_timeout_secs: 600
+              acquire_timeout_secs: 30
+          - filter: openai_responses_rehydrate
+          - filter: iterative_request_router
+            initial_step: inference
+            max_iterations: 4
+            timeout_ms: 120000
+            step_timeout_ms: 120000
+            steps:
+              - name: inference
+                filters:
+                  # Preserve the ordering in the requested upstream example.
+                  - filter: openai_stream_events
+                    timeout_secs: 120
+                  - filter: openai_agentic_loop
+                    max_infer_iters: 4
+                  # Rich-client tool compatibility is omitted for text-only benchmarks.
+                  - filter: openai_responses_proxy
+                  - filter: router
+                    routes:
+                      - path_prefix: "/"
+                        cluster: inference-backend
+                  - filter: load_balancer
+                    clusters:
+                      - name: inference-backend
+                        endpoints: ["sim-llm.{{ namespace }}.svc:8000"]
+                        trusted_private_endpoints: ["sim-llm.{{ namespace }}.svc"]
+                        connection_timeout_ms: 5000
+                        read_timeout_ms: 120000
+                        write_timeout_ms: 30000
+                        idle_timeout_ms: 60000
+                on_result:
+                  - default: true
+                    done: true

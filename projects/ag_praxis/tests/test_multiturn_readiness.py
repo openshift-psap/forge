@@ -1,0 +1,250 @@
+"""Check the Phase 1 endpoint and mounted authentication contract without a cluster."""
+
+import base64
+import hashlib
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from projects.ag_praxis.toolbox.multiturn_stack import readiness
+from projects.core.dsl.template import render_template
+
+
+@pytest.fixture
+def deployment(monkeypatch):
+    project = Path(__file__).parents[1]
+    defaults = yaml.safe_load((project / "orchestration/standalone/config.yaml").read_text())[
+        "multiturn"
+    ]
+    defaults["stack"].update(
+        praxis_node="worker-a",
+        simulator_node="worker-b",
+        praxis_image="example.org/praxis:test",
+        postgres_storage_class="local-pg",
+        results_storage_class="local-results",
+    )
+    namespace = "praxis-multi-turn"
+    inputs = {
+        "namespace": namespace,
+        "connection": defaults["connection"],
+        "stack": defaults["stack"],
+    }
+    objects, mounts = {}, {}
+    templates = project / "toolbox/multiturn_stack/templates"
+    for stage in ["postgres", "simulator", "file-auth", "praxis"]:
+        for obj in yaml.safe_load_all(render_template(stage + ".yaml.j2", inputs, templates)):
+            name, kind = obj["metadata"]["name"], obj["kind"].lower()
+            objects[kind, name] = obj
+            mounts.update(obj.get("data", {}))
+    for service, container in [("postgres", "postgres"), ("praxis", "praxis"), ("sim-llm", "sim")]:
+        name = service if service == "postgres" else service + "-pod"
+        pod = (
+            objects["pod", name]
+            if service == "postgres"
+            else objects["deployment", service]["spec"]["template"]
+        )
+        pod["metadata"].update(name=name, uid="uid-" + name)
+        node = pod["spec"]["nodeSelector"]["kubernetes.io/hostname"]
+        pod["spec"]["nodeName"] = node
+        spec = next(c for c in pod["spec"]["containers"] if c["name"] == container)
+        pinned = spec["image"]
+        # h35 sim and h33 Postgres in MNO requested :latest and ran the pinned digests.
+        if container in ("sim", "postgres"):
+            spec["image"] = pinned.split("@")[0] + ":latest"
+        pod["status"] = {
+            "containerStatuses": [{"name": container, "ready": True, "imageID": pinned}]
+        }
+        objects["pod", name] = pod
+        port = objects["service", service]["spec"]["ports"][0]["port"]
+        objects["endpointslices", service] = {
+            "items": [
+                {
+                    "ports": [{"port": port}],
+                    "endpoints": [
+                        {
+                            "conditions": {"ready": True},
+                            "nodeName": node,
+                            "targetRef": {"kind": "Pod", "name": name, "uid": "uid-" + name},
+                        }
+                    ],
+                }
+            ]
+        }
+
+    token = "synthetic-benchmark-unit-key"
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    mounts["api-keys.yaml"] = yaml.safe_dump(
+        {
+            "keys": [
+                {"hash": "sha256:" + digest, "username": "bench", "groups": ["praxis-benchmark"]}
+            ]
+        }
+    )
+    objects["secret", "praxis-file-client"] = {
+        "data": {"token": base64.b64encode(token.encode()).decode()}
+    }
+    objects["configmap", "postgres-service-ca"]["data"] = {"service-ca.crt": "unit-test CA"}
+    objects["pvc", "postgres-data"] = {"status": {"phase": "Bound"}}
+    objects["pvc", "benchmark-results"] = {"status": {"phase": "Pending"}}
+
+    def get(kind, *, name=None, namespace, selector=None, handled_secretly=False):
+        assert namespace == inputs["namespace"]
+        if kind == "secret":
+            assert handled_secretly
+        if kind == "endpointslices":
+            assert selector.startswith("kubernetes.io/service-name=")
+            name = selector.split("=")[1]
+        return objects[kind, name]
+
+    def exec_read(*args, handled_secretly, input_text=None):
+        assert handled_secretly
+        if "cat" in args:
+            return SimpleNamespace(stdout=mounts[Path(args[-1]).name])
+        assert "pod/postgres" in args and args[-1] == "postgres.praxis-multi-turn.svc"
+        assert input_text.lstrip().startswith("SELECT")
+        assert any(
+            "default_transaction_read_only=on" in a and "PGSSLMODE=verify-full" in a for a in args
+        )
+        return SimpleNamespace(stdout="t\n")
+
+    monkeypatch.setattr(readiness, "oc", exec_read)
+    monkeypatch.setattr(readiness, "oc_get_json", get)
+    return SimpleNamespace(
+        inputs=inputs, objects=objects, mounts=mounts, token=token, digest=digest
+    )
+
+
+def test_ready_endpoints_allow_verified_runtime_digests(deployment):
+    readiness.verify_stack(**deployment.inputs)
+
+
+@pytest.mark.parametrize("drift", ["node", "image", "slice", "policy", "malformed", "key"])
+def test_readiness_rejects_drift_without_exposing_secrets(deployment, drift, caplog):
+    run = deployment
+    if drift == "node":
+        run.objects["pod", "sim-llm-pod"]["spec"]["nodeName"] = "wrong-worker"
+    elif drift == "image":
+        run.objects["pod", "sim-llm-pod"]["status"]["containerStatuses"][0]["imageID"] = "stale"
+    elif drift == "slice":
+        run.objects["endpointslices", "praxis"]["items"][0]["endpoints"][0]["targetRef"][
+            "uid"
+        ] = "stale"
+    elif drift == "policy":
+        run.mounts["api-key-policy.yaml"] = yaml.safe_dump({"incorrect_policy": run.token})
+    elif drift == "malformed":
+        run.mounts["api-key-policy.yaml"] = f"[broken: [\n{run.token}"
+    else:
+        run.mounts["api-keys.yaml"] = yaml.safe_dump({"keys": [{"hash": "sha256:wrong"}]})
+    with pytest.raises(ValueError) as failure:
+        readiness.verify_stack(**run.inputs)
+    for private in (run.token, run.digest, base64.b64encode(run.token.encode()).decode()):
+        assert private not in str(failure.value) + caplog.text
+
+
+def test_fresh_postgres_volume_rejects_foreign_data_and_allows_own_restart(deployment, tmp_path):
+    init = deployment.objects["pod", "postgres"]["spec"]["initContainers"][0]
+    assert init["env"][0]["valueFrom"]["secretKeyRef"] == {"name": "praxis-db", "key": "instance"}
+    assert {"name": "data", "mountPath": "/data"} in init["volumeMounts"]
+    data, signed, private = (tmp_path / p for p in ("data", "signed", "private"))
+    for path in (data, signed, private):
+        path.mkdir()
+    (signed / "tls.key").write_text("fixture")
+    (signed / "tls.crt").write_text("fixture")
+    (data / "lost+found").mkdir()
+    command = (
+        init["args"][0]
+        .replace("/data", "data")
+        .replace("/signed", "signed")
+        .replace("/private/", "private/")
+    )
+
+    def start(instance):
+        return subprocess.run(
+            ["sh", "-ec", command],
+            cwd=tmp_path,
+            env={"FORGE_DB_INSTANCE": instance},
+            capture_output=True,
+        )
+
+    (data / "previous-data").write_text("keep")
+    assert start("first").returncode != 0
+    assert (data / "previous-data").read_text() == "keep"
+    (data / "previous-data").unlink()
+    assert start("first").returncode == 0
+    (data / "userdata").mkdir()
+    assert start("first").returncode == 0
+    assert start("second").returncode != 0
+    assert (data / ".forge-praxis-instance").read_text().strip() == "first"
+
+
+def test_new_latency_is_rendered_and_reuse_reports_drift(deployment):
+    inputs = deployment.inputs
+    inputs["stack"]["simulator_itl_ms"] = 15
+    templates = Path(__file__).parents[1] / "toolbox/multiturn_stack/templates"
+    manifest, _ = yaml.safe_load_all(render_template("simulator.yaml.j2", inputs, templates))
+    desired = manifest["spec"]["template"]["spec"]["containers"][0]["args"]
+    assert "--inter-token-latency=15ms" in desired
+    with pytest.raises(ValueError, match="15ms"):
+        readiness.verify_stack(**inputs)
+    deployment.objects["pod", "sim-llm-pod"]["spec"]["containers"][0]["args"] = desired
+    readiness.verify_stack(**inputs)
+
+
+def test_prepare_cli_validates_fixture_and_keeps_credentials_out_of_artifacts(deployment, tmp_path):
+    import json
+    import os
+    import sys
+
+    run = deployment
+    oc = tmp_path / "oc"
+    oc.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "a = sys.argv[1:]\n"
+        "objects, mounts = json.loads(Path(__file__).with_name('fixture').read_text())\n"
+        "if a[0] == 'get':\n"
+        "    kind = a[1]\n"
+        "    name = a[a.index('-l')+1].split('=')[1] if '-l' in a else a[2]\n"
+        "    print(json.dumps(objects[kind + '/' + name]))\n"
+        "elif a[0] == 'exec' and 'cat' in a:\n"
+        "    print(mounts[Path(a[-1]).name])\n"
+        "elif a[0] == 'exec' and 'pod/postgres' in a and sys.stdin.read().startswith('SELECT'):\n"
+        "    print('t')\n"
+        "else:\n"
+        "    sys.exit(2)\n"
+    )
+    oc.chmod(0o700)
+    (tmp_path / "fixture").write_text(
+        json.dumps([{"/".join(k): v for k, v in run.objects.items()}, run.mounts])
+    )
+    meta = tmp_path / "artifacts/000__ci_metadata"
+    meta.mkdir(parents=True)
+    (meta / "variable_overrides.yaml").write_text(
+        yaml.safe_dump({f"multiturn.stack.{k}": v for k, v in run.inputs["stack"].items()})
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "projects.ag_praxis.orchestration.standalone.ci", "prepare"],
+        cwd=Path(__file__).resolve().parents[3],
+        env={
+            "HOME": str(tmp_path),
+            "PATH": f"{tmp_path}:{os.defpath}",
+            "ARTIFACT_DIR": str(meta.parent),
+        },
+        capture_output=True,
+        check=True,
+    )
+    assert (
+        yaml.safe_load((meta / "exit_status.yaml").read_text())["records"][0]["category"]
+        == "success"
+    )
+    output = (
+        result.stdout
+        + result.stderr
+        + b"".join(p.read_bytes() for p in meta.parent.rglob("*") if p.is_file())
+    )
+    for value in (run.token.encode(), run.digest.encode(), base64.b64encode(run.token.encode())):
+        assert value not in output
