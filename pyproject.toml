@@ -38,6 +38,7 @@ dependencies = [
     "jsonpath_ng",
     "pydantic>=2.0",
     "yq",
+    "cryptography>=41",
 ]
 
 [project.optional-dependencies]
@@ -59,11 +60,15 @@ testing = [
     "jsonpath_ng>=1.5.0",
     "requests>=2.25.0",
     "pandas>=2.0",
+    # Native trace tests run a disposable SQL-backed MLflow server.
+    "mlflow==3.12.0",
 ]
 caliper = [
     "opensearch-py>=2.4.0",
     "boto3>=1.35.69",  # S3 conditional writes (PutObject IfMatch)
-    "mlflow>=2.10.0",
+    # Native OTLP/JSON trace ingestion (POST /v1/traces) requires MLflow >= 3.12
+    # with a SQL-backed store.
+    "mlflow>=3.12.0",
 ]
 prometheus_metrics = [
     "pyyaml>=6.0",
@@ -104,6 +109,11 @@ exclude = '''
 [tool.ruff]
 target-version = "py312"
 line-length = 100
+extend-exclude = [
+    # Vendored verbatim from openshift-psap/vllm-profiler; kept byte-identical
+    # to the upstream source, so it must not be linted or reformatted.
+    "projects/kserve/toolbox/deploy_profiler_injector/templates",
+]
 
 [tool.ruff.lint]
 select = [
@@ -137,6 +147,7 @@ testpaths = [
     "projects/fournos_launcher/tests",
     "projects/rhaiis/tests",
     "projects/cluster/tests",
+    "projects/ibmcloud_cluster/tests",
     "projects/inference_playbooks/tests",
     "projects/ag_praxis/tests",
     "projects/rhoai/tests",

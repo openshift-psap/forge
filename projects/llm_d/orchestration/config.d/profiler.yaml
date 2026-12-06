@@ -1,0 +1,17 @@
+# Chunk merged under the "profiler" key (from the filename).
+enabled: false
+# vLLM only: the env-injector wraps vllm Worker.execute_model.
+ranges: "500-503"
+# Ownership labels stamped on the injector resources a run creates. Deploy
+# and teardown must share this value: only resources carrying every label
+# are removed by the teardown, so an injector deployed by someone else is
+# never touched.
+injector_labels:
+  app.kubernetes.io/managed-by: forge
+  forge.openshift.io/project: llm_d
+# Remove the env-injector (webhook, injector namespace, per-namespace
+# ConfigMap) after the test phase, once every run_spec has finished. False
+# by default: on dedicated profiling clusters the injector is persistent
+# infrastructure (the zeus/hera model). Shared clusters can opt in via a
+# cluster preset.
+teardown_after_run: false
