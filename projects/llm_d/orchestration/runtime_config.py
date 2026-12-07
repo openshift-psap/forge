@@ -110,6 +110,7 @@ def _extract_value_from_profile_name(profile_name: str, field_name: str) -> int:
     Supports patterns:
     - simple-tp4-x4: tensor_parallelism=4, replicas=4
     - intelligentrouting-tp4-x4: tensor_parallelism=4, replicas=4
+    - sim-x2: replicas=2
     - pd-d.x2-p.tp4-d.tp4-p.x1: prefill_pods=1, decode_pods=2, tensor_parallelism=4
 
     Args:
@@ -158,7 +159,7 @@ def _extract_value_from_profile_name(profile_name: str, field_name: str) -> int:
             if match:
                 return int(match.group(1))
     else:
-        # Standard patterns: simple-tp4-x4, intelligentrouting-tp4-x4
+        # Standard patterns: simple-tp4-x4, intelligentrouting-tp4-x4, sim-x2
         if field_name == "tensor_parallelism":
             # Look for tp4 pattern
             match = re.search(r"tp(\d+)", profile_name)
@@ -207,11 +208,10 @@ def _resolve_from_name_values(profile_name: str, profile_data: dict[str, Any]) -
                 elif field_name == "tensor_parallelism":
                     field_name = f"{container_type}_tensor_parallelism"
 
-            try:
-                return _extract_value_from_profile_name(profile_name, field_name)
-            except ValueError as e:
-                logger.warning(f"Failed to extract {field_name} from {profile_name}: {e}")
-                return obj  # Return the original FROM_NAME if extraction fails
+            # A FROM_NAME we cannot resolve is a configuration error: returning
+            # the literal string would silently leak "FROM_NAME" into the
+            # rendered manifest. Raise so the caller gets a clear failure.
+            return _extract_value_from_profile_name(profile_name, field_name)
         else:
             return obj
 
@@ -584,6 +584,34 @@ def get_deployment_profile() -> dict[str, Any]:
         resolved_profile = deep_merge(resolved_profile, scheduler_tolerations)
 
     return resolved_profile
+
+
+def is_sim_deployment() -> bool:
+    """True when the active deployment profile deploys the llm-d-inference-sim.
+
+    Selected by the resolved profile carrying `simulator: true` (the `sim`
+    template flavor, or any profile entry opting in) — never by parsing the
+    profile name.
+    """
+    return bool(get_deployment_profile().get("simulator", False))
+
+
+def get_sim_config() -> dict[str, Any]:
+    """Simulator parameters (deployments.sim) for a sim deployment.
+
+    The advertised model name defaults to runtime.model_name so smoke requests
+    and GuideLLM work without special-casing the simulator.
+    """
+    if not is_sim_deployment():
+        raise ValueError(
+            "get_sim_config() called on a non-simulator deployment profile: "
+            f"{get_deployment_profile_name()}"
+        )
+
+    sim = copy.deepcopy(config.project.get_config("deployments.sim", print=False))
+    if not sim.get("model_name"):
+        sim["model_name"] = get_served_model_name()
+    return sim
 
 
 def get_pd_config() -> dict[str, Any]:
