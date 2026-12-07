@@ -1,24 +1,14 @@
-"""Public API surface for caliper — safe for orchestration-layer imports."""
+"""Public API surface for caliper — safe for orchestration-layer imports.
+
+The engine imports this package root (for the command status models), and the
+engine must never depend on ``projects/core`` — so this ``__init__`` must not
+import :mod:`projects.caliper.public.postprocess_models`, which shares the
+outcome vocabulary with ``projects.core.library.postprocess_outcome``. Import
+that module explicitly instead.
+"""
 
 from projects.caliper.engine.model import ReportFile
 
-from .postprocess_models import (
-    AiDataStepResult,
-    BaseStepResult,
-    CsvExportStepResult,
-    FinalPostprocessStatus,
-    KpiAnalysisStepResult,
-    KpiGenerateStepResult,
-    ParseStepResult,
-    PostprocessStatus,
-    PostprocessTestPhase,
-    PostprocessTestPhaseInfo,
-    S3StepResult,
-    StepStatus,
-    VisualizeStepResult,
-    load_postprocess_status_yaml,
-    save_postprocess_status_yaml,
-)
 from .status_models import (
     AiDataExportStatus,
     BaseStatus,
@@ -51,23 +41,6 @@ __all__ = [
     "create_success_status",
     "create_failure_status",
     "create_disabled_status",
-    # Step Result Dataclasses
-    "BaseStepResult",
-    "ParseStepResult",
-    "VisualizeStepResult",
-    "KpiGenerateStepResult",
-    "KpiAnalysisStepResult",
-    "AiDataStepResult",
-    "S3StepResult",
-    "CsvExportStepResult",
     # Engine Models
     "ReportFile",
-    # Postprocess Models
-    "FinalPostprocessStatus",
-    "PostprocessTestPhase",
-    "StepStatus",
-    "PostprocessTestPhaseInfo",
-    "PostprocessStatus",
-    "save_postprocess_status_yaml",
-    "load_postprocess_status_yaml",
 ]
