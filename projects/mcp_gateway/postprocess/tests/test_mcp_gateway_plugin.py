@@ -268,10 +268,10 @@ class TestMCPGatewayKpis:
         )
 
         handler = MCPGatewayKpiHandler()
-        kpis = handler.compute_kpis(model)
+        kpis, _ = handler.compute_kpis(model)
 
         assert len(kpis) > 0
-        kpi_dict = {k["kpi_id"]: k for k in kpis}
+        kpi_dict = {kpi.kpi_id: kpi.to_dict() for kpi in kpis}
         assert kpi_dict["mcp_gw_requests_per_second"]["value"] == 31.5
         assert kpi_dict["mcp_gw_p95_ms"]["value"] == 80.0
         assert kpi_dict["mcp_gw_failure_rate"]["value"] == pytest.approx(0.002, abs=1e-4)
@@ -289,8 +289,8 @@ class TestMCPGatewayKpis:
             unified_result_records=parse_result.records,
         )
 
-        kpis = MCPGatewayKpiHandler.compute_kpis(model)
-        kpi_dict = {k["kpi_id"]: k for k in kpis}
+        kpis, _ = MCPGatewayKpiHandler.compute_kpis(model)
+        kpi_dict = {kpi.kpi_id: kpi.to_dict() for kpi in kpis}
 
         assert kpi_dict["mcp_gw_tool_call_rps"]["value"] == pytest.approx(25.3)
         assert kpi_dict["mcp_gw_tool_call_p95_ms"]["value"] == pytest.approx(22.0)
@@ -320,7 +320,7 @@ class TestMCPGatewayKpis:
             unified_result_records=[record],
         )
 
-        kpis = MCPGatewayKpiHandler.compute_kpis(model)
+        kpis, _ = MCPGatewayKpiHandler.compute_kpis(model)
         assert kpis == []
 
 
@@ -337,8 +337,9 @@ class TestMCPGatewayPlugin:
     def test_analysis_config_present(self):
         from projects.mcp_gateway.postprocess.mcp_gateway import plugin as plugin_mod
 
-        assert plugin_mod.analysis_config.comparison_keys == ["mcp_gateway_version"]
-        assert plugin_mod.analysis_config.max_relative_regression == 0.10
+        assert plugin_mod.analysis_config.comparison_labels == ["mcp_gateway_version"]
+        regression = plugin_mod.analysis_config.regression_config["SCALAR_RELATIVE_CHANGE"]
+        assert regression == {"max_relative_regression": 0.10, "min_baseline_points": 1}
 
     def test_plugin_parse_and_kpis(self, tmp_path: Path):
         node = _make_test_node(tmp_path, "run-a", SAMPLE_STATS_CSV, TEST_LABELS)
@@ -354,7 +355,7 @@ class TestMCPGatewayPlugin:
             unified_result_records=parse_result.records,
         )
 
-        kpis = plugin.compute_kpis(model)
+        kpis, _ = plugin.compute_kpis(model)
         assert len(kpis) > 0
 
     def test_visualize_returns_empty(self, tmp_path: Path):

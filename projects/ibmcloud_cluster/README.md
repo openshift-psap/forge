@@ -1,7 +1,9 @@
 # IBM Cloud create/destroy pipeline
 
-`forge-ibmcloud-create-destroy` runs two Forge tasks: **create**, then **destroy**
-in Tekton's `finally` section. No workload test phase is included yet.
+`forge-cloud-cluster` provisions a cluster, then runs the workload project's
+prepare, preflight, and test phases. The workload project owns the FournosJob.
+`CIApp` registers the commands from this project's `orchestration/ci.py`, which
+call the IBM Cloud toolbox. Tekton runs destroy and artifact export in `finally`.
 
 The wrapper calls these OpenShift release steps:
 
@@ -61,28 +63,8 @@ inputs, and safe status information.
 
 ## Configuration and credentials
 
-Use the normal Forge project `ibmcloud_cluster` and its `configOverrides`. Example job:
-
-```yaml
-apiVersion: fournos.dev/v1
-kind: FournosJob
-metadata:
-  generateName: ibmcloud-create-destroy-
-spec:
-  pipeline: forge-ibmcloud-create-destroy
-  clusterless: true
-  exclusive: false
-  executionEngine:
-    forge:
-      project: ibmcloud_cluster
-      configOverrides:
-        ibmcloud.base_domain: clusters.example.com
-        # Optional. Set this only to use an existing resource group.
-        # ibmcloud.resource_group: forge-tests
-        # Replace with an existing amd64 OpenShift payload digest.
-        ibmcloud.release.image: quay.io/openshift-release-dev/ocp-release@sha256:REPLACE_ME
-  # The standard Forge resolver supplies secretRefs: [ibmcloud-ipi].
-```
+Set `spec.executionEngine.forge.project` to the workload project and pass the IBM
+Cloud settings in its `configOverrides`. See the [MCP Gateway job example](../mcp_gateway/README.md#run-on-a-temporary-ibm-cloud-cluster).
 
 Fill in:
 
@@ -93,7 +75,7 @@ Fill in:
   name to use an existing group that the installer leaves in place.
 - `ibmcloud.release.image`: an amd64 OpenShift payload pinned by SHA256 digest.
 
-Defaults live in `projects/ibmcloud_cluster/orchestration/config.yaml`: Sydney `au-syd`,
+MCP Gateway defaults live in `projects/mcp_gateway/orchestration/config.d/ibmcloud.yaml`: Sydney `au-syd`,
 zone `au-syd-1`, three `bxf-8x32` control-plane nodes and three `bxf-16x64` workers. Those
 values are configurable through normal overrides: `ibmcloud.control_plane.count`,
 `ibmcloud.control_plane.type`, `ibmcloud.workers.count`, and `ibmcloud.workers.type`.
@@ -101,7 +83,7 @@ values are configurable through normal overrides: `ibmcloud.control_plane.count`
 `ibmcloud.release.image` selects the OpenShift payload.
 Tekton sets the task timeouts: four hours for create, 59 minutes for destroy.
 
-The standard Forge resolver requests the `ibmcloud-ipi` vault bundle, declared
+The workload project's Forge resolver requests the `ibmcloud-ipi` vault bundle, declared
 in `vaults/ibmcloud-ipi.yaml`. Fournos mounts it using its existing read-only
 vault volume. It is a bundle name, not a new secret service. Required files:
 
@@ -136,10 +118,9 @@ create/destroy task maps two subdirectories of that same pipeline workspace:
 Both tasks mount the same directories at the same paths. The wrapper uses an
 owner-only `internal/ibmcloud` directory. Raw upstream output is redirected
 there; it is never streamed into the public task logs. Only the artifact
-workspace is eligible for export. This two-task pipeline does not include an
-artifact-upload task. Any future export task must also bind only the `public/`
-subpath, never the PVC root. No Fournos operator or RBAC changes are required;
-other pipelines retain their existing workspace mappings.
+workspace is eligible for export. The export task binds only the `public/` subpath,
+and the MCP Gateway workload tasks mount `internal/ibmcloud/target/` for the kubeconfig.
+No Fournos operator or RBAC changes are required.
 
 The task provides the internal workspace path through `FORGE_SHARED_DIR`.
 Forge's `env.init()` resolves it to `env.FORGE_SHARED_DIR` as a `Path` and creates
