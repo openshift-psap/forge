@@ -9,6 +9,9 @@ spec:
     - name: internal
       description: Private writable state; never export this workspace as artifacts.
       optional: true
+    - name: target-kubeconfig
+      optional: true
+      readOnly: true
   params:
     - name: fjob-name
       type: string
@@ -52,6 +55,8 @@ spec:
         value: "true"
       - name: FORGE_SHARED_DIR
         value: "$(workspaces.internal.path)"
+      - name: FORGE_USE_WORKSPACE_KUBECONFIG
+        value: "$(workspaces.target-kubeconfig.bound)"
       - name: PSAP_FORGE_ALWAYS_SEND_NOTIFICATION
         value: "$(params.always-send-notification)"
       - name: PSAP_FORGE_WAIT_FOR_STEP
@@ -82,8 +87,15 @@ spec:
         # switching KUBECONFIG to the target cluster.
         oc get "fjob/$FJOB_NAME" -n "$FOURNOS_WORKLOAD_NAMESPACE" -oyaml > $ARTIFACT_DIR/fournos_fjob.yaml
 
-        # Check if we have a kubeconfig for target cluster
-        if [[ "$KUBECONFIG_SECRET_PARAM" != "fournos-clusterless-placeholder" && -f "$TARGET_KUBECONFIG" ]]; then
+        if [[ "$FORGE_USE_WORKSPACE_KUBECONFIG" == "true" ]]; then
+          workspace_kubeconfig="$(workspaces.target-kubeconfig.path)/kubeconfig"
+          if [[ ! -r "$workspace_kubeconfig" || ! -s "$workspace_kubeconfig" ]]; then
+            echo "The workspace kubeconfig is missing, empty, or unreadable" >&2
+            exit 1
+          fi
+          export KUBECONFIG="$workspace_kubeconfig"
+          export CLUSTERLESS_MODE="false"
+        elif [[ "$KUBECONFIG_SECRET_PARAM" != "fournos-clusterless-placeholder" && -f "$TARGET_KUBECONFIG" ]]; then
           echo "Setting up target cluster kubeconfig..."
           export KUBECONFIG=$TARGET_KUBECONFIG
           export CLUSTERLESS_MODE="false"
@@ -101,6 +113,12 @@ spec:
         # Function to conditionally export environment variables from FournosJob spec
         export_env_var_from_fjob() {
           local var_name="$1"
+          if [[ "$var_name" == "FORGE_USE_WORKSPACE_KUBECONFIG" ]]; then
+            return
+          fi
+          if [[ "$FORGE_USE_WORKSPACE_KUBECONFIG" == "true" && ( "$var_name" == "KUBECONFIG" || "$var_name" == "CLUSTERLESS_MODE" ) ]]; then
+            return
+          fi
           local value=$(cat "$ARTIFACT_DIR/fournos_fjob.yaml" | yq -r ".spec.env.${var_name}")
           if [[ "$value" != null ]]; then
             export "$var_name=$value"
