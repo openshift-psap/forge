@@ -89,37 +89,24 @@ spec:
         # switching KUBECONFIG to the target cluster.
         oc get "fjob/$FJOB_NAME" -n "$FOURNOS_WORKLOAD_NAMESPACE" -oyaml > $ARTIFACT_DIR/fournos_fjob.yaml
 
-        if [[ "$FORGE_USE_WORKSPACE_KUBECONFIG" == "true" ]]; then
-          if [[ ! -r "$FORGE_WORKSPACE_KUBECONFIG" || ! -s "$FORGE_WORKSPACE_KUBECONFIG" ]]; then
-            echo "The workspace kubeconfig is missing, empty, or unreadable" >&2
-            exit 1
-          fi
-          export KUBECONFIG="$FORGE_WORKSPACE_KUBECONFIG"
-          export CLUSTERLESS_MODE="false"
-        elif [[ "$KUBECONFIG_SECRET_PARAM" != "fournos-clusterless-placeholder" && -f "$TARGET_KUBECONFIG" ]]; then
-          echo "Setting up target cluster kubeconfig..."
-          export KUBECONFIG=$TARGET_KUBECONFIG
-          export CLUSTERLESS_MODE="false"
-
-        else
+        if [[ "$FORGE_USE_WORKSPACE_KUBECONFIG" != "true" ]]; then
           if [[ "$KUBECONFIG_SECRET_PARAM" == "fournos-clusterless-placeholder" ]]; then
             echo "Running in clusterless mode - no target cluster kubeconfig"
+            export CLUSTERLESS_MODE="true"
+          elif [[ -f "$TARGET_KUBECONFIG" ]]; then
+            echo "Setting up target cluster kubeconfig..."
+            export KUBECONFIG="$TARGET_KUBECONFIG"
+            export CLUSTERLESS_MODE="false"
           else
             echo "WARNING: Expected kubeconfig not found at: $TARGET_KUBECONFIG"
             echo "Running in clusterless mode as fallback"
+            export CLUSTERLESS_MODE="true"
           fi
-          export CLUSTERLESS_MODE="true"
         fi
 
         # Function to conditionally export environment variables from FournosJob spec
         export_env_var_from_fjob() {
           local var_name="$1"
-          if [[ "$var_name" == "FORGE_USE_WORKSPACE_KUBECONFIG" || "$var_name" == "FORGE_WORKSPACE_KUBECONFIG" ]]; then
-            return
-          fi
-          if [[ "$FORGE_USE_WORKSPACE_KUBECONFIG" == "true" && ( "$var_name" == "KUBECONFIG" || "$var_name" == "CLUSTERLESS_MODE" ) ]]; then
-            return
-          fi
           local value=$(cat "$ARTIFACT_DIR/fournos_fjob.yaml" | yq -r ".spec.env.${var_name}")
           if [[ "$value" != null ]]; then
             export "$var_name=$value"
@@ -130,10 +117,23 @@ spec:
           fi
         }
 
-        # Export all environment variables from FournosJob spec.env
+        # Import job variables while preserving the workspace inputs from Tekton.
         for var_name in $(cat "$ARTIFACT_DIR/fournos_fjob.yaml" | yq -r '.spec.env // {} | keys[]'); do
+          if [[ "$var_name" == "FORGE_USE_WORKSPACE_KUBECONFIG" || "$var_name" == "FORGE_WORKSPACE_KUBECONFIG" ]]; then
+            continue
+          fi
           export_env_var_from_fjob "$var_name"
         done
+
+        if [[ "$FORGE_USE_WORKSPACE_KUBECONFIG" == "true" ]]; then
+          if [[ ! -r "$FORGE_WORKSPACE_KUBECONFIG" || ! -s "$FORGE_WORKSPACE_KUBECONFIG" ]]; then
+            echo "The workspace kubeconfig is missing, empty, or unreadable" >&2
+            exit 1
+          fi
+          export KUBECONFIG="$FORGE_WORKSPACE_KUBECONFIG"
+          export CLUSTERLESS_MODE="false"
+        fi
+        unset FORGE_WORKSPACE_KUBECONFIG
 
         if [[ "${PULL_PULL_SHA:-}" ]]; then
           echo
