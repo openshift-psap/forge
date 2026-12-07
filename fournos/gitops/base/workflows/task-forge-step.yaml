@@ -117,23 +117,26 @@ spec:
           fi
         }
 
-        # Import job variables while preserving the workspace inputs from Tekton.
-        for var_name in $(cat "$ARTIFACT_DIR/fournos_fjob.yaml" | yq -r '.spec.env // {} | keys[]'); do
-          if [[ "$var_name" == "FORGE_USE_WORKSPACE_KUBECONFIG" || "$var_name" == "FORGE_WORKSPACE_KUBECONFIG" ]]; then
-            continue
-          fi
-          export_env_var_from_fjob "$var_name"
-        done
+        load_fjob_environment() {
+          for var_name in $(cat "$ARTIFACT_DIR/fournos_fjob.yaml" | yq -r '.spec.env // {} | keys[]'); do
+            export_env_var_from_fjob "$var_name"
+          done
 
-        if [[ "$FORGE_USE_WORKSPACE_KUBECONFIG" == "true" ]]; then
-          if [[ ! -r "$FORGE_WORKSPACE_KUBECONFIG" || ! -s "$FORGE_WORKSPACE_KUBECONFIG" ]]; then
-            echo "The workspace kubeconfig is missing, empty, or unreadable" >&2
-            exit 1
+          # Restore Tekton's workspace flag for the Python environment loader.
+          export FORGE_USE_WORKSPACE_KUBECONFIG="$1"
+          if [[ "$FORGE_USE_WORKSPACE_KUBECONFIG" == "true" ]]; then
+            local workspace_kubeconfig="$2"
+            if [[ ! -r "$workspace_kubeconfig" || ! -s "$workspace_kubeconfig" ]]; then
+              echo "The workspace kubeconfig is missing, empty, or unreadable" >&2
+              exit 1
+            fi
+            export KUBECONFIG="$workspace_kubeconfig"
+            export CLUSTERLESS_MODE="false"
           fi
-          export KUBECONFIG="$FORGE_WORKSPACE_KUBECONFIG"
-          export CLUSTERLESS_MODE="false"
-        fi
-        unset FORGE_WORKSPACE_KUBECONFIG
+          unset FORGE_WORKSPACE_KUBECONFIG
+        }
+        # Capture Tekton's inputs before importing spec.env.
+        load_fjob_environment "$FORGE_USE_WORKSPACE_KUBECONFIG" "$FORGE_WORKSPACE_KUBECONFIG"
 
         if [[ "${PULL_PULL_SHA:-}" ]]; then
           echo
