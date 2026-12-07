@@ -15,7 +15,7 @@ spec:
     - name: kubeconfig-secret
       type: string
   tasks:
-    - name: create
+    - name: ibmcloud-create
       timeout: 4h
       taskRef:
         name: forge-step
@@ -39,7 +39,7 @@ spec:
           value: 00__ibmcloud-create
 
     - name: 01-prepare
-      runAfter: [create]
+      runAfter: [ibmcloud-create]
       taskRef:
         name: forge-step
         kind: Task
@@ -111,7 +111,7 @@ spec:
           value: 03__test
 
   finally:
-    - name: destroy
+    - name: destroy-cluster
       timeout: 59m
       taskRef:
         name: forge-step
