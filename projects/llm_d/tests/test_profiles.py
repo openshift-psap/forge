@@ -77,7 +77,7 @@ def test_release_deployment_profiles_have_expected_shape() -> None:
             "RedHatAI/gemma-4-26B-A4B-it-FP8-dynamic",
             8,
             1,
-            61005,
+            60040,
         ),
     ],
 )
@@ -224,13 +224,19 @@ def test_benchmark_resolution_applies_workload_defaults_and_per_benchmark_overri
     assert multi_turn["timeout_seconds"] == 7200
 
 
-def test_guidellm_benchmark_uses_hf_model_name(
+@pytest.mark.parametrize("keep_full_benchmark_file", [False, True])
+def test_guidellm_benchmark_forwards_model_and_full_result_setting(
     monkeypatch: pytest.MonkeyPatch,
+    keep_full_benchmark_file: bool,
 ) -> None:
     _init_project_config()
     core_config.project.set_config("runtime.model_name", "openai/gpt-oss-120b")
     core_config.project.set_config("runtime.deployment_profile", "release-distributed-default")
     core_config.project.set_config("runtime.benchmark_key", "concurrent-1k-1k")
+    core_config.project.set_config(
+        "workloads.keep_full_benchmark_file",
+        keep_full_benchmark_file,
+    )
     core_config.project.set_config("prom.capture.enabled", False)
 
     captured: dict[str, object] = {}
@@ -257,6 +263,7 @@ def test_guidellm_benchmark_uses_hf_model_name(
 
     assert captured["timeout"] == 3600
     assert captured["config_path"] == mock_config_path
+    assert captured["keep_full_benchmark_file"] is keep_full_benchmark_file
     guidellm_args = captured["guidellm_args"]
     assert isinstance(guidellm_args, list)
     assert "--tokenizer=kind=huggingface_auto,model=openai/gpt-oss-120b" in guidellm_args
@@ -892,6 +899,53 @@ def test_render_uses_sanitized_model_name_and_profile_resources() -> None:
         "limits": {"nvidia.com/gpu": "2"},
     }
     assert manifest["spec"]["router"]["scheduler"] == {}
+
+
+@pytest.mark.parametrize(
+    ("roce_override", "decode_resources", "prefill_resources"),
+    [
+        (None, {"composite.dra.io/gpu-nic-pair": "4"}, {"composite.dra.io/gpu-nic-pair": "1"}),
+        (
+            {"example.com/rdma-nic": 2},
+            {"nvidia.com/gpu": "4", "example.com/rdma-nic": "2"},
+            {"nvidia.com/gpu": "1", "example.com/rdma-nic": "2"},
+        ),
+    ],
+)
+def test_roce_resource_rendering(
+    roce_override: dict[str, int] | None,
+    decode_resources: dict[str, str],
+    prefill_resources: dict[str, str],
+) -> None:
+    _init_project_config()
+    core_config.project.set_config("model_cache.enabled", False)
+    core_config.project.set_config("runtime.model_name", "openai/gpt-oss-120b")
+    core_config.project.set_config("runtime.deployment_profile", "pd-p.tp1-p.x8-d.tp4-d.x2")
+    core_config.project.set_config("deployments.pd.roce.enabled", True)
+    if roce_override is not None:
+        core_config.project.set_config("deployments.pd.roce.resources", roce_override)
+
+    manifest = render_inference_service_from_parts(
+        config_dir=str(PROJECT_ORCHESTRATION_DIR),
+        namespace="forge-llm-d",
+        inference_service=runtime_config.get_platform_config()["inference_service"],
+        model_name=runtime_config.get_model_name(),
+        model_slug=runtime_config.get_model_slug(),
+        deployment_profile=runtime_config.get_deployment_profile(),
+        model_cache=runtime_config.get_model_cache_config(),
+        deployment_profile_name=runtime_config.get_deployment_profile_name(),
+    )
+
+    decode = manifest["spec"]["template"]["containers"][0]["resources"]
+    prefill = manifest["spec"]["prefill"]["template"]["containers"][0]["resources"]
+    assert decode == {
+        "requests": decode_resources,
+        "limits": decode_resources,
+    }
+    assert prefill == {
+        "requests": prefill_resources,
+        "limits": prefill_resources,
+    }
 
 
 def test_render_uses_embedded_scheduler_config() -> None:

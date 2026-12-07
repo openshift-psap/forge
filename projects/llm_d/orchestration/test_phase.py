@@ -326,6 +326,7 @@ def run_finalizers(
     primary_exc: tuple[type[BaseException], BaseException, Any] | None,
     finalizer_exc: tuple[type[BaseException], BaseException, Any] | None,
     benchmark_times: tuple[datetime, datetime] | None = None,
+    test_start_time: datetime | None = None,
     capture_session: Any = None,
 ) -> tuple[type[BaseException], BaseException, Any] | None:
     def _run_finalizer(
@@ -353,6 +354,7 @@ def run_finalizers(
             "capturing inference-service state",
             capture_inference_service_state,
             llmisvc_name=llmisvc_name,
+            since_time=test_start_time.isoformat() if test_start_time else "",
         )
     else:
         logging.warning("No llmisvc name received, cannot capture the llmisvc state")
@@ -685,6 +687,7 @@ def do_test() -> int:
     benchmark_times: tuple[datetime, datetime] | None = None
     primary_exc: tuple[type[BaseException], BaseException, Any] | None = None
     finalizer_exc: tuple[type[BaseException], BaseException, Any] | None = None
+    test_start_time: datetime | None = None
 
     # Initialize before the deploy above: a reset here would wipe the deploy
     # result on every run and the teardown guard would always see False.
@@ -694,7 +697,7 @@ def do_test() -> int:
     try:
         # Create test labels with actual model and profile information
         create_test_labels()
-        update_test_labels_with_timing(test_dir, "test", "start")
+        test_start_time = update_test_labels_with_timing(test_dir, "test", "start")
 
         # Generate the LLMInferenceService name before deployment
         # so we have it available even if deployment fails
@@ -768,6 +771,7 @@ def do_test() -> int:
                 primary_exc,
                 finalizer_exc,
                 benchmark_times=benchmark_times,
+                test_start_time=test_start_time,
                 capture_session=capture_session,
             )
         elif capture_session is not None:
@@ -1136,6 +1140,7 @@ def _run_burnin_if_enabled(*, endpoint_url: str) -> None:
     # Set burn-in profile: high concurrency, short duration
     burnin_args.append(f"--profile=kind=concurrent,streams={burnin_rate}")
     burnin_args.append(f"--constraint=kind=max_duration,seconds={burnin_duration}")
+    burnin_args.append(f"--seed=kind=static,value={burnin_cfg['seed']}")
 
     # Add tokenizer for the model
     burnin_args.append(f"--tokenizer=kind=huggingface_auto,model={runtime_config.get_model_name()}")
@@ -1208,6 +1213,9 @@ def run_guidellm_benchmark(test_dir, *, endpoint_url: str) -> tuple[datetime, da
                 config_path=config_path,
                 fs_group=fs_group,
                 use_pvc=benchmark.get("use_pvc"),
+                keep_full_benchmark_file=config.project.get_config(
+                    "workloads.keep_full_benchmark_file"
+                ),
             )
     finally:
         end_time = update_test_labels_with_timing(test_dir, "benchmark", "end")
@@ -1215,13 +1223,17 @@ def run_guidellm_benchmark(test_dir, *, endpoint_url: str) -> tuple[datetime, da
     return start_time, end_time
 
 
-def capture_inference_service_state(llmisvc_name: str) -> None:
+def capture_inference_service_state(llmisvc_name: str, since_time: str = "") -> None:
     """Capture inference service state for the given llmisvc name."""
     namespace = runtime_config.get_namespace()
+    gateway = runtime_config.get_platform_config()["gateway"]
 
     capture_llmisvc_state.run(
         llmisvc_name=llmisvc_name,
         namespace=namespace,
+        gateway_name=gateway["name"],
+        gateway_namespace=gateway["namespace"],
+        since_time=since_time,
     )
 
 
