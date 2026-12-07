@@ -13,9 +13,7 @@ import yaml
 from projects.caliper.orchestration.export import ensure_mlflow_destination_marker
 from projects.cluster.toolbox.capture_cluster_state.main import run as capture_cluster_state
 from projects.cluster.toolbox.wait_cluster_ready.main import run as wait_cluster_ready
-from projects.core.ci_entrypoint.fournos import load_fjob_yaml
 from projects.core.ci_entrypoint.fournos_resolve import create_fournos_resolve_entrypoint
-from projects.core.ci_entrypoint.prepare_ci import CI_METADATA_DIRNAME
 from projects.core.library import ci as ci_lib
 from projects.core.library import config, env, run, vault
 from projects.core.library.export import (
@@ -48,34 +46,11 @@ def resolve_spec(spec: dict) -> None:
 
 
 def init_workload_config(config_dir: Path, phase: str | None) -> None:
-    """Initialize the project config for a phase in an IBM Cloud-enabled CI."""
+    """Initialize project config for a phase of the IBM Cloud pipeline."""
     if phase == "ibmcloud-destroy":
         # Teardown uses installer state and can run with invalid job overrides.
         return
-    if phase in {"prepare", "preflight", "test"}:
-        select_workload_cluster()
-
     config.init(config_dir, apply_cluster_config=phase != "ibmcloud-create")
-
-
-def select_workload_cluster() -> None:
-    if not env.running_inside_fournos():
-        return
-
-    job_path = env.ARTIFACT_DIR / CI_METADATA_DIRNAME / "fournos_fjob.yaml"
-    _, spec = load_fjob_yaml(job_path)
-    if spec is None:
-        raise ValueError(f"FournosJob spec is required at {job_path}")
-    if spec.get("pipeline") != PIPELINE:
-        return
-
-    if env.FORGE_SHARED_DIR is None:
-        raise ValueError("The shared pipeline workspace is required")
-    kubeconfig = env.FORGE_SHARED_DIR / "kubeconfig"
-    if not kubeconfig.is_file() or not kubeconfig.stat().st_size:
-        raise FileNotFoundError("The provisioned cluster kubeconfig is missing or empty")
-    os.environ["KUBECONFIG"] = str(kubeconfig)
-    os.environ["CLUSTERLESS_MODE"] = "false"
 
 
 def shared_state_directory() -> Path:

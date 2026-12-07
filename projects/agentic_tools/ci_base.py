@@ -26,6 +26,7 @@ from projects.core.library import config, env, run, vault
 from projects.core.library.export import caliper_export_entrypoint
 from projects.core.orchestration.replot import caliper_replot_entrypoint
 from projects.ibmcloud_cluster.orchestration.ci import LIFECYCLE_PHASES as IBMCLOUD_PHASES
+from projects.ibmcloud_cluster.orchestration.ci import PIPELINE as IBMCLOUD_PIPELINE
 from projects.ibmcloud_cluster.orchestration.ci import create as ibmcloud_create_entrypoint
 from projects.ibmcloud_cluster.orchestration.ci import destroy as ibmcloud_destroy_entrypoint
 from projects.ibmcloud_cluster.orchestration.ci import init_workload_config as init_ibmcloud_config
@@ -104,7 +105,11 @@ class CIApp:
         run.init()
         run.register_signal_callback(self._signal_callback)
 
-        init_ibmcloud_config(self.config_dir, phase)
+        if phase in IBMCLOUD_PHASES:
+            init_ibmcloud_config(self.config_dir, phase)
+            return
+
+        config.init(self.config_dir)
 
     def _signal_callback(self, sig, frame, log_file):
         env.reset_artifact_dir()
@@ -171,6 +176,11 @@ class CIApp:
 
     def _get_vaults_for_key(self, key: str) -> list[str]:
         return config.project.get_config(f"vaults.{key}", [])
+
+    @staticmethod
+    def _resolve_job_spec(spec: dict) -> None:
+        if spec.get("pipeline") == IBMCLOUD_PIPELINE:
+            resolve_ibmcloud_spec(spec)
 
     def _resolve_notification_provider(self):
         """Auto-discover notification provider from config.
@@ -247,7 +257,7 @@ class CIApp:
             create_fournos_resolve_entrypoint(
                 vault_list_func=self.list_vaults,
                 hardware_resolver_func=self.hardware_resolver_func,
-                spec_resolver_func=resolve_ibmcloud_spec,
+                spec_resolver_func=self._resolve_job_spec,
             )
         )
         main.add_command(caliper_export_entrypoint)

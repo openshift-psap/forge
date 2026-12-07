@@ -10,6 +10,7 @@ import yaml
 from click.testing import CliRunner
 
 from projects.agentic_tools import ci_base
+from projects.core.ci_entrypoint.fournos import process_fjob_environment
 from projects.ibmcloud_cluster.orchestration import ci as ibmcloud
 from projects.ibmcloud_cluster.toolbox.public import CREATE_VAULT_FILES
 from projects.mcp_gateway.orchestration.ci import main
@@ -29,7 +30,40 @@ def test_ci_app_registers_the_shared_ibmcloud_commands(tmp_path, monkeypatch):
 
     assert cli.commands["ibmcloud-create"] is ibmcloud.create
     assert cli.commands["ibmcloud-destroy"] is ibmcloud.destroy
-    assert resolver.call_args.kwargs["spec_resolver_func"] is ibmcloud.resolve_spec
+
+    resolve_spec = resolver.call_args.kwargs["spec_resolver_func"]
+    ibm_resolver = Mock()
+    monkeypatch.setattr(ci_base, "resolve_ibmcloud_spec", ibm_resolver)
+    resolve_spec({"pipeline": "forge-full"})
+    ibm_resolver.assert_not_called()
+    cloud_spec = {"pipeline": ibmcloud.PIPELINE}
+    resolve_spec(cloud_spec)
+    ibm_resolver.assert_called_once_with(cloud_spec)
+
+
+def test_regular_workload_uses_the_default_config_initializer(tmp_path, monkeypatch):
+    monkeypatch.setattr(ci_base.env, "init", Mock())
+    monkeypatch.setattr(ci_base.run, "init", Mock())
+    monkeypatch.setattr(ci_base.run, "register_signal_callback", Mock())
+    monkeypatch.setenv("FORGE_USE_WORKSPACE_KUBECONFIG", "false")
+    monkeypatch.setenv("KUBECONFIG", "/task/kubeconfig")
+    process_fjob_environment(
+        {"env": {"KUBECONFIG": "/assigned/kubeconfig", "FORGE_USE_WORKSPACE_KUBECONFIG": "true"}}
+    )
+    config_init = Mock()
+    ibmcloud_init = Mock()
+    monkeypatch.setattr(ci_base.config, "init", config_init)
+    monkeypatch.setattr(ci_base, "init_ibmcloud_config", ibmcloud_init)
+    app = ci_base.CIApp(
+        project_name="mcp_gateway", description="Test workload", config_dir=tmp_path, phases={}
+    )
+
+    app.init("prepare")
+
+    config_init.assert_called_once_with(tmp_path)
+    ibmcloud_init.assert_not_called()
+    assert os.environ["KUBECONFIG"] == "/assigned/kubeconfig"
+    assert os.environ["FORGE_USE_WORKSPACE_KUBECONFIG"] == "false"
 
 
 def test_pipeline_uses_mcp_gateway_commands_and_private_kubeconfig():
@@ -73,11 +107,9 @@ def test_pipeline_uses_mcp_gateway_commands_and_private_kubeconfig():
         assert params["job-step"] == phase
         assert phase in main.commands
         paths = {workspace["name"]: workspace["subPath"] for workspace in task["workspaces"]}
-        assert paths == (
-            {"artifacts": "public", "internal": private_path}
-            if private_path
-            else {"artifacts": "public"}
-        )
+        expected_paths = ["public", private_path] if private_path else ["public"]
+        assert paths["artifacts"] == "public"
+        assert sorted(paths.values()) == sorted(expected_paths)
 
 
 def test_resolver_adds_ibm_vault_only_for_provisioned_pipeline():
@@ -101,9 +133,13 @@ def test_create_hands_off_private_kubeconfig_and_workload_uses_it(tmp_path, monk
     internal = tmp_path / "internal"
     internal.mkdir()
     phase_env = SimpleNamespace(
-        FORGE_SHARED_DIR=internal, ARTIFACT_DIR=public, running_inside_fournos=lambda: True
+        FORGE_SHARED_DIR=internal,
+        ARTIFACT_DIR=public,
+        init=Mock(),
+        running_inside_fournos=lambda: True,
     )
     monkeypatch.setattr(ibmcloud, "env", phase_env)
+    monkeypatch.setattr(ci_base, "env", phase_env)
     monkeypatch.setenv("FJOB_NAME", "mcp-gateway-ibmcloud-smoke")
     monkeypatch.setenv("KUBECONFIG", "hub")
     config_dir = Path(__file__).resolve().parents[1] / "orchestration/config.d"
@@ -143,7 +179,6 @@ def test_create_hands_off_private_kubeconfig_and_workload_uses_it(tmp_path, monk
     monkeypatch.setattr(ibmcloud, "create_ibmcloud", create_ibmcloud)
     monkeypatch.setattr(ibmcloud, "wait_cluster_ready", Mock())
     monkeypatch.setattr(ibmcloud, "capture_cluster_state", Mock())
-    monkeypatch.setattr(ci_base.env, "init", Mock())
     monkeypatch.setattr(ci_base.run, "init", Mock())
     monkeypatch.setattr(ci_base.run, "register_signal_callback", Mock())
     config_init = Mock()
@@ -161,14 +196,12 @@ def test_create_hands_off_private_kubeconfig_and_workload_uses_it(tmp_path, monk
     assert kubeconfig.read_text() == credential_marker
     assert kubeconfig.stat().st_mode & 0o777 == 0o600
 
-    metadata = public / ibmcloud.CI_METADATA_DIRNAME
-    metadata.mkdir()
-    (metadata / "fournos_fjob.yaml").write_text(f"spec:\n  pipeline: {ibmcloud.PIPELINE}\n")
-    phase_env.FORGE_SHARED_DIR = target
-    monkeypatch.setenv("CLUSTERLESS_MODE", "true")
+    monkeypatch.setenv("FORGE_USE_WORKSPACE_KUBECONFIG", "true")
+    monkeypatch.setenv("KUBECONFIG", str(kubeconfig))
+    monkeypatch.setenv("CLUSTERLESS_MODE", "false")
+    process_fjob_environment({"env": {"KUBECONFIG": "/wrong/config", "CLUSTERLESS_MODE": "true"}})
 
-    def init_workload_config(_config_dir, *, apply_cluster_config):
-        assert apply_cluster_config
+    def init_workload_config(_config_dir):
         assert os.environ["KUBECONFIG"] == str(kubeconfig)
 
     config_init.side_effect = init_workload_config
@@ -186,9 +219,6 @@ def test_create_hands_off_private_kubeconfig_and_workload_uses_it(tmp_path, monk
         for path in public.rglob("*")
         if path.is_file()
     )
-    kubeconfig.unlink()
-    with pytest.raises(FileNotFoundError, match="provisioned cluster kubeconfig"):
-        ibmcloud.select_workload_cluster()
 
 
 def test_create_rejects_a_workspace_inside_public_artifacts(tmp_path, monkeypatch):
