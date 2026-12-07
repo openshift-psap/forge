@@ -51,9 +51,7 @@ def test_regular_workload_uses_the_default_config_initializer(tmp_path, monkeypa
         {"env": {"KUBECONFIG": "/assigned/kubeconfig", "FORGE_USE_WORKSPACE_KUBECONFIG": "true"}}
     )
     config_init = Mock()
-    ibmcloud_init = Mock()
     monkeypatch.setattr(ci_base.config, "init", config_init)
-    monkeypatch.setattr(ci_base, "init_ibmcloud_config", ibmcloud_init)
     app = ci_base.CIApp(
         project_name="mcp_gateway", description="Test workload", config_dir=tmp_path, phases={}
     )
@@ -61,7 +59,6 @@ def test_regular_workload_uses_the_default_config_initializer(tmp_path, monkeypa
     app.init("prepare")
 
     config_init.assert_called_once_with(tmp_path)
-    ibmcloud_init.assert_not_called()
     assert os.environ["KUBECONFIG"] == "/assigned/kubeconfig"
     assert os.environ["FORGE_USE_WORKSPACE_KUBECONFIG"] == "false"
 
@@ -201,10 +198,10 @@ def test_create_hands_off_private_kubeconfig_and_workload_uses_it(tmp_path, monk
     monkeypatch.setenv("CLUSTERLESS_MODE", "false")
     process_fjob_environment({"env": {"KUBECONFIG": "/wrong/config", "CLUSTERLESS_MODE": "true"}})
 
-    def init_workload_config(_config_dir):
+    def check_prepare_kubeconfig(_config_dir):
         assert os.environ["KUBECONFIG"] == str(kubeconfig)
 
-    config_init.side_effect = init_workload_config
+    config_init.side_effect = check_prepare_kubeconfig
     prepare = Mock(return_value=0)
     monkeypatch.setattr(ci_base, "_import_function", Mock(return_value=prepare))
     result = CliRunner().invoke(main, ["prepare"])
@@ -213,6 +210,16 @@ def test_create_hands_off_private_kubeconfig_and_workload_uses_it(tmp_path, monk
     assert os.environ["KUBECONFIG"] == str(kubeconfig)
     assert os.environ["CLUSTERLESS_MODE"] == "false"
     assert credential_marker not in result.output
+
+    config_init.reset_mock()
+    config_init.side_effect = ValueError("Invalid job overrides")
+    destroy = Mock(return_value={"status": "destroyed"})
+    monkeypatch.setattr(ibmcloud, "destroy_cloud_cluster", destroy)
+    result = CliRunner().invoke(main, ["ibmcloud-destroy"])
+    assert result.exit_code == 0, result.output
+    config_init.assert_not_called()
+    destroy.assert_called_once_with(internal / "ibmcloud")
+
     assert credential_marker not in caplog.text
     assert all(
         credential_marker.encode() not in path.read_bytes()

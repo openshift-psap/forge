@@ -45,14 +45,6 @@ def resolve_spec(spec: dict) -> None:
         spec["secretRefs"].append(IBM_CLOUD_VAULT)
 
 
-def init_workload_config(config_dir: Path, phase: str | None) -> None:
-    """Initialize project config for a phase of the IBM Cloud pipeline."""
-    if phase == "ibmcloud-destroy":
-        # Teardown uses installer state and can run with invalid job overrides.
-        return
-    config.init(config_dir, apply_cluster_config=phase != "ibmcloud-create")
-
-
 def shared_state_directory() -> Path:
     if env.FORGE_SHARED_DIR is None:
         raise ValueError("The shared pipeline workspace is required")

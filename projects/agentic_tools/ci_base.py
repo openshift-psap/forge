@@ -29,7 +29,6 @@ from projects.ibmcloud_cluster.orchestration.ci import LIFECYCLE_PHASES as IBMCL
 from projects.ibmcloud_cluster.orchestration.ci import PIPELINE as IBMCLOUD_PIPELINE
 from projects.ibmcloud_cluster.orchestration.ci import create as ibmcloud_create_entrypoint
 from projects.ibmcloud_cluster.orchestration.ci import destroy as ibmcloud_destroy_entrypoint
-from projects.ibmcloud_cluster.orchestration.ci import init_workload_config as init_ibmcloud_config
 from projects.ibmcloud_cluster.orchestration.ci import resolve_spec as resolve_ibmcloud_spec
 
 logger = logging.getLogger(__name__)
@@ -105,11 +104,15 @@ class CIApp:
         run.init()
         run.register_signal_callback(self._signal_callback)
 
-        if phase in IBMCLOUD_PHASES:
-            init_ibmcloud_config(self.config_dir, phase)
+        if phase == "ibmcloud-destroy":
+            # Let teardown use saved installer state even if job overrides are invalid.
             return
 
-        config.init(self.config_dir)
+        if phase == "ibmcloud-create":
+            # Load project settings before the target cluster exists.
+            config.init(self.config_dir, apply_cluster_config=False)
+        else:
+            config.init(self.config_dir)
 
     def _signal_callback(self, sig, frame, log_file):
         env.reset_artifact_dir()
