@@ -20,10 +20,11 @@ class GitOpsPipelineTests(unittest.TestCase):
         self.assertIn(pipeline_path.name, kustomization["resources"])
         self.assertEqual(
             [step["name"] for step in pipeline["tasks"]],
-            ["ibmcloud-create", "01-prepare", "02-preflight", "03-test"],
+            ["00-ibmcloud-create", "01-prepare", "02-preflight", "03-test"],
         )
         self.assertEqual(
-            [step["name"] for step in pipeline["finally"]], ["destroy-cluster", "export-artifacts"]
+            [step["name"] for step in pipeline["finally"]],
+            ["04-destroy-cluster", "05-export-artifacts"],
         )
         # Fournos supplies its existing single volumeClaimTemplate workspace.
         self.assertEqual([w["name"] for w in pipeline["workspaces"]], ["artifacts"])
