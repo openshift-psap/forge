@@ -27,3 +27,7 @@ no_identity_metrics:
 
 large:
   test.sweep: large
+
+cutoff:
+  test.sweep: cutoff
+  workloads.replica_count: 5
