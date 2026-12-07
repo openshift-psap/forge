@@ -39,10 +39,8 @@ pd:
 
   roce:
     enabled: false
+    # Forge requests one pair per GPU for this resource by default.
     resources: composite.dra.io/gpu-nic-pair
-    # Each GPU-NIC pair brings its own GPU: request one pair per GPU instead
-    # of nvidia.com/gpu, so that no GPU is handed out twice.
-    gpus_from_resource: true
 
     vllm_extra:
       env:

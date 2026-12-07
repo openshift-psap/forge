@@ -291,7 +291,7 @@ def handle_pd_resources(
     elif networking_type == "roce":
         # Add RoCE resources
         roce_resources = roce_config.get("resources", {})
-        if roce_config.get("gpus_from_resource", False):
+        if roce_config.get("gpus_from_resource", roce_resources == "composite.dra.io/gpu-nic-pair"):
             resource_dict = _move_gpus_to_resource(base_resources, roce_resources)
         else:
             resource_dict = _normalize_resources(roce_resources, "RoCE")

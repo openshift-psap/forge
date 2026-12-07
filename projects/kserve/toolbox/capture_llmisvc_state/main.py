@@ -7,6 +7,7 @@ Replaces llmd_capture_llmisvc_state Ansible role
 
 import json
 import logging
+from subprocess import TimeoutExpired
 
 import yaml
 
@@ -699,19 +700,26 @@ def capture_gateway_pod_logs(args, context):
             )
             for container in pod["spec"]["containers"]:
                 container_name = container["name"]
-                logs = oc(
-                    "logs",
-                    pod_name,
-                    "-n",
-                    service_namespace,
-                    "-c",
-                    container_name,
-                    "--timestamps",
-                    *(["--since-time", args.since_time] if args.since_time else []),
-                    check=False,
-                    log_stdout=False,
-                    log_stderr=False,
-                )
+                try:
+                    logs = oc(
+                        "logs",
+                        pod_name,
+                        "-n",
+                        service_namespace,
+                        "-c",
+                        container_name,
+                        "--timestamps",
+                        *(["--since-time", args.since_time] if args.since_time else []),
+                        check=False,
+                        log_stdout=False,
+                        log_stderr=False,
+                    )
+                except TimeoutExpired as exc:
+                    context.routing_capture_warnings.append(
+                        f"Could not capture logs for {service_namespace}/{pod_name}/{container_name}: "
+                        f"timed out after {exc.timeout:g} seconds"
+                    )
+                    continue
                 if logs.returncode == 0:
                     logs_dir = artifacts / "gateway-logs"
                     logs_dir.mkdir(exist_ok=True)

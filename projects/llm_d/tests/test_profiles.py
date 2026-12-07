@@ -901,13 +901,29 @@ def test_render_uses_sanitized_model_name_and_profile_resources() -> None:
     assert manifest["spec"]["router"]["scheduler"] == {}
 
 
-def test_roce_requests_gpus_only_through_gpu_nic_pairs() -> None:
-    """Each pair brings its own GPU, so nvidia.com/gpu must not be requested too."""
+@pytest.mark.parametrize(
+    ("roce_override", "decode_resources", "prefill_resources"),
+    [
+        (None, {"composite.dra.io/gpu-nic-pair": "4"}, {"composite.dra.io/gpu-nic-pair": "1"}),
+        (
+            {"example.com/rdma-nic": 2},
+            {"nvidia.com/gpu": "4", "example.com/rdma-nic": "2"},
+            {"nvidia.com/gpu": "1", "example.com/rdma-nic": "2"},
+        ),
+    ],
+)
+def test_roce_resource_rendering(
+    roce_override: dict[str, int] | None,
+    decode_resources: dict[str, str],
+    prefill_resources: dict[str, str],
+) -> None:
     _init_project_config()
     core_config.project.set_config("model_cache.enabled", False)
     core_config.project.set_config("runtime.model_name", "openai/gpt-oss-120b")
     core_config.project.set_config("runtime.deployment_profile", "pd-p.tp1-p.x8-d.tp4-d.x2")
     core_config.project.set_config("deployments.pd.roce.enabled", True)
+    if roce_override is not None:
+        core_config.project.set_config("deployments.pd.roce.resources", roce_override)
 
     manifest = render_inference_service_from_parts(
         config_dir=str(PROJECT_ORCHESTRATION_DIR),
@@ -923,12 +939,12 @@ def test_roce_requests_gpus_only_through_gpu_nic_pairs() -> None:
     decode = manifest["spec"]["template"]["containers"][0]["resources"]
     prefill = manifest["spec"]["prefill"]["template"]["containers"][0]["resources"]
     assert decode == {
-        "requests": {"composite.dra.io/gpu-nic-pair": "4"},
-        "limits": {"composite.dra.io/gpu-nic-pair": "4"},
+        "requests": decode_resources,
+        "limits": decode_resources,
     }
     assert prefill == {
-        "requests": {"composite.dra.io/gpu-nic-pair": "1"},
-        "limits": {"composite.dra.io/gpu-nic-pair": "1"},
+        "requests": prefill_resources,
+        "limits": prefill_resources,
     }
 
 
