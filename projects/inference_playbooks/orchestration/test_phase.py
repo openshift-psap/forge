@@ -21,6 +21,10 @@ from projects.core.library.postprocess import (
 from projects.foreign_testing.library import initialize as foreign_repository
 from projects.guidellm.toolbox.run_guidellm_benchmark import build_guidellm_args
 from projects.guidellm.toolbox.run_guidellm_benchmark import main as run_guidellm_benchmark
+from projects.inference_playbooks.orchestration.gpu_allocation import (
+    deployment_gpu_topology,
+    write_gpu_allocation,
+)
 from projects.inference_playbooks.orchestration.manifest_bundle import (
     RESOURCE_TYPES,
     checked_submission,
@@ -307,6 +311,7 @@ def _launch_recipe_bundle(recipe_id: str, recipe: dict, bundle: dict, private) -
             "A recipe launch needs a target cluster; rerun the PR test with /cluster <registered-target>"
         )
 
+    test_dir = env.ARTIFACT_DIR
     if bundle["recipe_id"] != recipe_id:
         raise ValueError("Bundle recipe identity does not match the selected recipe")
     recipe["platform"] = bundle["platform"]
@@ -336,10 +341,31 @@ def _launch_recipe_bundle(recipe_id: str, recipe: dict, bundle: dict, private) -
     timeout = config.project.get_config(f"inference_playbooks.{timeout_key}")
     if type(timeout) is not int or timeout <= 0:
         raise ValueError("Recipe readiness timeout must be a positive integer")
+    declared_allocation = bundle.get("gpu_allocation")
+    allocation_topology = None
+    if declared_allocation:
+        allocation_topology = deployment_gpu_topology(manifest)
+        if allocation_topology["total_gpus"] != declared_allocation["total_gpus"]:
+            raise ValueError(
+                "Declared deployment GPU total does not match the selected tested topology"
+            )
     src = env.ARTIFACT_DIR / "src"
     metadata = write_bundle_artifacts(
         bundle, submitted, namespace, src, env.FORGE_HOME, node_selector
     )
+    allocation = None
+    if declared_allocation:
+        allocation = {
+            "test_dir": test_dir,
+            "topology": allocation_topology,
+            "declared": declared_allocation,
+            "recipe_id": recipe_id,
+            "recipe_path": bundle["recipe_path"],
+            "recipe_revision": bundle["recipe_revision"],
+            "platform": bundle["platform"],
+            "source_bundle_sha256": metadata["source_bundle_sha256"],
+            "submitted_bundle_sha256": metadata["submitted_bundle_sha256"],
+        }
     if private:
         for path in src.rglob("*"):
             if path.is_file():
@@ -385,9 +411,9 @@ def _launch_recipe_bundle(recipe_id: str, recipe: dict, bundle: dict, private) -
 
     def capture():
         if private:
-            _capture_created_recipe(namespace, created, private=private)
+            _capture_created_recipe(namespace, created, private=private, allocation=allocation)
         else:
-            _capture_created_recipe(namespace, created)
+            _capture_created_recipe(namespace, created, allocation=allocation)
 
     def cleanup():
         _delete_created_resources(namespace, created)
@@ -892,7 +918,9 @@ def _delete_created_resources(namespace: str, resources: list[dict]) -> None:
         raise RuntimeError("Failed to clean up: " + "; ".join(failures))
 
 
-def _capture_created_recipe(namespace: str, resources: list[dict], *, private=None) -> None:
+def _capture_created_recipe(
+    namespace: str, resources: list[dict], *, private=None, allocation=None
+) -> None:
     capture_names = {
         "LeaderWorkerSet": "capture_lws_state",
         "LLMInferenceService": "capture_llmisvc_state",
@@ -919,12 +947,16 @@ def _capture_created_recipe(namespace: str, resources: list[dict], *, private=No
         )
         with context:
             if private:
-                _capture_admitted_state(namespace, document, current, private=private)
+                _capture_admitted_state(
+                    namespace, document, current, private=private, allocation=allocation
+                )
             else:
-                _capture_admitted_state(namespace, document, current)
+                _capture_admitted_state(namespace, document, current, allocation=allocation)
 
 
-def _capture_admitted_state(namespace: str, document: dict, current: dict, *, private=None) -> None:
+def _capture_admitted_state(
+    namespace: str, document: dict, current: dict, *, private=None, allocation=None
+) -> None:
     directory = env.ARTIFACT_DIR / "artifacts"
     directory.mkdir(parents=True, exist_ok=True)
     kind = document["kind"]
@@ -953,6 +985,14 @@ def _capture_admitted_state(namespace: str, document: dict, current: dict, *, pr
                 yaml.safe_dump(value, sort_keys=False), encoding="utf-8"
             )
             private.publish(directory / filename)
+        if allocation:
+            write_gpu_allocation(
+                allocation,
+                kind,
+                pods,
+                directory / f"{stem}.pods.yaml",
+                private=private,
+            )
         return
     (directory / f"{stem}.yaml").write_text(
         yaml.safe_dump(current, sort_keys=False), encoding="utf-8"
@@ -964,6 +1004,8 @@ def _capture_admitted_state(namespace: str, document: dict, current: dict, *, pr
         yaml.safe_dump({"apiVersion": "v1", "kind": "List", "items": pods}, sort_keys=False),
         encoding="utf-8",
     )
+    if allocation:
+        write_gpu_allocation(allocation, kind, pods, directory / f"{stem}.pods.yaml")
     if kind == "Deployment":
         # The existing consumer reads these observed status fields from run.log.
         # Log flat mappings with containerID first (its established block delimiter),

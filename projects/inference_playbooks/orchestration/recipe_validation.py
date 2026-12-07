@@ -6,6 +6,7 @@ from typing import Any
 
 import yaml
 
+from projects.inference_playbooks.orchestration.gpu_allocation import declared_gpu_allocation
 from projects.inference_playbooks.orchestration.manifest_bundle import validate_manifest_storage
 
 CATALOG = "tests/forge/recipes.yaml"
@@ -170,6 +171,7 @@ def _load_recipe_v4(
     recipe = _load_yaml(recipe_path)
     recipe_id = _validate_recipe_id(recipe.get("recipe_id"), str(recipe_path))
     _ensure_unique_recipe_id(recipes_by_id, recipe_id)
+    declared_gpu_allocation(recipe.get("deployment"), {})
 
     model_id = _validate_recipe_id(recipe.get("model_id"), f"{recipe_path} model_id")
     model_path = _repository_file(root, f"models/{model_id}/model.yaml", f"{recipe_path} model")

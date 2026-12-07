@@ -64,8 +64,10 @@ measurements and units, original-byte checksums and an explicit omitted-field
 count. They are not complete raw reports. Caliper KPI-equivalence tests cover both
 harnesses. Full Jobs become `private-invocation-v1` records of parsed concurrency
 levels and original Job checksums; the matching importer uses those for workload
-completeness. Raw logs, diagnostics, endpoints and unregistered files never copy
-from staging into the public tree.
+completeness. The optional `allocation.json` record is constructed only from
+sanitized run-owned serving roles, replica counts and GPU resource requests, and
+is registered through the same publication checks. Raw logs, diagnostics,
+endpoints and unregistered files never copy from staging into the public tree.
 
 Every selected file and relative path is checked for private references,
 registry/repository identifiers and observed digests before any publication.

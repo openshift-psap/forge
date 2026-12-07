@@ -43,6 +43,36 @@ It rejects conflicts with an authored selector or `nodeName`. A run with this
 override tests the recipe under a CI scheduling constraint, not the unmodified
 customer manifest; verify the pod's actual placement separately.
 
+## GPU allocation evidence
+
+A recipe may declare the configured whole-deployment GPU count:
+
+```yaml
+deployment:
+  gpu_allocation:
+    total_gpus: 16
+```
+
+A selected platform override may replace the recipe declaration. When the
+effective declaration matches the selected tested topology, Forge writes
+`allocation.json` at the test-directory root, beside `src/` and `artifacts/`.
+The artifact's `/deployment/total_gpus` is the observed total for this
+execution: run-owned serving Pods are grouped by controller role, and each
+replica's GPU count comes from container resource requests/limits. The record
+also retains every decode/prefill/leader/worker role, replica count, checksummed
+`src/source-bundle.yaml` and `src/submitted-bundle.yaml` references, and the
+checksummed runtime Pod capture. It is evidence for the tested deployment, not
+node inventory, an accelerator key, or independent attestation.
+
+The declared count must equal the supported static topology before deployment.
+Forge supports `Deployment`, `LeaderWorkerSet`, and `LLMInferenceService` with
+fixed replicas. Autoscaled workloads, unsupported serving kinds, DRA resource
+claims, missing worker parallelism, and any observed Pod allocation that differs
+from the tested topology fail explicitly instead of publishing a guessed total.
+No artifact is written when `deployment.gpu_allocation` is absent. The evidence
+importer must register `allocation.json` as a checksummed run artifact and may
+cite `/deployment/total_gpus` as the declared source.
+
 ## AIPerf concurrency sweeps
 
 Each concurrency workload invocation receives a unique `sweep_id`, persisted in

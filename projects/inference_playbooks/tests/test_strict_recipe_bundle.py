@@ -11,8 +11,8 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from projects.inference_playbooks.orchestration import gpu_allocation, test_phase
 from projects.inference_playbooks.orchestration import manifest_bundle as contract
-from projects.inference_playbooks.orchestration import test_phase
 from projects.inference_playbooks.toolbox.wait_recipe import main as waiter
 
 
@@ -767,6 +767,7 @@ def test_private_launch_publishes_only_checked_staging(launch, monkeypatch):
 def launch(checkout, monkeypatch, tmp_path):
     actions = []
     live = {}
+    capture_kwargs = []
     namespace = "target"
     artifact_dir = tmp_path / "run"
     values = {
@@ -812,14 +813,22 @@ def launch(checkout, monkeypatch, tmp_path):
         "run",
         lambda **kwargs: actions.append(("wait", kwargs)) or "http://10.0.0.1:8000",
     )
-    monkeypatch.setattr(
-        test_phase, "_capture_created_recipe", lambda *args: actions.append(("capture", args))
-    )
+
+    def capture(*args, **kwargs):
+        capture_kwargs.append(kwargs)
+        actions.append(("capture", args))
+
+    monkeypatch.setattr(test_phase, "_capture_created_recipe", capture)
     monkeypatch.setattr(
         test_phase, "_run_workload", lambda *args, **kwargs: actions.append(("benchmark", args))
     )
     return SimpleNamespace(
-        actions=actions, live=live, values=values, src=artifact_dir / "src", checkout=checkout
+        actions=actions,
+        live=live,
+        values=values,
+        src=artifact_dir / "src",
+        checkout=checkout,
+        capture_kwargs=capture_kwargs,
     )
 
 
@@ -893,6 +902,49 @@ def test_lws_launch_preserves_authored_storage(launch, storage):
     assert creates == submitted
     assert [doc["kind"] for doc in creates] == ["LeaderWorkerSet"]
     assert any(action[0] == "benchmark" for action in launch.actions)
+
+
+def _set_recipe_deployment(launch, deployment):
+    path = launch.checkout.recipe["recipe_path"]
+    authored = yaml.safe_load(path.read_text())
+    authored["deployment"] = deployment
+    path.write_text(yaml.safe_dump(authored))
+    launch.checkout.snapshot()
+
+
+def test_gpu_allocation_matching_topology_is_captured(launch):
+    _set_recipe_deployment(launch, {"gpu_allocation": {"total_gpus": 1}})
+
+    test_phase._launch_recipe("synthetic", launch.checkout.recipe)
+
+    allocation = launch.capture_kwargs[0]["allocation"]
+    assert allocation["declared"] == {"total_gpus": 1, "declared_by": "recipe"}
+    assert allocation["topology"]["total_gpus"] == 1
+    assert allocation["topology"]["kind"] == "Deployment"
+
+
+def test_gpu_allocation_platform_override_is_the_effective_declaration(launch):
+    _set_recipe_deployment(launch, {"gpu_allocation": {"total_gpus": 8}})
+    override = launch.checkout.recipe["recipe_path"].parent / "platforms/vllm-v1.yaml"
+    override.write_text(yaml.safe_dump({"gpu_allocation": {"total_gpus": 1}}))
+    launch.checkout.snapshot()
+
+    test_phase._launch_recipe("synthetic", launch.checkout.recipe)
+
+    assert launch.capture_kwargs[0]["allocation"]["declared"] == {
+        "total_gpus": 1,
+        "declared_by": "platform-override",
+    }
+
+
+def test_gpu_allocation_declaration_mismatch_fails_before_artifacts(launch):
+    _set_recipe_deployment(launch, {"gpu_allocation": {"total_gpus": 8}})
+
+    with pytest.raises(ValueError, match="does not match"):
+        test_phase._launch_recipe("synthetic", launch.checkout.recipe)
+
+    assert launch.actions == []
+    assert not launch.src.exists()
 
 
 @pytest.mark.parametrize(
@@ -1544,6 +1596,72 @@ def test_capture_complete_lws_chain_saves_leader_and_worker(lws_owner_chain, mon
         assert kwargs["stdout_dest"].read_text() == f"logs for {name}\n"
     assert chain.primary == original
     assert test_phase.env.ARTIFACT_DIR == test_dir
+
+
+def test_capture_writes_allocation_from_reconciled_lws_topology(
+    lws_owner_chain, monkeypatch, tmp_path
+):
+    test_dir = _capture_environment(monkeypatch, tmp_path)
+    chain = lws_owner_chain
+    monkeypatch.setattr(test_phase, "oc", lambda *args, **kwargs: None)
+    topology = gpu_allocation.deployment_gpu_topology(chain.primary)
+    allocation = {
+        "test_dir": test_dir,
+        "topology": topology,
+        "declared": {"total_gpus": 2, "declared_by": "recipe"},
+        "recipe_id": "synthetic",
+        "recipe_path": "models/model/recipes/recipe/recipe.yaml",
+        "recipe_revision": "a" * 40,
+        "platform": {"stack": "vllm", "version": "v1"},
+        "source_bundle_sha256": "b" * 64,
+        "submitted_bundle_sha256": "c" * 64,
+    }
+
+    test_phase._capture_created_recipe("target", [chain.primary], allocation=allocation)
+
+    record = json.loads((test_dir / "allocation.json").read_text())
+    assert record["deployment"]["total_gpus"] == 2
+    assert record["deployment"]["scope"] == "deployment"
+    assert record["deployment"]["declared_total_gpus"] == 2
+    assert {
+        (role["role"], role["component"]): (role["replicas"], role["total_gpus"])
+        for role in record["deployment"]["roles"]
+    } == {("decode", "leader"): (1, 1), ("decode", "worker"): (1, 1)}
+    captures = list(test_dir.glob("*__capture_lws_state"))
+    assert len(captures) == 1
+    assert record["provenance"]["evidence"]["runtime_pods"]["path"] == (
+        f"{captures[0].name}/artifacts/leaderworkerset.pods.yaml"
+    )
+    assert record["provenance"]["evidence"]["runtime_pods"]["sha256"] == (
+        hashlib.sha256(
+            (captures[0] / "artifacts/leaderworkerset.pods.yaml").read_bytes()
+        ).hexdigest()
+    )
+
+
+def test_capture_rejects_observed_allocation_mismatch_before_publishing(
+    lws_owner_chain, monkeypatch, tmp_path
+):
+    test_dir = _capture_environment(monkeypatch, tmp_path)
+    chain = lws_owner_chain
+    monkeypatch.setattr(test_phase, "oc", lambda *args, **kwargs: None)
+    chain.pods[0]["spec"]["containers"][0]["resources"]["limits"]["nvidia.com/gpu"] = 8
+    allocation = {
+        "test_dir": test_dir,
+        "topology": gpu_allocation.deployment_gpu_topology(chain.primary),
+        "declared": {"total_gpus": 2, "declared_by": "recipe"},
+        "recipe_id": "synthetic",
+        "recipe_path": "models/model/recipes/recipe/recipe.yaml",
+        "recipe_revision": "a" * 40,
+        "platform": {"stack": "vllm", "version": "v1"},
+        "source_bundle_sha256": "b" * 64,
+        "submitted_bundle_sha256": "c" * 64,
+    }
+
+    with pytest.raises(ValueError, match="does not match"):
+        test_phase._capture_created_recipe("target", [chain.primary], allocation=allocation)
+
+    assert not (test_dir / "allocation.json").exists()
 
 
 @pytest.mark.parametrize("kind", ["LeaderWorkerSet", "LLMInferenceService", "Deployment"])

@@ -10,6 +10,8 @@ from pathlib import Path
 
 import yaml
 
+from projects.inference_playbooks.orchestration.gpu_allocation import declared_gpu_allocation
+
 PRIMARY_KINDS = {"Deployment", "InferenceService", "LeaderWorkerSet", "LLMInferenceService"}
 RESOURCE_TYPES = {
     "Deployment": ("apps/v1", "deployments"),
@@ -363,6 +365,7 @@ def load_source_bundle(root: Path, recipe: dict, selection: Path | None = None) 
         if raw != _git_bytes(root, revision, override_path.relative_to(root).as_posix()):
             raise ValueError("Platform override differs from tested Git revision")
         overrides = load_metadata_document(raw)
+    allocation = declared_gpu_allocation(authored.get("deployment"), overrides)
     private_binding = image_binding(authored.get("serving", {}), overrides)
     if private_binding:
         if len(documents) != 1 or bundle["primary"]["kind"] not in {
@@ -380,6 +383,7 @@ def load_source_bundle(root: Path, recipe: dict, selection: Path | None = None) 
         "recipe_path": recipe_relative,
         "recipe_revision": revision,
         "platform": platform,
+        **({"gpu_allocation": allocation} if allocation else {}),
         **({"private_image": private_binding} if private_binding else {}),
     }
 
