@@ -14,6 +14,7 @@ benchmarks:
     pvc_size: 10Gi
     hf_token_secret: "storage-config"
     fs_group: null
+    keep_full_benchmark_file: false
     args:
       backend_type: openai_http
       rate_type: concurrent
