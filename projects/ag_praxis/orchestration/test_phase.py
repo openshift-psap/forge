@@ -345,17 +345,14 @@ def _resolve_maas_gateway_url():
 
 
 def _create_maas_api_key(namespace, maas_gateway_url, curl_connect_to, subscription_name):
-    """Create an ephemeral MaaS API key via the maas-deployer pod."""
+    """Create an ephemeral MaaS API key via a short-lived pod."""
     from projects.ag_praxis.toolbox.create_maas_token import main as create_maas_token_command
-
-    deployer_namespace = config.project.get_config("platform.maas.namespace")
 
     context = create_maas_token_command.run(
         namespace=namespace,
         gateway_url=maas_gateway_url,
         curl_connect_to=curl_connect_to,
         subscription_name=subscription_name,
-        deployer_namespace=deployer_namespace,
     )
 
     return context.api_key_file_path
