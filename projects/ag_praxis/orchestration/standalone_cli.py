@@ -72,7 +72,7 @@ def prepare(praxis_image, praxis_version):
 @main.command()
 @deployment_options
 def render(praxis_image, praxis_version):
-    """Print the public manifests for this prepare configuration without cluster access."""
+    """Print public manifests, including the file-backed ConfigMaps, without cluster access."""
     objects = multiturn_stack.render_stack(**selected_inputs(praxis_image, praxis_version))
     click.echo(yaml.safe_dump_all(objects, sort_keys=False), nl=False)
 

@@ -13,7 +13,7 @@ from .templates import (
     PRAXIS_SERVICE,
     SERVICE_CA_KEY,
     component_image,
-    render_group,
+    praxis_configmaps,
 )
 
 
@@ -89,14 +89,8 @@ def verify_stack(namespace: str, connection: dict, stack: dict):
         "--",
         "cat",
     )
-    configs = render_group("file-auth", namespace, connection, stack)
-    for manifest in configs:
-        key = (
-            "praxis.yaml"
-            if manifest["metadata"]["name"] == "praxis-file-config"
-            else "api-key-policy.yaml"
-        )
-        expected = manifest["data"][key]
+    for manifest in praxis_configmaps(namespace):
+        key, expected = next(iter(manifest["data"].items()))
         folder = "/etc/praxis/config/" if key == "praxis.yaml" else "/etc/praxis/"
         if _mounted_yaml(args, folder + key) != yaml.safe_load(expected):
             raise ValueError(f"Mounted {key} differs from the selected standalone configuration")

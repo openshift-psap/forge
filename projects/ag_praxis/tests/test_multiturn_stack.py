@@ -29,12 +29,35 @@ def phase(monkeypatch):
         namespace=defaults["namespace"], connection=defaults["connection"], stack=defaults["stack"]
     )
     objects, writes, classes = {}, [], []
+    from_files = []
 
     def get(kind, *, name, namespace, ignore_not_found, handled_secretly):
         assert ignore_not_found and handled_secretly == (kind == "Secret")
         return objects.get((kind, name))
 
     def oc(*cmd, **opts):
+        if cmd[:2] == ("create", "configmap"):
+            name = cmd[2]
+            filename = cmd[5].removeprefix("--from-file=").removesuffix("=/dev/stdin")
+            assert cmd[3:] == (
+                "-n",
+                args.namespace,
+                f"--from-file={filename}=/dev/stdin",
+                "--dry-run=client",
+                "-o",
+                "json",
+            )
+            from_files.append((name, filename))
+            return SimpleNamespace(
+                stdout=json.dumps(
+                    {
+                        "apiVersion": "v1",
+                        "kind": "ConfigMap",
+                        "metadata": {"name": name, "namespace": args.namespace},
+                        "data": {filename: opts["input_text"]},
+                    }
+                )
+            )
         if cmd[0] == "create":
             obj = json.loads(opts["input_text"])
             key = (obj["kind"], obj["metadata"]["name"])
@@ -49,7 +72,9 @@ def phase(monkeypatch):
 
     monkeypatch.setattr(main, "oc", oc)
     monkeypatch.setattr(main, "oc_get_json", get)
-    return SimpleNamespace(args=args, objects=objects, writes=writes, classes=classes)
+    return SimpleNamespace(
+        args=args, objects=objects, writes=writes, classes=classes, from_files=from_files
+    )
 
 
 def test_reuse_only_invokes_readiness(phase, monkeypatch):
@@ -72,13 +97,21 @@ def test_provision_retry_preserves_credentials_and_does_not_read_classes(phase):
     hashed = phase.objects["Secret", "praxis-file-directory"]["data"]["api-keys.yaml"]
     directory = json.loads(base64.b64decode(hashed))
     assert directory["keys"][0]["hash"] == "sha256:" + hashlib.sha256(token).hexdigest()
-    assert phase.writes.index(("ConfigMap", "praxis-file-policy")) < phase.writes.index(
-        ("Deployment", "praxis")
-    )
+    gateway_index = phase.writes.index(("Deployment", "praxis"))
+    preview = main.render_stack(**vars(phase.args))
+    for name in ("praxis-file-policy", "praxis-file-config"):
+        key = ("ConfigMap", name)
+        assert phase.writes.index(key) < gateway_index
+        assert phase.objects[key] == next(obj for obj in preview if obj["metadata"]["name"] == name)
+    assert phase.from_files == [
+        ("praxis-file-policy", "api-key-policy.yaml"),
+        ("praxis-file-config", "praxis.yaml"),
+    ]
+    phase.from_files.clear()
     phase.classes.clear()
     phase.writes.clear()
     main._provision(**vars(phase.args))
-    assert not phase.writes and not phase.classes
+    assert not phase.writes and not phase.classes and not phase.from_files
 
 
 def test_collision_at_last_deployment_prevents_any_write(phase):
