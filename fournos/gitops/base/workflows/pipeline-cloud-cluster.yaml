@@ -47,7 +47,7 @@ spec:
         - name: artifacts
           workspace: artifacts
           subPath: public
-        - name: internal
+        - name: target-kubeconfig
           workspace: artifacts
           subPath: internal/ibmcloud/target
       params:
@@ -71,7 +71,7 @@ spec:
         - name: artifacts
           workspace: artifacts
           subPath: public
-        - name: internal
+        - name: target-kubeconfig
           workspace: artifacts
           subPath: internal/ibmcloud/target
       params:
@@ -95,7 +95,7 @@ spec:
         - name: artifacts
           workspace: artifacts
           subPath: public
-        - name: internal
+        - name: target-kubeconfig
           workspace: artifacts
           subPath: internal/ibmcloud/target
       params:
