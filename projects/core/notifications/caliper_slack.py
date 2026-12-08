@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 # Relative improvement beyond threshold is reported as improvement.
 # Matches Caliper max_relative_regression semantics (fraction → percent).
 _DEFAULT_INTERESTING_PCT = 10.0
+_COMPLETED_FINISH_REASONS = {"success", "completed"}
+_CENSORED_FINISH_REASON = "completed with censoring"
 
 _GROUP_LABEL_KEYS = (
     "num_servers",
@@ -60,7 +62,9 @@ class CaliperSlackProvider(SlackNotificationProvider):
     def should_notify(self, context: NotificationContext) -> bool:
         from projects.core.library import config
 
-        if context.finish_reason != "success":
+        if context.finish_reason not in _COMPLETED_FINISH_REASONS:
+            # Failures and completed-with-censoring runs should always be
+            # visible, but censoring is a warning rather than a test failure.
             return True
         if config.project.get_config(
             "notifications.slack.notify_always", False, print=False, warn=False
@@ -80,9 +84,12 @@ def format_caliper_slack_message(context: NotificationContext) -> str:
     report = load_analyze_report(context)
     interesting = interesting_results(report) if report else []
 
-    if context.finish_reason != "success":
+    if context.finish_reason not in _COMPLETED_FINISH_REASONS | {_CENSORED_FINISH_REASON}:
         icon = ":x:"
         headline = f"{context.project_name} test failed"
+    elif context.finish_reason == _CENSORED_FINISH_REASON:
+        icon = ":warning:"
+        headline = f"{context.project_name} test completed with artifact censoring"
     elif interesting:
         has_reg = any(r.get("verdict") == "REGRESSION" for r in interesting)
         has_imp = any(_is_improvement(r) for r in interesting)
@@ -111,7 +118,7 @@ def format_caliper_slack_message(context: NotificationContext) -> str:
 
     if interesting:
         parts.append("*Changes:*\n" + format_interesting_changes(interesting))
-    elif context.finish_reason == "success" and report:
+    elif context.finish_reason in _COMPLETED_FINISH_REASONS and report:
         verdict = (report.get("overall") or {}).get("verdict") or (
             report.get("analysis") or {}
         ).get("status", "")
@@ -209,7 +216,7 @@ def format_interesting_changes(rows: list[dict[str, Any]]) -> str:
 def _is_improvement(row: dict[str, Any]) -> bool:
     if row.get("verdict") == "REGRESSION":
         return False
-    pct = float(row.get("relative_change_pct") or 0.0)
+    pct = _relative_change_pct(row)
     higher_is_better = bool(row.get("higher_is_better", True))
     threshold = _DEFAULT_INTERESTING_PCT
     if higher_is_better:
@@ -228,13 +235,18 @@ def _group_key(labels: dict[str, Any]) -> str:
 def _format_change_line(row: dict[str, Any]) -> str:
     kpi_id = str(row.get("kpi_id") or "kpi")
     name = kpi_id.replace("mcp_gw_", "").replace("_", " ")
-    pct = float(row.get("relative_change_pct") or 0.0)
-    baseline = row.get("baseline_mean")
-    current = row.get("current_value")
+    pct = _relative_change_pct(row)
+    details = row.get("details")
+    if not isinstance(details, dict):
+        details = {}
+    baseline = _unwrap_scalar(details.get("baseline_mean"))
+    if baseline is None:
+        baseline = _unwrap_scalar(row.get("baseline_mean"))
+    current = _unwrap_scalar(row.get("current_value"))
     unit = _guess_unit(kpi_id)
 
-    baseline_s = format_kpi_value(float(baseline), unit) if baseline is not None else "n/a"
-    current_s = format_kpi_value(float(current), unit) if current is not None else "n/a"
+    baseline_s = format_kpi_value(baseline, unit) if baseline is not None else "n/a"
+    current_s = format_kpi_value(current, unit) if current is not None else "n/a"
 
     if row.get("verdict") == "REGRESSION":
         direction = "dropped" if pct < 0 else "increased"
@@ -246,6 +258,29 @@ def _format_change_line(row: dict[str, Any]) -> str:
         f"  :large_green_circle: *{name}*: improved {abs(pct):.1f}% "
         f"({baseline_s} \u2192 {current_s})"
     )
+
+
+def _unwrap_scalar(value: Any) -> float | None:
+    """Unwrap either a scalar KPI value or the current nested value shape."""
+    if isinstance(value, dict):
+        value = value.get("value")
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _relative_change_pct(row: dict[str, Any]) -> float:
+    """Return relative change as a percentage for current or legacy rows."""
+    details = row.get("details")
+    if isinstance(details, dict):
+        fraction = _unwrap_scalar(details.get("relative_change"))
+        if fraction is not None:
+            return fraction * 100.0
+    # Older reports store the percentage directly on the result row.
+    return _unwrap_scalar(row.get("relative_change_pct")) or 0.0
 
 
 def _guess_unit(kpi_id: str) -> str:
