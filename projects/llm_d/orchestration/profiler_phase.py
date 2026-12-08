@@ -178,6 +178,13 @@ def run_profiler_phase(*, endpoint_url: str, llmisvc_name: str, namespace: str) 
     and a disabled run must not verify prerequisites or emit failure
     notifications.
     """
+    # Reset per run_spec: run_all_tests drives several do_test calls in this
+    # process, and a workload-completed flag left over from a previous
+    # run_spec would skip this run_spec's burn-in even when its own profiler
+    # phase failed before driving the (different, cold) model.
+    global _profiler_workload_completed
+    _profiler_workload_completed = False
+
     if not is_enabled():
         return
 
