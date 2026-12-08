@@ -18,8 +18,6 @@ def deployment(monkeypatch):
     project = Path(__file__).parents[1]
     defaults = yaml.safe_load((project / "orchestration/config.d/multiturn.yaml").read_text())
     defaults["stack"].update(
-        praxis_node="worker-a",
-        simulator_node="worker-b",
         praxis_image="example.org/praxis:test",
         postgres_storage_class="local-pg",
         results_storage_class="local-results",
@@ -45,7 +43,7 @@ def deployment(monkeypatch):
             else objects["deployment", service]["spec"]["template"]
         )
         pod["metadata"].update(name=name, uid="uid-" + name)
-        node = pod["spec"]["nodeSelector"]["kubernetes.io/hostname"]
+        node = {"postgres": "worker-a", "praxis": "worker-b", "sim-llm": "worker-c"}[service]
         pod["spec"]["nodeName"] = node
         spec = next(c for c in pod["spec"]["containers"] if c["name"] == container)
         pinned = spec["image"]
@@ -120,12 +118,12 @@ def test_ready_endpoints_allow_verified_runtime_digests(deployment):
 
 
 @pytest.mark.parametrize(
-    "drift", ["node", "image", "slice", "policy", "malformed", "key", "ca_field", "token_field"]
+    "drift", ["unready", "image", "slice", "policy", "malformed", "key", "ca_field", "token_field"]
 )
 def test_readiness_rejects_drift_without_exposing_secrets(deployment, drift, caplog):
     run = deployment
-    if drift == "node":
-        run.objects["pod", "sim-llm-pod"]["spec"]["nodeName"] = "wrong-worker"
+    if drift == "unready":
+        run.objects["pod", "sim-llm-pod"]["status"]["containerStatuses"][0]["ready"] = False
     elif drift == "image":
         run.objects["pod", "sim-llm-pod"]["status"]["containerStatuses"][0]["imageID"] = "stale"
     elif drift == "slice":

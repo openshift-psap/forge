@@ -93,7 +93,7 @@ spec:
         configMap:
           name: {{ connection.ca_configmap | tojson }}
           items:
-          - key: {{ connection.ca_key | tojson }}
+          - key: {{ service_ca_key | tojson }}
             path: ca.crt
       - name: policy
         configMap:
@@ -105,8 +105,3 @@ spec:
         secret:
           secretName: praxis-file-directory
           items: [{key: api-keys.yaml, path: api-keys.yaml}]
-{% if stack.pull_secret %}
-      imagePullSecrets: [{name: {{ stack.pull_secret | tojson }}}]
-{% endif %}
-      nodeSelector:
-        kubernetes.io/hostname: {{ stack.praxis_node | tojson }}

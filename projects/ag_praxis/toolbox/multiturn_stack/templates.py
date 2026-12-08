@@ -17,20 +17,15 @@ def praxis_endpoint(namespace):
 
 
 def render_group(group, namespace, connection, stack):
-    directory = Path(stack.get("templates_dir") or Path(__file__).with_name("templates"))
+    directory = Path(__file__).with_name("templates")
     template = f"{group}.yaml.j2"
     context = {
         "namespace": namespace,
         "stack": stack,
         "praxis_service": PRAXIS_SERVICE,
         "praxis_port": PRAXIS_PORT,
-        # Site templates can read these derived values just like the original templates.
-        "connection": {
-            **connection,
-            "endpoint": praxis_endpoint(namespace),
-            "client_secret_key": CLIENT_TOKEN_KEY,
-            "ca_key": SERVICE_CA_KEY,
-        },
+        "connection": connection,
+        "service_ca_key": SERVICE_CA_KEY,
     }
     objects = list(yaml.safe_load_all(render_template(template, context, templates_dir=directory)))
     # The provisioner owns these names, and waits for or verifies them by name.

@@ -26,7 +26,6 @@ metadata:
   namespace: {{ namespace | tojson }}
   labels: {app: postgres}
 spec:
-  nodeSelector: {kubernetes.io/hostname: {{ stack.praxis_node | tojson }}}
   automountServiceAccountToken: false
   securityContext:
     runAsNonRoot: true
@@ -110,7 +109,7 @@ spec:
     - name: service-ca
       configMap:
         name: {{ connection.ca_configmap | tojson }}
-        items: [{key: {{ connection.ca_key | tojson }}, path: service-ca.crt}]
+        items: [{key: {{ service_ca_key | tojson }}, path: service-ca.crt}]
     - name: signed
       secret: {secretName: postgres-serving-cert}
     - name: private
