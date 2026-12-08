@@ -30,11 +30,12 @@ def run(
     repo_ref: str,
     operator_type: str,
     applications_namespace: str = "redhat-ods-applications",
-    keep_pod: bool = True,
     skip_conflicting_ns_check: bool = True,
     force_reinstall: bool = False,
 ):
     """Deploy MaaS by cloning the upstream repo and running deploy.sh inside a Pod.
+
+    The deployer Pod is deleted at the end of the deployment.
 
     Args:
         namespace: Namespace for the deployer Pod and ServiceAccount.
@@ -42,7 +43,6 @@ def run(
         repo_ref: Git branch, tag, or SHA to checkout.
         operator_type: Operator type passed to deploy.sh (e.g. 'odh').
         applications_namespace: RHOAI applications namespace for setup-database.sh.
-        keep_pod: If True, keep the Pod after deployment and reuse it if it already exists.
         skip_conflicting_ns_check: If True, skip the check for conflicting namespaces.
         force_reinstall: If True, reinstall MaaS even if already available
     """
@@ -185,25 +185,17 @@ def generate_kubeconfig(args, ctx):
 
 @task
 def create_deployer_pod(args, ctx):
-    """Create or reuse the deployer Pod."""
-    ctx.pod_reused = False
-
-    if args.keep_pod and oc_resource_exists("pod", POD_NAME, namespace=args.namespace):
-        result = oc(
-            "get",
-            "pod",
-            POD_NAME,
-            "-n",
-            args.namespace,
-            "-o",
-            "jsonpath={.status.phase}",
-            log_stdout=True,
-        )
-        if result.stdout.strip() == "Running":
-            ctx.pod_reused = True
-            return f"Reusing existing pod {POD_NAME}"
-
-    best_effort_oc("delete", "pod", POD_NAME, "-n", args.namespace, "--ignore-not-found")
+    """Create the deployer Pod."""
+    best_effort_oc(
+        "delete",
+        "pod",
+        POD_NAME,
+        "-n",
+        args.namespace,
+        "--ignore-not-found",
+        "--force",
+        "--grace-period=0",
+    )
 
     oc(
         "run",
@@ -242,12 +234,6 @@ def copy_kubeconfig_to_pod(args, ctx):
 @task
 def install_dependencies(args, ctx):
     """Install git, jq, gettext, and kustomize in the deployer Pod."""
-    if ctx.pod_reused:
-        return "Skipped — reusing existing pod"
-
-    dnf_log = None
-    kustomize_log = None
-
     logs_dir = args.artifact_dir / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
     dnf_log = logs_dir / "dnf-install.log"
@@ -367,10 +353,17 @@ def cleanup_kubeconfig(args, ctx):
 @always
 @task
 def cleanup_deployer_pod(args, ctx):
-    """Delete the deployer Pod unless keep_pod is set."""
-    if args.keep_pod:
-        return "Keeping deployer pod (keep_pod=True)"
-    best_effort_oc("delete", "pod", POD_NAME, "-n", args.namespace, "--ignore-not-found")
+    """Delete the deployer Pod."""
+    best_effort_oc(
+        "delete",
+        "pod",
+        POD_NAME,
+        "-n",
+        args.namespace,
+        "--ignore-not-found",
+        "--force",
+        "--grace-period=0",
+    )
     return "Cleaned up deployer pod"
 
 

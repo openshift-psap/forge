@@ -8,6 +8,7 @@ groups:
     - report_payload_resources
     - report_auth_saturation
     - report_500_cliff
+    - report_test_status
 
   release_regression:
     - report_deployment_profile
@@ -28,3 +29,4 @@ groups:
     - report_payload_resources
     - report_auth_saturation
     - report_500_cliff
+    - report_test_status
