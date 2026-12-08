@@ -42,8 +42,7 @@ auth_timeout:
   test.sweep: large
   workloads.replica_count: 4
   workloads.sweeps.large: [256, 512, 1024]
-  platform.praxis.extproc_max_requests: 256
-  prom.capture.enabled: false
+  platform.praxis.extproc_max_requests: 1024
   test.matrix_benchmarking.deployment_level.dimensions:
     platform.praxis.auth_timeout: ["1s", "5s", "10s", "15s"]
 
@@ -80,18 +79,50 @@ sim_inter_token_latency:
 
 
 cutoff_level:
+  extends: [no_identity_metrics, auth_caching]
+
   test.endpoints: [maas/praxis]
   test.sweep: large
-  workloads.sweeps.large: [128, 192, 256, 320, 384, 448, 512]
-  workloads.replica_count: 4
+  workloads.sweeps.large: [100, 250, 500, 700, 1000]
+  workloads.replica_count: 5
   platform.praxis.auth_timeout: "10s"
   prom.capture.enabled: false
   test.matrix_benchmarking.deployment_level.dimensions:
-    platform.praxis.extproc_max_requests: [256, 300]
+    platform.praxis.extproc_max_requests: [256, 512, 1024]
   test.matrix_benchmarking.deployment_level.labels:
     platform.praxis.extproc_max_requests: max_requests
   test.matrix_benchmarking.visualization:
     legend_keys: [max_requests]
+    group_keys: []
+
+
+# Compare platform auth configurations as deployment-level scenarios (each is a
+# full redeploy): the platform baseline, authorino evaluation caching
+# (auth_caching), and caching with the identity-metrics CEL labels off
+# (metricLabels are 72-88% of authorino CPU in pprof profiles). NOTE: unlike
+# auth-focused perf runs, this study deliberately enables auth_cache_ttl 3600 --
+# it measures the cached path's benefit, not the uncached auth-path cost (see
+# the PERF-RUN CHOICE note on the auth_caching preset).
+auth_study:
+  test.endpoints: [maas/praxis]
+  test.sweep: custom
+  platform.praxis.extproc_max_requests: 1024
+  platform.praxis.auth_timeout: "10s"
+
+  workloads.replica_count: 4
+  workloads.sweeps.custom: [128, 256, 384, 512, 768, 1024]
+  prom.capture.enabled: false
+  test.matrix_benchmarking.deployment_level.dimensions:
+    presets:
+    - []
+    - [auth_caching]
+    - [no_identity_metrics]
+    - [auth_caching, no_identity_metrics]
+
+  test.matrix_benchmarking.deployment_level.labels:
+    presets: scenario
+  test.matrix_benchmarking.visualization:
+    legend_keys: [scenario]
     group_keys: []
 
 

@@ -202,6 +202,25 @@ class TestKeywordPatterns:
     def test_mongodb_uri(self):
         assert self._matches_any_pattern("mongodb://user:pass@host")
 
+    def test_header_presence_markers_not_flagged(self):
+        """Load-test request logs report auth headers as Header=absent/present, never values."""
+        presence_lines = [
+            '"auth_headers":"Authorization=absent X-Api-Key=absent"',
+            '"auth_headers":"Authorization=present X-Api-Key=present"',
+            "X-Api-Key=absent",
+            "x-api-token: absent",
+            "access-token=present",
+        ]
+
+        for text in presence_lines:
+            matches = self._matches_any_pattern(text)
+            assert not matches, f"False positive detected: '{text}'"
+
+    def test_values_starting_with_presence_markers_still_flagged(self):
+        """Only the exact markers are excluded, not values merely starting with them."""
+        assert self._matches_any_pattern("api_key=absentminded42")
+        assert self._matches_any_pattern("X-Api-Key=sk-abcdefghijklmnopqrstuvwxyz123456")
+
     def test_postgresql_uri(self):
         assert self._matches_any_pattern("postgresql://admin:secret@db.example.com")
 

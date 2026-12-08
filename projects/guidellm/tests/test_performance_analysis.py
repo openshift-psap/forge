@@ -74,3 +74,30 @@ def test_requested_vs_effective_x_sorted_numerically() -> None:
 
     assert fig is not None
     assert list(fig.data[0].x) == [256, 512]
+
+
+@needs_pandas
+def test_error_ratio_computed_from_request_totals() -> None:
+    from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
+        create_dataframe_from_records,
+    )
+
+    record = _record("1s")
+    record.metrics["performance_curves"]["successful_requests"] = [90, 80]
+    record.metrics["performance_curves"]["errored_requests"] = [10, 20]
+
+    df = create_dataframe_from_records([record])
+
+    assert df["error_ratio"].tolist() == pytest.approx([0.1, 0.2])
+
+
+@needs_pandas
+def test_error_ratio_stays_missing_without_request_totals() -> None:
+    """An unavailable error ratio must survive cleanup as NaN, not become 0."""
+    from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
+        create_dataframe_from_records,
+    )
+
+    df = create_dataframe_from_records([_record("1s")])
+
+    assert df["error_ratio"].isna().all()

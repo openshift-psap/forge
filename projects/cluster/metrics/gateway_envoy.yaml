@@ -19,8 +19,10 @@
 #
 # Istio's stats_matcher limits which Envoy stats exist at all: per-cluster
 # stats only survive for the xds-grpc cluster — the payload ext_proc clusters
-# are not observable here (their streams are measured by the praxis_extproc
-# profile from the extproc side).
+# are not observable here. The praxis_extproc profile still queries the
+# payload pods' own 9090 praxis_extproc_* endpoint, but nothing can scrape it
+# on OCP 4.21 (metrics_auth 401, blank Content-Type vs Prometheus 3), so it
+# stays empty until the upstream endpoints are fixed.
 #
 # params:
 #   NAMESPACE: namespace of the gateway pods (default openshift-ingress)

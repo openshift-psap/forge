@@ -277,25 +277,30 @@ def run_all_tests(stop_on_error: bool = False) -> int:
     from projects.llm_d.orchestration import runtime_config
 
     max_exit_code = 0
-    for run_spec in runtime_config.get_run_specs():
-        with runtime_config.activate_run_spec(run_spec):
-            with env.NextArtifactDir(run_spec.artifact_dirname):
-                try:
-                    exit_code = do_test()
-                    max_exit_code = max(max_exit_code, exit_code)
+    try:
+        for run_spec in runtime_config.get_run_specs():
+            with runtime_config.activate_run_spec(run_spec):
+                with env.NextArtifactDir(run_spec.artifact_dirname):
+                    try:
+                        exit_code = do_test()
+                        max_exit_code = max(max_exit_code, exit_code)
 
-                    if exit_code != 0 and stop_on_error:
-                        logger.error(
-                            f"Test failed with exit code {exit_code}, stopping due to stop_on_error"
-                        )
-                        return exit_code
-                except Exception as e:
-                    logger.exception(f"Test failed with exception: {e}")
-                    # Note: Status update already handled by do_test() exception handler
-                    max_exit_code = 1
-                    if stop_on_error:
-                        logger.error("Stopping due to stop_on_error")
-                        return 1
+                        if exit_code != 0 and stop_on_error:
+                            logger.error(
+                                f"Test failed with exit code {exit_code}, stopping due to stop_on_error"
+                            )
+                            return exit_code
+                    except Exception as e:
+                        logger.exception(f"Test failed with exception: {e}")
+                        # Note: Status update already handled by do_test() exception handler
+                        max_exit_code = 1
+                        if stop_on_error:
+                            logger.error("Stopping due to stop_on_error")
+                            return 1
+    finally:
+        # After every run_spec: the injector is shared across them, removing
+        # it between specs would break the next spec's injection.
+        teardown_profiler_injector_after_all_tests()
 
     return max_exit_code
 
@@ -304,12 +309,15 @@ def run() -> int:
     """Main test function that wraps do_test() with outcome postprocessing."""
 
     dry_run = config.project.get_config("runtime.kserve.dry_run", False)
-    if dry_run:
-        ret = do_test()
-        logger.info("Kserve dry-run mode enabled - Skipping caliper post-processing")
-        return ret
+    try:
+        if dry_run:
+            ret = do_test()
+            logger.info("Kserve dry-run mode enabled - Skipping caliper post-processing")
+            return ret
 
-    return run_and_postprocess(do_test)
+        return run_and_postprocess(do_test)
+    finally:
+        teardown_profiler_injector_after_all_tests()
 
 
 def run_finalizers(
@@ -318,6 +326,7 @@ def run_finalizers(
     primary_exc: tuple[type[BaseException], BaseException, Any] | None,
     finalizer_exc: tuple[type[BaseException], BaseException, Any] | None,
     benchmark_times: tuple[datetime, datetime] | None = None,
+    test_start_time: datetime | None = None,
     capture_session: Any = None,
 ) -> tuple[type[BaseException], BaseException, Any] | None:
     def _run_finalizer(
@@ -345,6 +354,7 @@ def run_finalizers(
             "capturing inference-service state",
             capture_inference_service_state,
             llmisvc_name=llmisvc_name,
+            since_time=test_start_time.isoformat() if test_start_time else "",
         )
     else:
         logging.warning("No llmisvc name received, cannot capture the llmisvc state")
@@ -525,6 +535,125 @@ def _current_test_id() -> str:
     return env.ARTIFACT_DIR.name
 
 
+PROFILER_INJECTOR_LABELS_CONFIG_KEY = "profiler.injector_labels"
+
+# Injector usage accumulated across the run_specs of this process. The
+# teardown runs once after every run_spec (from the test-phase entrypoints),
+# not from the per-test finalizers: with several run_specs, a per-test
+# teardown would remove the shared injector between specs and the next
+# spec's deploy would race the still-terminating injector namespace.
+_injector_deployed_by_this_run = False
+_injector_namespaces: list[str] = []
+
+
+def _injector_labels() -> dict[str, str]:
+    """Ownership labels for the injector resources (deploy and teardown).
+
+    Defined in the profiler config so both sides share one value: only
+    resources carrying every label are removed by the teardown.
+    """
+    return dict(config.project.get_config(PROFILER_INJECTOR_LABELS_CONFIG_KEY))
+
+
+def _record_injector_usage(namespace: str, deployed_by_this_run: bool) -> None:
+    """Accumulate injector usage for the end-of-phase teardown."""
+    global _injector_deployed_by_this_run
+    if namespace not in _injector_namespaces:
+        _injector_namespaces.append(namespace)
+    _injector_deployed_by_this_run = _injector_deployed_by_this_run or deployed_by_this_run
+
+
+def teardown_profiler_injector_after_all_tests() -> None:
+    """Remove the env-injector once, after every run_spec has finished.
+
+    Runs from the test-phase entrypoints (run/run_all_tests). No-op unless
+    profiler.teardown_after_run is set AND a run_spec of this run deployed
+    the injector — a run that reused a pre-existing injector must not
+    remove it. Each target namespace gets its ConfigMap removed; the
+    shared injector resources (webhook, injector namespace) are removed
+    once, idempotently.
+    """
+    if not _injector_deployed_by_this_run:
+        logger.info("Injector was not deployed by this run, skipping teardown")
+        return
+
+    if not config.project.get_config("profiler.teardown_after_run"):
+        return
+
+    for namespace in _injector_namespaces:
+        teardown_profiler_injector_if_configured(namespace, deployed_by_this_run=True)
+
+
+def _injector_already_deployed() -> bool:
+    """Check whether the env-injector webhook already exists on the cluster."""
+    from projects.core.dsl import shell as dsl_shell
+    from projects.kserve.toolbox.deploy_profiler_injector.main import WEBHOOK_NAME
+
+    result = dsl_shell.run(
+        f"oc get mutatingwebhookconfiguration {WEBHOOK_NAME} -o name", check=False
+    )
+    return result.returncode == 0
+
+
+def deploy_profiler_injector_if_enabled(namespace: str) -> bool:
+    """Deploy the vLLM profiler env-injector for the test namespace.
+
+    Runs from the test phase (not prepare): the injector is per-run test
+    machinery in the come-and-go model, so its deploy must share the test
+    phase's frequency with its teardown. On clusters where only prepare ran
+    (the owner-installed-operators pattern), the first test run deploys it;
+    subsequent runs reuse it idempotently.
+
+    Records the usage for teardown_profiler_injector_after_all_tests.
+    Returns True when this run created the injector (it did not pre-exist),
+    False when the profiler is disabled or the injector was reused.
+    """
+    if not config.project.get_config("profiler.enabled"):
+        return False
+
+    injector_pre_existed = _injector_already_deployed()
+
+    from projects.kserve.toolbox.deploy_profiler_injector.main import (
+        run as deploy_profiler_injector,
+    )
+
+    deploy_profiler_injector(
+        namespace=namespace,
+        profiling_ranges=config.project.get_config("profiler.ranges"),
+        labels=_injector_labels(),
+    )
+
+    _record_injector_usage(namespace, deployed_by_this_run=not injector_pre_existed)
+
+    if injector_pre_existed:
+        logger.info("Profiler injector pre-existed; this run reused it")
+        return False
+    return True
+
+
+def teardown_profiler_injector_if_configured(
+    namespace: str, *, deployed_by_this_run: bool = False
+) -> None:
+    """Remove the env-injector resources targeting this namespace.
+
+    Called by teardown_profiler_injector_after_all_tests once per target
+    namespace after every run_spec has finished. No-op unless
+    profiler.teardown_after_run is set AND this run actually deployed the
+    injector — a run that reused a pre-existing injector must not remove
+    it. Only touches resources carrying the injector ownership labels.
+    """
+    if not deployed_by_this_run:
+        logger.info("Injector was not deployed by this run, skipping teardown")
+        return
+
+    if not config.project.get_config("profiler.teardown_after_run"):
+        return
+
+    from projects.kserve.toolbox.teardown_profiler_injector.main import run as teardown
+
+    teardown(namespace=namespace, labels=_injector_labels())
+
+
 def do_test() -> int:
     # Load minimal config needed for orchestration flow
 
@@ -548,18 +677,27 @@ def do_test() -> int:
         validate_user_workload_monitoring()
         validate_gpu_operator_dcgm.run()
         prepare_user_workload_monitoring(during="test")
+
+        # Deploy the profiler injector before any pods are created: the
+        # webhook must be active to inject into labelled serving pods. The
+        # usage is recorded for the end-of-phase teardown (after every
+        # run_spec), not the per-test finalizers.
+        deploy_profiler_injector_if_enabled(namespace)
     endpoint_url: str | None = None
     benchmark_times: tuple[datetime, datetime] | None = None
     primary_exc: tuple[type[BaseException], BaseException, Any] | None = None
     finalizer_exc: tuple[type[BaseException], BaseException, Any] | None = None
+    test_start_time: datetime | None = None
 
+    # Initialize before the deploy above: a reset here would wipe the deploy
+    # result on every run and the teardown guard would always see False.
     actual_llmisvc_name = "llmisvc-na-not-computed"
     capture_session = None
     test_dir = env.ARTIFACT_DIR
     try:
         # Create test labels with actual model and profile information
         create_test_labels()
-        update_test_labels_with_timing(test_dir, "test", "start")
+        test_start_time = update_test_labels_with_timing(test_dir, "test", "start")
 
         # Generate the LLMInferenceService name before deployment
         # so we have it available even if deployment fails
@@ -633,6 +771,7 @@ def do_test() -> int:
                 primary_exc,
                 finalizer_exc,
                 benchmark_times=benchmark_times,
+                test_start_time=test_start_time,
                 capture_session=capture_session,
             )
         elif capture_session is not None:
@@ -1001,6 +1140,7 @@ def _run_burnin_if_enabled(*, endpoint_url: str) -> None:
     # Set burn-in profile: high concurrency, short duration
     burnin_args.append(f"--profile=kind=concurrent,streams={burnin_rate}")
     burnin_args.append(f"--constraint=kind=max_duration,seconds={burnin_duration}")
+    burnin_args.append(f"--seed=kind=static,value={burnin_cfg['seed']}")
 
     # Add tokenizer for the model
     burnin_args.append(f"--tokenizer=kind=huggingface_auto,model={runtime_config.get_model_name()}")
@@ -1073,6 +1213,9 @@ def run_guidellm_benchmark(test_dir, *, endpoint_url: str) -> tuple[datetime, da
                 config_path=config_path,
                 fs_group=fs_group,
                 use_pvc=benchmark.get("use_pvc"),
+                keep_full_benchmark_file=config.project.get_config(
+                    "workloads.keep_full_benchmark_file"
+                ),
             )
     finally:
         end_time = update_test_labels_with_timing(test_dir, "benchmark", "end")
@@ -1080,13 +1223,17 @@ def run_guidellm_benchmark(test_dir, *, endpoint_url: str) -> tuple[datetime, da
     return start_time, end_time
 
 
-def capture_inference_service_state(llmisvc_name: str) -> None:
+def capture_inference_service_state(llmisvc_name: str, since_time: str = "") -> None:
     """Capture inference service state for the given llmisvc name."""
     namespace = runtime_config.get_namespace()
+    gateway = runtime_config.get_platform_config()["gateway"]
 
     capture_llmisvc_state.run(
         llmisvc_name=llmisvc_name,
         namespace=namespace,
+        gateway_name=gateway["name"],
+        gateway_namespace=gateway["namespace"],
+        since_time=since_time,
     )
 
 

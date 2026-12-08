@@ -83,7 +83,7 @@ def run(
         display_name: Human-readable display name for the job (default: empty)
         pipeline_name: Name of the pipeline to execute (default: empty)
         env: Dictionary of environment variables to set (default: empty dict)
-        status_dest: Directory to save status information and pod logs (default: {artifact_dir}/artifacts)
+        status_dest: Directory to save status information (default: {artifact_dir}/artifacts)
         ci_label: CI run label for tracking and cancellation (default: None)
         exclusive: Whether the job should run exclusively on its nodes (default: True)
         gpu_count: Number of GPUs required for the job (default: None)
@@ -419,7 +419,12 @@ def capture_final_job_status(args, ctx):
 @always
 @task
 def capture_pod_information(args, ctx):
-    """Capture pod status and logs for the FOURNOS job"""
+    """Capture pod status for the FOURNOS job.
+
+    Pod stdout logs are deliberately NOT captured: the artifact directory is
+    public, and pod stdout could contain secret information leaked by the
+    workload. Pod logs remain available on the cluster via `oc logs`.
+    """
 
     # Guard: Check if job name was generated (might not exist if early validation failed)
     if not hasattr(ctx, "final_job_name"):
@@ -435,29 +440,7 @@ def capture_pod_information(args, ctx):
         check=False,
     )
 
-    # Get list of pod names to collect logs
-    pod_list_result = shell.run(
-        f'oc get pods -l {label_selector} -n {args.namespace} -o jsonpath="{{.items[*].metadata.name}}"',
-        check=False,
-    )
-
-    if not (pod_list_result.success and pod_list_result.stdout.strip()):
-        return "No pods found for the job or failed to get pod list"
-
-    pod_names = pod_list_result.stdout.strip().split()
-
-    # Create logs directory in status destination
-    logs_dir = args.status_dest / "task_logs"
-    shell.mkdir(logs_dir)
-
-    for pod_name in pod_names:
-        # Get logs for each pod (default container only)
-        shell.run(
-            f"oc logs {pod_name} -n {args.namespace}",
-            stdout_dest=logs_dir / f"{pod_name}.log",
-            check=False,
-        )
-    return f"Captured logs for {len(pod_names)} pods in logs/ directory"
+    return f"Captured pod status for job {ctx.final_job_name} in {args.status_dest}"
 
 
 @always

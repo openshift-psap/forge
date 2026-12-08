@@ -268,13 +268,14 @@ class TestMCPGatewayKpis:
         )
 
         handler = MCPGatewayKpiHandler()
-        kpis = handler.compute_kpis(model)
+        kpis, status = handler.compute_kpis(model)
 
-        assert len(kpis) > 0
-        kpi_dict = {k["kpi_id"]: k for k in kpis}
-        assert kpi_dict["mcp_gw_requests_per_second"]["value"] == 31.5
-        assert kpi_dict["mcp_gw_p95_ms"]["value"] == 80.0
-        assert kpi_dict["mcp_gw_failure_rate"]["value"] == pytest.approx(0.002, abs=1e-4)
+        assert status.success
+        assert kpis
+        kpi_dict = {k.kpi_id: k for k in kpis}
+        assert kpi_dict["mcp_gw_requests_per_second"].value == 31.5
+        assert kpi_dict["mcp_gw_p95_ms"].value == 80.0
+        assert kpi_dict["mcp_gw_failure_rate"].value == pytest.approx(0.002, abs=1e-4)
         assert "mcp_gw_tool_call_rps" not in kpi_dict
 
     def test_compute_operation_and_prom_kpis(self, tmp_path: Path):
@@ -289,20 +290,21 @@ class TestMCPGatewayKpis:
             unified_result_records=parse_result.records,
         )
 
-        kpis = MCPGatewayKpiHandler.compute_kpis(model)
-        kpi_dict = {k["kpi_id"]: k for k in kpis}
+        kpis, status = MCPGatewayKpiHandler.compute_kpis(model)
+        assert status.success
+        kpi_dict = {k.kpi_id: k for k in kpis}
 
-        assert kpi_dict["mcp_gw_tool_call_rps"]["value"] == pytest.approx(25.3)
-        assert kpi_dict["mcp_gw_tool_call_p95_ms"]["value"] == pytest.approx(22.0)
-        assert kpi_dict["mcp_gw_handshake_p95_ms"]["value"] == 55.0
-        assert kpi_dict["mcp_gw_tools_list_p95_ms"]["value"] == 30.0
-        assert kpi_dict["mcp_gw_broker_cpu_avg_cores"]["value"] == pytest.approx(0.4)
-        assert kpi_dict["mcp_gw_envoy_memory_max_bytes"]["value"] == pytest.approx(80.0)
-        assert kpi_dict["mcp_gw_http_4xx_rate"]["value"] == pytest.approx(0.3)
-        assert kpi_dict["mcp_gw_tool_call_p95_ms"]["labels"]["protocol_mode"] == "stateful"
-        assert kpi_dict["mcp_gw_tool_call_p95_ms"]["labels"]["target"] == "gateway"
-        assert kpi_dict["mcp_gw_tool_call_p95_ms"]["labels"]["mcp_gateway_version"] == "0.7.0"
-        assert kpi_dict["mcp_gw_tool_call_p95_ms"]["labels"]["version_kind"] == "release"
+        assert kpi_dict["mcp_gw_tool_call_rps"].value == pytest.approx(25.3)
+        assert kpi_dict["mcp_gw_tool_call_p95_ms"].value == pytest.approx(22.0)
+        assert kpi_dict["mcp_gw_handshake_p95_ms"].value == 55.0
+        assert kpi_dict["mcp_gw_tools_list_p95_ms"].value == 30.0
+        assert kpi_dict["mcp_gw_broker_cpu_avg_cores"].value == pytest.approx(0.4)
+        assert kpi_dict["mcp_gw_envoy_memory_max_bytes"].value == pytest.approx(80.0)
+        assert kpi_dict["mcp_gw_http_4xx_rate"].value == pytest.approx(0.3)
+        assert kpi_dict["mcp_gw_tool_call_p95_ms"].labels["protocol_mode"] == "stateful"
+        assert kpi_dict["mcp_gw_tool_call_p95_ms"].labels["target"] == "gateway"
+        assert kpi_dict["mcp_gw_tool_call_p95_ms"].labels["mcp_gateway_version"] == "0.7.0"
+        assert kpi_dict["mcp_gw_tool_call_p95_ms"].labels["version_kind"] == "release"
 
     def test_compute_kpis_skips_missing_records(self):
         from projects.caliper.engine.model import UnifiedResultRecord
@@ -320,8 +322,9 @@ class TestMCPGatewayKpis:
             unified_result_records=[record],
         )
 
-        kpis = MCPGatewayKpiHandler.compute_kpis(model)
+        kpis, status = MCPGatewayKpiHandler.compute_kpis(model)
         assert kpis == []
+        assert status.success
 
 
 # ---------------------------------------------------------------------------
@@ -359,8 +362,9 @@ class TestMCPGatewayPlugin:
             unified_result_records=parse_result.records,
         )
 
-        kpis = plugin.compute_kpis(model)
-        assert len(kpis) > 0
+        kpis, status = plugin.compute_kpis(model)
+        assert status.success
+        assert kpis
 
     def test_visualize_returns_empty(self, tmp_path: Path):
         plugin = get_plugin()

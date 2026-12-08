@@ -11,7 +11,7 @@ operators:
     enabled: false
     display_name: Red Hat Connectivity Link
     namespace: openshift-operators
-    channel: stable # cannot use stable-1.5 for the time being
+    channel: stable-1.5
     source: redhat-operators
     cleanup_crds:
       - ztunnels.sailoperator.io
@@ -98,7 +98,7 @@ praxis:
   # requests with an instant empty HTTP 500 before auth. Valid range 1-1024;
   # out-of-range values silently fall back to 8. The effective limits are verified
   # against the gateway's live Envoy config after activation.
-  extproc_max_requests: null
+  extproc_max_requests: 1024
   # Identity-metrics toggle for the maas-gateway-auth AuthPolicy (the `metrics`
   # field of the identity response filter, hardcoded true by maas-controller's
   # template). With it on, authorino re-compiles and re-evaluates the filter's
@@ -109,7 +109,7 @@ praxis:
   # maas-praxis-500-ext-proc-overflow.md). Set true for metering-focused runs;
   # null keeps the controller default. Can also be used as a matrix
   # deployment_level dimension ([true, false]) for A/B measurements.
-  identity_metrics: false
+  identity_metrics: true
   # Timeout of the kuadrant wasm shim's auth-service hop to authorino, in Envoy
   # duration format (e.g. "200ms", "2s", "1m"). RHCL configures the shim with a
   # 200ms default and failureMode deny (RHOAIENG-71638): under high concurrency
@@ -124,7 +124,30 @@ praxis:
   # listener config. null removes forge's override, restoring the platform
   # baseline (the RHCL 200ms). Can also be used as a matrix deployment_level
   # dimension (e.g. ["200ms", "2s", "5s"]).
-  auth_timeout: 5s
+  auth_timeout: 10s
+  # TTL (seconds) of the evaluation caches on the gateway AuthPolicy
+  # (maas-gateway-auth): maas-controller ships ttl 60 on every cached rule
+  # (apiKeyValidation, subscription-info) and regenerates the policy on
+  # platform reconciles and model registration, so the patch is enforced
+  # self-healing and re-enforced after model registration. The praxis
+  # workload uses one shared API key, so a long TTL (the perf-campaign value
+  # is 3600) makes the full auth pipeline (CEL compiles, OPA, maas-api
+  # metadata hops) run once per TTL and every other Check a cheap cache hit.
+  # PERF-RUN CHOICE: auth-focused runs must keep it low/null -- one cache
+  # exercise per TTL leaves the auth path basically unmeasured. The wasm shim
+  # still sends a Check per request; the TTL caches the evaluation inside
+  # authorino, it does not remove the RPC. Verified against the
+  # kuadrant-derived AuthConfigs (what authorino actually evaluates). null
+  # keeps the maas-controller default (60).
+  auth_cache_ttl: 3600
+  # Size (MB) of authorino's evaluator cache (spec.evaluatorCacheSize on the
+  # Authorino CR, default 1). NOT optional when raising auth_cache_ttl
+  # (CONNLINK-2020): the cache (freecache) silently refuses entries larger
+  # than 1/1024 of its size, and the cache keys embed the raw API key -- at
+  # the default 1 MB nothing may store, with no log or metric showing it.
+  # Verified against the authorino Deployment rolled by the authorino-operator
+  # (the --evaluator-cache-size container arg). null keeps the default (1).
+  auth_evaluator_cache_size: 3
   payload_processing:
     replicas: 1
     cpu_request: 100m
