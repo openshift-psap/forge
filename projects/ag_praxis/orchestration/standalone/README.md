@@ -12,7 +12,7 @@ mkdir -p "$ARTIFACT_DIR/000__ci_metadata"
 # Copy a reviewed, nonsecret settings file with the structure illustrated below.
 cp "$SITE_SETTINGS" "$ARTIFACT_DIR/000__ci_metadata/variable_overrides.yaml"
 env -i HOME="$HOME" PATH="$PATH" KUBECONFIG="$KUBECONFIG" ARTIFACT_DIR="$ARTIFACT_DIR" \
-  python -m projects.ag_praxis.orchestration.standalone.ci prepare
+  python -m projects.ag_praxis.orchestration.standalone_cli prepare
 ```
 
 Example site settings (replace the worker hostnames and image reference):
@@ -39,7 +39,7 @@ From the repository root, inspect a build before preparing it:
 
 ```bash
 read -rp 'Exact image tag in the configured Praxis registry repository: ' tag
-phase=projects.ag_praxis.orchestration.standalone.ci
+phase=projects.ag_praxis.orchestration.standalone_cli
 env -i HOME="$HOME" PATH="$PATH" ARTIFACT_DIR="$ARTIFACT_DIR" \
   python -m "$phase" render --praxis-version "$tag" > public-manifests.yaml
 less public-manifests.yaml
@@ -70,7 +70,7 @@ Set `multiturn.stack.simulator_itl_ms: 15` to render `--inter-token-latency=15ms
 
 ```bash
 env -i HOME="$HOME" PATH="$PATH" ARTIFACT_DIR="$(mktemp -d)" \
-  python -m projects.ag_praxis.orchestration.standalone.ci cleanup
+  python -m projects.ag_praxis.orchestration.standalone_cli cleanup
 ```
 
 Cleanup records the Forge phase result and makes zero cluster calls. This lifecycle owns no per-run Jobs. Workload execution, result collection and per-run Job cleanup belong to a subsequent change.

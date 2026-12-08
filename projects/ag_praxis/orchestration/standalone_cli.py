@@ -16,7 +16,7 @@ def main():
     """Prepare or retain the standalone application between benchmark runs."""
     env.init()
     run.init()
-    config.init(Path(__file__).parent, apply_cluster_config=False)
+    config.init(Path(__file__).parent / "standalone", apply_cluster_config=False)
 
 
 def deployment_options(command):
