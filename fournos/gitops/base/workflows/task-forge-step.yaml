@@ -126,7 +126,7 @@ spec:
           fi
           echo "Setting up target cluster kubeconfig from the pipeline workspace"
           export KUBECONFIG="$FORGE_WORKSPACE_KUBECONFIG"
-          unset CLUSTERLESS_MODE
+          export CLUSTERLESS_MODE=false
         fi
         unset FORGE_USE_WORKSPACE_KUBECONFIG FORGE_WORKSPACE_KUBECONFIG
 
