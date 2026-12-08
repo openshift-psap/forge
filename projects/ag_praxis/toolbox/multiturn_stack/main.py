@@ -15,7 +15,7 @@ from .manifest_checks import (
     storage_bytes,
 )
 from .readiness import verify_stack
-from .templates import render_group
+from .templates import CLIENT_TOKEN_KEY, PRAXIS_SERVICE, praxis_endpoint, render_group
 
 OWNER = {"forge.openshift.io/component": "ag-praxis-multiturn"}
 DIRECTORY = "praxis-file-directory"
@@ -62,10 +62,6 @@ def render_stack(*, namespace, connection, stack):
     validate_settings(stack)
     if not re.fullmatch(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?", namespace):
         raise ValueError("Invalid benchmark namespace")
-    if connection["endpoint"].rstrip("/") != f"https://praxis.{namespace}.svc:8080":
-        raise ValueError("Provisioning requires the namespaced Praxis HTTPS endpoint")
-    if connection["ca_key"] != "service-ca.crt":
-        raise ValueError("OpenShift service-ca injects the bundle under service-ca.crt")
     if connection["ca_configmap"] in ("praxis-file-policy", "praxis-file-config"):
         raise ValueError("CA ConfigMap conflicts with a Praxis configuration name")
     if connection["results_pvc"] == "postgres-data":
@@ -148,10 +144,10 @@ def _validate_secret(obj, keys):
 
 
 def _setup_secrets(namespace, connection, running):
-    client, key = connection["client_secret"], connection["client_secret_key"]
+    client = connection["client_secret"]
     required = {
         "praxis-db": ("password", "instance"),
-        client: (key,),
+        client: (CLIENT_TOKEN_KEY,),
         DIRECTORY: ("api-keys.yaml",),
     }
     data = {}
@@ -173,7 +169,11 @@ def _setup_secrets(namespace, connection, running):
         and re.fullmatch(rb"[a-f0-9]{32}", db["instance"])
     ):
         raise ValueError("Invalid managed PostgreSQL credential fields")
-    token = data[client][key] if client in data else ("sk-oai-" + secrets.token_hex(32)).encode()
+    token = (
+        data[client][CLIENT_TOKEN_KEY]
+        if client in data
+        else ("sk-oai-" + secrets.token_hex(32)).encode()
+    )
     if not re.fullmatch(rb"sk-oai-[a-f0-9]{64}", token):
         raise ValueError("Invalid managed file-auth token format")
     directory = {
@@ -192,7 +192,7 @@ def _setup_secrets(namespace, connection, running):
             "password": secrets.token_hex(32).encode(),
             "instance": secrets.token_hex(16).encode(),
         },
-        client: {key: token},
+        client: {CLIENT_TOKEN_KEY: token},
         DIRECTORY: {"api-keys.yaml": json.dumps(directory).encode()},
     }
     for name, values in new.items():
@@ -232,7 +232,7 @@ def _provision(namespace, connection, stack):
         else:
             missing.append(obj)
     # OpenShift's service-ca signs into named Secrets. Refuse to claim unrelated certificates.
-    for service in ("postgres", "praxis"):
+    for service in ("postgres", PRAXIS_SERVICE):
         cert = _get_secret(namespace, service + "-serving-cert")
         if cert:
             uid = running.get(("Service", service), {}).get("metadata", {}).get("uid")
@@ -318,4 +318,4 @@ def prepare_application(args, ctx):
     elif args.lifecycle != "reuse":
         raise ValueError("multiturn.lifecycle must be reuse or provision")
     verify_stack(args.namespace, args.connection, args.stack)
-    return f"Verified standalone Praxis application in {args.namespace}"
+    return f"Verified standalone Praxis at {praxis_endpoint(args.namespace)}"

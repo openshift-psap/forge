@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 from projects.ag_praxis.toolbox.multiturn_stack import readiness
-from projects.core.dsl.template import render_template
+from projects.ag_praxis.toolbox.multiturn_stack.templates import render_group
 
 
 @pytest.fixture
@@ -24,16 +24,16 @@ def deployment(monkeypatch):
         postgres_storage_class="local-pg",
         results_storage_class="local-results",
     )
-    namespace = defaults["namespace"]
+    namespace = "custom-praxis"
+    defaults["connection"]["ca_configmap"] = "custom-service-ca"
     inputs = {
         "namespace": namespace,
         "connection": defaults["connection"],
         "stack": defaults["stack"],
     }
     objects, mounts = {}, {}
-    templates = project / "toolbox/multiturn_stack/templates"
     for stage in ["postgres", "simulator", "file-auth", "praxis"]:
-        for obj in yaml.safe_load_all(render_template(stage + ".yaml.j2", inputs, templates)):
+        for obj in render_group(stage, **inputs):
             name, kind = obj["metadata"]["name"], obj["kind"].lower()
             objects[kind, name] = obj
             mounts.update(obj.get("data", {}))
@@ -84,7 +84,7 @@ def deployment(monkeypatch):
     objects["secret", "praxis-file-client"] = {
         "data": {"token": base64.b64encode(token.encode()).decode()}
     }
-    objects["configmap", "postgres-service-ca"]["data"] = {"service-ca.crt": "unit-test CA"}
+    objects["configmap", "custom-service-ca"]["data"] = {"service-ca.crt": "unit-test CA"}
     objects["pvc", "postgres-data"] = {"status": {"phase": "Bound"}}
     objects["pvc", "benchmark-results"] = {"status": {"phase": "Pending"}}
 
@@ -101,7 +101,7 @@ def deployment(monkeypatch):
         assert handled_secretly
         if "cat" in args:
             return SimpleNamespace(stdout=mounts[Path(args[-1]).name])
-        assert "pod/postgres" in args and args[-1] == "postgres.praxis-multi-turn.svc"
+        assert "pod/postgres" in args and args[-1] == f"postgres.{namespace}.svc"
         assert input_text.lstrip().startswith("SELECT")
         assert any(
             "default_transaction_read_only=on" in a and "PGSSLMODE=verify-full" in a for a in args
@@ -119,7 +119,9 @@ def test_ready_endpoints_allow_verified_runtime_digests(deployment):
     readiness.verify_stack(**deployment.inputs)
 
 
-@pytest.mark.parametrize("drift", ["node", "image", "slice", "policy", "malformed", "key"])
+@pytest.mark.parametrize(
+    "drift", ["node", "image", "slice", "policy", "malformed", "key", "ca_field", "token_field"]
+)
 def test_readiness_rejects_drift_without_exposing_secrets(deployment, drift, caplog):
     run = deployment
     if drift == "node":
@@ -130,6 +132,11 @@ def test_readiness_rejects_drift_without_exposing_secrets(deployment, drift, cap
         run.objects["endpointslices", "praxis"]["items"][0]["endpoints"][0]["targetRef"][
             "uid"
         ] = "stale"
+    elif drift == "ca_field":
+        run.objects["configmap", "custom-service-ca"]["data"] = {"ca.crt": "unit-test CA"}
+    elif drift == "token_field":
+        data = run.objects["secret", "praxis-file-client"]["data"]
+        data["other"] = data.pop("token")
     elif drift == "policy":
         run.mounts["api-key-policy.yaml"] = yaml.safe_dump({"incorrect_policy": run.token})
     elif drift == "malformed":
@@ -181,8 +188,7 @@ def test_fresh_postgres_volume_rejects_foreign_data_and_allows_own_restart(deplo
 def test_new_latency_is_rendered_and_reuse_reports_drift(deployment):
     inputs = deployment.inputs
     inputs["stack"]["simulator_itl_ms"] = 15
-    templates = Path(__file__).parents[1] / "toolbox/multiturn_stack/templates"
-    manifest, _ = yaml.safe_load_all(render_template("simulator.yaml.j2", inputs, templates))
+    manifest, _ = render_group("simulator", **inputs)
     desired = manifest["spec"]["template"]["spec"]["containers"][0]["args"]
     assert "--inter-token-latency=15ms" in desired
     with pytest.raises(ValueError, match="15ms"):
@@ -222,7 +228,13 @@ def test_prepare_cli_validates_fixture_and_keeps_credentials_out_of_artifacts(de
     meta = tmp_path / "artifacts/000__ci_metadata"
     meta.mkdir(parents=True)
     (meta / "variable_overrides.yaml").write_text(
-        yaml.safe_dump({f"multiturn.stack.{k}": v for k, v in run.inputs["stack"].items()})
+        yaml.safe_dump(
+            {
+                **{f"multiturn.stack.{k}": v for k, v in run.inputs["stack"].items()},
+                "multiturn.namespace": run.inputs["namespace"],
+                "multiturn.connection.ca_configmap": run.inputs["connection"]["ca_configmap"],
+            }
+        )
     )
     result = subprocess.run(
         [sys.executable, "-m", "projects.ag_praxis.orchestration.standalone_cli", "prepare"],

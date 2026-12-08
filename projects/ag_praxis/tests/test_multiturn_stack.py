@@ -57,7 +57,9 @@ def test_reuse_only_invokes_readiness(phase, monkeypatch):
     args.lifecycle = "reuse"
     verify = Mock()
     monkeypatch.setattr(main, "verify_stack", verify)
-    main.prepare_application.__wrapped__(args, {})
+    args.namespace = "another-benchmark"
+    message = main.prepare_application.__wrapped__(args, {})
+    assert message == "Verified standalone Praxis at https://praxis.another-benchmark.svc:8080"
     verify.assert_called_once_with(args.namespace, args.connection, args.stack)
     assert not phase.writes and not phase.classes
 
@@ -181,6 +183,10 @@ def test_provision_creates_custom_gateway_and_rejects_image_conflict_before_writ
     custom = path.read_text().replace("memory: 2Gi", "memory: 3Gi")
     path.write_text(custom.replace("{{ stack.praxis_image | tojson }}", "example.org/ignored:old"))
     with pytest.raises(ValueError, match="configured image"):
+        main._provision(**vars(phase.args))
+    assert not phase.writes
+    path.write_text(custom.replace("port: {{ praxis_port }}", "port: 9443"))
+    with pytest.raises(ValueError, match="Service/praxis must expose port 8080"):
         main._provision(**vars(phase.args))
     assert not phase.writes
     path.write_text(custom)

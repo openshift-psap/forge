@@ -6,11 +6,32 @@ import yaml
 
 from projects.core.dsl.template import render_template
 
+PRAXIS_SERVICE = "praxis"
+PRAXIS_PORT = 8080
+CLIENT_TOKEN_KEY = "token"
+SERVICE_CA_KEY = "service-ca.crt"
+
+
+def praxis_endpoint(namespace):
+    return f"https://{PRAXIS_SERVICE}.{namespace}.svc:{PRAXIS_PORT}"
+
 
 def render_group(group, namespace, connection, stack):
     directory = Path(stack.get("templates_dir") or Path(__file__).with_name("templates"))
     template = f"{group}.yaml.j2"
-    context = {"namespace": namespace, "connection": connection, "stack": stack}
+    context = {
+        "namespace": namespace,
+        "stack": stack,
+        "praxis_service": PRAXIS_SERVICE,
+        "praxis_port": PRAXIS_PORT,
+        # Site templates can read these derived values just like the original templates.
+        "connection": {
+            **connection,
+            "endpoint": praxis_endpoint(namespace),
+            "client_secret_key": CLIENT_TOKEN_KEY,
+            "ca_key": SERVICE_CA_KEY,
+        },
+    }
     objects = list(yaml.safe_load_all(render_template(template, context, templates_dir=directory)))
     # The provisioner owns these names, and waits for or verifies them by name.
     expected = {
@@ -21,7 +42,7 @@ def render_group(group, namespace, connection, stack):
         },
         "simulator": {("Deployment", "sim-llm"), ("Service", "sim-llm")},
         "file-auth": {("ConfigMap", "praxis-file-policy"), ("ConfigMap", "praxis-file-config")},
-        "praxis": {("Deployment", "praxis"), ("Service", "praxis")},
+        "praxis": {("Deployment", "praxis"), ("Service", PRAXIS_SERVICE)},
     }[group]
     seen = set()
     for obj in objects:
@@ -36,6 +57,10 @@ def render_group(group, namespace, connection, stack):
             or obj.get("apiVersion") != version
         ):
             raise ValueError(f"Unexpected resource, API version or namespace in {template}")
+        if identity == ("Service", PRAXIS_SERVICE) and not any(
+            port.get("port") == PRAXIS_PORT for port in obj.get("spec", {}).get("ports", [])
+        ):
+            raise ValueError(f"Service/{PRAXIS_SERVICE} must expose port {PRAXIS_PORT}")
         if kind in ("Deployment", "Pod"):
             pod = obj["spec"] if kind == "Pod" else obj["spec"]["template"]["spec"]
             name = {"postgres": "postgres", "simulator": "sim", "praxis": "praxis"}[group]

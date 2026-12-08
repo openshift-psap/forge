@@ -44,7 +44,7 @@ data:
 
     listeners:
       - name: ai-gateway
-        address: "0.0.0.0:8080"
+        address: "0.0.0.0:{{ praxis_port }}"
         max_connections: 2048
         tls:
           certificates:
