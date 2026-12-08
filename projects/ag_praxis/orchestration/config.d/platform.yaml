@@ -11,7 +11,7 @@ operators:
     enabled: false
     display_name: Red Hat Connectivity Link
     namespace: openshift-operators
-    channel: stable # cannot use stable-1.5 for the time being
+    channel: stable-1.5
     source: redhat-operators
     cleanup_crds:
       - ztunnels.sailoperator.io
