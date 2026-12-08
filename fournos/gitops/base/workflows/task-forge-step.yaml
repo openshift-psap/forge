@@ -124,6 +124,7 @@ spec:
             echo "The workspace kubeconfig is missing, empty, or unreadable" >&2
             exit 1
           fi
+          echo "Setting up target cluster kubeconfig from the pipeline workspace"
           export KUBECONFIG="$FORGE_WORKSPACE_KUBECONFIG"
           unset CLUSTERLESS_MODE
         fi
