@@ -33,9 +33,13 @@ no_optim:
   platform.praxis.identity_metrics: true
 
 
-large:
+large_sweep:
   test.sweep: large
 
-cutoff:
+cutoff_sweep:
   test.sweep: cutoff
+  workloads.replica_count: 5
+
+limit_sweep:
+  test.sweep: limit
   workloads.replica_count: 5
