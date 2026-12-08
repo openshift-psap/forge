@@ -2,12 +2,9 @@
 namespace: praxis-multi-turn
 lifecycle: reuse
 connection:
-  endpoint: https://praxis.praxis-multi-turn.svc:8080
   model: simulated-model
   client_secret: praxis-file-client
-  client_secret_key: token
   ca_configmap: postgres-service-ca
-  ca_key: service-ca.crt
   results_pvc: benchmark-results
 stack:
   # Optional trusted directory containing the four reviewed *.yaml.j2 files.

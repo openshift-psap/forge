@@ -8,7 +8,7 @@ from pathlib import Path
 import yaml
 
 
-def test_prepare_reuse_reads_the_configured_endpoint_and_stops_on_error(tmp_path):
+def test_prepare_reuse_stops_on_failed_service_lookup(tmp_path):
     oc = tmp_path / "oc"
     oc.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\nexit 1\n')
     oc.chmod(0o700)
@@ -48,7 +48,7 @@ def test_render_uses_registry_port_literal_tag_and_selected_templates(tmp_path):
     meta.mkdir(parents=True)
     (meta / "variable_overrides.yaml").write_text(
         "multiturn.namespace: custom-praxis\n"
-        "multiturn.connection.endpoint: https://praxis.custom-praxis.svc:8080\n"
+        "multiturn.connection.ca_configmap: custom-service-ca\n"
         "multiturn.stack.praxis_node: a\nmultiturn.stack.simulator_node: b\n"
         "multiturn.stack.praxis_image: registry.example:5000/team/ai:old@sha256:" + "a" * 64 + "\n"
     )
@@ -88,6 +88,18 @@ def test_render_uses_registry_port_literal_tag_and_selected_templates(tmp_path):
             for obj in objects
             if obj["kind"] == "Deployment"
         }
+        resources = {(obj["kind"], obj["metadata"]["name"]): obj for obj in objects}
+        ca_name = "custom-service-ca"
+        assert ("ConfigMap", ca_name) in resources
+        for pod, volume_name, ca_path in (
+            (resources["Pod", "postgres"], "service-ca", "service-ca.crt"),
+            (resources["Deployment", "praxis"]["spec"]["template"], "ca", "ca.crt"),
+        ):
+            volume = next(v for v in pod["spec"]["volumes"] if v["name"] == volume_name)
+            assert volume["configMap"] == {
+                "name": ca_name,
+                "items": [{"key": "service-ca.crt", "path": ca_path}],
+            }
         assert containers["praxis"]["image"] == expected
         assert "--max-num-seqs=1024" in containers["sim-llm"]["args"]
         assert all(obj["kind"] != "Secret" for obj in objects)

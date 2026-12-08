@@ -8,7 +8,7 @@ import yaml
 from projects.core.dsl.utils.k8s import oc, oc_get_json
 
 from .manifest_checks import matches_declared_fields
-from .templates import render_group
+from .templates import CLIENT_TOKEN_KEY, PRAXIS_PORT, PRAXIS_SERVICE, SERVICE_CA_KEY, render_group
 
 
 def _mounted_yaml(args, path):
@@ -48,9 +48,6 @@ def _backend(namespace, service, port, node, container, image):
 
 
 def verify_stack(namespace: str, connection: dict, stack: dict):
-    expected_endpoint = f"https://praxis.{namespace}.svc:8080"
-    if connection["endpoint"].rstrip("/") != expected_endpoint:
-        raise ValueError(f"The file-auth benchmark targets {expected_endpoint}")
     if stack.get("templates_dir"):
         for group in ("postgres", "simulator", "file-auth", "praxis"):
             for wanted in render_group(group, namespace, connection, stack):
@@ -72,7 +69,12 @@ def verify_stack(namespace: str, connection: dict, stack: dict):
     if actual_itl != [expected_itl]:
         raise ValueError(f"Simulator Pod must specify {expected_itl} for this deployment")
     gateway = _backend(
-        namespace, "praxis", 8080, stack["praxis_node"], "praxis", stack["praxis_image"]
+        namespace,
+        PRAXIS_SERVICE,
+        PRAXIS_PORT,
+        stack["praxis_node"],
+        "praxis",
+        stack["praxis_image"],
     )
     if pg["metadata"]["name"] != "postgres" or not any(
         v.get("persistentVolumeClaim", {}).get("claimName") == "postgres-data"
@@ -107,12 +109,14 @@ def verify_stack(namespace: str, connection: dict, stack: dict):
         if _mounted_yaml(args, folder + key) != yaml.safe_load(expected):
             raise ValueError(f"Mounted {key} differs from the selected standalone configuration")
     ca = oc_get_json("configmap", name=connection["ca_configmap"], namespace=namespace)
-    if not ca.get("data", {}).get(connection["ca_key"]):
+    if not ca.get("data", {}).get(SERVICE_CA_KEY):
         raise ValueError("Client service CA bundle is missing")
     client = oc_get_json(
         "secret", name=connection["client_secret"], namespace=namespace, handled_secretly=True
     )
-    token = base64.b64decode(client["data"][connection["client_secret_key"]], validate=True)
+    if not client.get("data", {}).get(CLIENT_TOKEN_KEY):
+        raise ValueError(f"Client Secret must contain {CLIENT_TOKEN_KEY}")
+    token = base64.b64decode(client["data"][CLIENT_TOKEN_KEY], validate=True)
     directory = _mounted_yaml(args, "/etc/praxis/file-auth/api-keys.yaml")
     if not isinstance(directory, dict) or not isinstance(directory.get("keys"), list):
         raise ValueError("Praxis file-auth directory is malformed")

@@ -25,7 +25,11 @@ multiturn.stack.praxis_image: registry.example.org/team/praxis@sha256:<built-ima
 multiturn.stack.simulator_itl_ms: 30
 ```
 
-Forge loads [`config.d/multiturn.yaml`](../config.d/multiturn.yaml) as the `multiturn` section. The default namespace is `praxis-multi-turn`. Set both `multiturn.namespace` and `multiturn.connection.endpoint` for another namespace. Prepare checks the ready Service endpoints, placement and images, mounted file-auth configuration, matching client credential, PVCs, and a read-only SQL query over verified TLS. The results PVC can be Pending until its first consumer. Each phase gets a fresh artifact directory with the same site overrides.
+Forge loads [`config.d/multiturn.yaml`](../config.d/multiturn.yaml) as the `multiturn` section. Set `multiturn.namespace` to select the deployment namespace. Prepare derives the HTTPS endpoint from the Praxis Service and that namespace. With the defaults, the base URL is `https://praxis.praxis-multi-turn.svc:8080`.
+
+The client reads its bearer token from the `token` key of `multiturn.connection.client_secret` (default `praxis-file-client`). Use `multiturn.connection.ca_configmap` to select the service CA ConfigMap (default `postgres-service-ca`). OpenShift injects the bundle under `service-ca.crt`. Both PostgreSQL and Praxis mount that key. When updating an existing site settings file, remove the `endpoint`, `client_secret_key` and `ca_key` overrides under `multiturn.connection`.
+
+Prepare checks the ready Service endpoints, placement and images, mounted file-auth configuration, matching client credential, PVCs, and a read-only SQL query over verified TLS. The results PVC can be Pending until its first consumer. Each phase gets a fresh artifact directory with the same site overrides.
 
 For a fresh application, select `multiturn.lifecycle: provision`. Provide an available PostgreSQL 18 and simulator image, a pullable source-built Praxis image and optionally the name of an existing image pull Secret. Provision creates the namespace as needed. Supply operator-provided storage classes in `multiturn.stack.postgres_storage_class` and `multiturn.stack.results_storage_class`, or precreate the corresponding claims. PostgreSQL needs an empty data volume at first initialization. The OpenShift service CA provides serving certificates. Credentials are generated at prepare time and submitted as Secret manifests on stdin with command output suppressed. No credential values belong in the settings file.
 
