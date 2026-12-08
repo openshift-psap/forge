@@ -27,19 +27,42 @@ def component_image(stack, component):
     return image
 
 
+def praxis_configmaps(namespace):
+    directory = Path(__file__).with_name("config")
+    policy = (directory / "api-key-policy.yaml").read_text(encoding="utf-8")
+    gateway = render_template(
+        "praxis.yaml.j2",
+        {"namespace": namespace, "praxis_port": PRAXIS_PORT},
+        templates_dir=directory,
+    )
+    return [
+        {
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {"name": name, "namespace": namespace},
+            "data": {filename: contents},
+        }
+        for name, filename, contents in (
+            ("praxis-file-policy", "api-key-policy.yaml", policy),
+            ("praxis-file-config", "praxis.yaml", gateway),
+        )
+    ]
+
+
 def render_group(group, namespace, connection, stack):
+    if group == "file-auth":
+        return praxis_configmaps(namespace)
     directory = Path(__file__).with_name("templates")
     template = f"{group}.yaml.j2"
     context = {
         "namespace": namespace,
         "stack": stack,
+        "image": component_image(stack, group),
         "praxis_service": PRAXIS_SERVICE,
         "praxis_port": PRAXIS_PORT,
         "connection": connection,
         "service_ca_key": SERVICE_CA_KEY,
     }
-    if group != "file-auth":
-        context["image"] = component_image(stack, group)
     objects = list(yaml.safe_load_all(render_template(template, context, templates_dir=directory)))
     # The provisioner owns these names, and waits for or verifies them by name.
     expected = {
@@ -49,7 +72,6 @@ def render_group(group, namespace, connection, stack):
             ("Pod", "postgres"),
         },
         "simulator": {("Deployment", "sim-llm"), ("Service", "sim-llm")},
-        "file-auth": {("ConfigMap", "praxis-file-policy"), ("ConfigMap", "praxis-file-config")},
         "praxis": {("Deployment", "praxis"), ("Service", PRAXIS_SERVICE)},
     }[group]
     seen = set()
@@ -75,10 +97,6 @@ def render_group(group, namespace, connection, stack):
             images = [c.get("image") for c in pod["containers"] if c["name"] == name]
             if images != [context["image"]]:
                 raise ValueError(f"{template} must use the configured image for container {name}")
-        if group == "file-auth":
-            key = "praxis.yaml" if identity[1] == "praxis-file-config" else "api-key-policy.yaml"
-            if not isinstance(obj.get("data", {}).get(key), str):
-                raise ValueError(f"{template} must provide {key}")
         seen.add(identity)
     if seen != expected:
         raise ValueError(f"Missing required resource in {template}")

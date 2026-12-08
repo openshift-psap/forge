@@ -108,6 +108,25 @@ def _lookup(obj):
 
 
 def _create(obj):
+    # Build single-file ConfigMaps from the exact payload shown by offline render.
+    if obj["kind"] == "ConfigMap" and len(obj.get("data", {})) == 1:
+        filename, contents = next(iter(obj["data"].items()))
+        metadata = obj["metadata"]
+        result = oc(
+            "create",
+            "configmap",
+            metadata["name"],
+            "-n",
+            metadata["namespace"],
+            f"--from-file={filename}=/dev/stdin",
+            "--dry-run=client",
+            "-o",
+            "json",
+            input_text=contents,
+            log_stdout=False,
+        )
+        obj = json.loads(result.stdout)
+        obj["metadata"].update(metadata)
     oc(
         "create",
         "-f",

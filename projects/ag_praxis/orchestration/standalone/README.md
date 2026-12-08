@@ -53,7 +53,12 @@ less public-manifests.yaml
 
 Pass the same option to `prepare` when ready. For repeated runs, keep the full image reference in `multiturn.stack.praxis.image`. The simulator and PostgreSQL images use `platform.sim.image` and `multiturn.stack.postgres.image`. PostgreSQL 18, the expected container entry points, and the existing Service and mount contracts are prerequisites. Reuse verifies the requested tag against the Pod specification or a selected digest against the image reference/runtime identity. A tag can move in a registry. Use a digest to reproduce a benchmark.
 
-The packaged [application templates](../../toolbox/multiturn_stack/templates) define the manifests shown by `render`. Generated credentials are submitted separately. To upgrade a retained gateway, roll it out through its owner, then use `prepare` in reuse mode with the new image.
+The [application templates](../../toolbox/multiturn_stack/templates) define the Kubernetes resources. Two configuration files supply the Praxis ConfigMaps:
+
+- [api-key-policy.yaml](../../toolbox/multiturn_stack/config/api-key-policy.yaml) is the static policy. Praxis mounts it from `praxis-file-policy` at `/etc/praxis/api-key-policy.yaml`. It reads the credential hashes from the separately mounted `praxis-file-directory` Secret.
+- [praxis.yaml.j2](../../toolbox/multiturn_stack/config/praxis.yaml.j2) renders the gateway configuration with the namespace and listener port. Praxis loads it from `praxis-file-config` at `/etc/praxis/config/praxis.yaml`. Its policy filter points to the mounted policy file via `config_path`.
+
+Offline `render` shows both payloads. Provision feeds the same contents to `oc create configmap --from-file` with a client-side dry run, then creates each missing ConfigMap with its Forge ownership label. Reuse checks the mounted files. Generated credentials are submitted separately. To upgrade a retained gateway, roll it out through its owner, then use `prepare` in reuse mode with the new image.
 
 ## Simulator settings
 
