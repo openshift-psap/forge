@@ -16,7 +16,7 @@ def main():
     """Prepare or retain the standalone application between benchmark runs."""
     env.init()
     run.init()
-    config.init(Path(__file__).parent / "standalone", apply_cluster_config=False)
+    config.init(Path(__file__).parent, apply_cluster_config=False)
 
 
 def deployment_options(command):
@@ -51,7 +51,7 @@ def selected_inputs(praxis_image, praxis_version, templates_dir):
     if templates_dir is not None:
         stack["templates_dir"] = templates_dir
     return dict(
-        namespace=get("test.namespace"), connection=get("multiturn.connection"), stack=stack
+        namespace=get("multiturn.namespace"), connection=get("multiturn.connection"), stack=stack
     )
 
 

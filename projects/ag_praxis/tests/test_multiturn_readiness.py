@@ -16,9 +16,7 @@ from projects.core.dsl.template import render_template
 @pytest.fixture
 def deployment(monkeypatch):
     project = Path(__file__).parents[1]
-    defaults = yaml.safe_load((project / "orchestration/standalone/config.yaml").read_text())[
-        "multiturn"
-    ]
+    defaults = yaml.safe_load((project / "orchestration/config.d/multiturn.yaml").read_text())
     defaults["stack"].update(
         praxis_node="worker-a",
         simulator_node="worker-b",
@@ -26,7 +24,7 @@ def deployment(monkeypatch):
         postgres_storage_class="local-pg",
         results_storage_class="local-results",
     )
-    namespace = "praxis-multi-turn"
+    namespace = defaults["namespace"]
     inputs = {
         "namespace": namespace,
         "connection": defaults["connection"],
