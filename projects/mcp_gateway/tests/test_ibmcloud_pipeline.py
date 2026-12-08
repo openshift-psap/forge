@@ -31,14 +31,7 @@ def test_ci_app_registers_the_shared_ibmcloud_commands(tmp_path, monkeypatch):
     assert cli.commands["ibmcloud-create"] is ibmcloud.create
     assert cli.commands["ibmcloud-destroy"] is ibmcloud.destroy
 
-    resolve_spec = resolver.call_args.kwargs["spec_resolver_func"]
-    ibm_resolver = Mock()
-    monkeypatch.setattr(ci_base, "resolve_ibmcloud_spec", ibm_resolver)
-    resolve_spec({"pipeline": "forge-full"})
-    ibm_resolver.assert_not_called()
-    cloud_spec = {"pipeline": ibmcloud.PIPELINE}
-    resolve_spec(cloud_spec)
-    ibm_resolver.assert_called_once_with(cloud_spec)
+    assert resolver.call_args.kwargs["spec_resolver_func"] is ibmcloud.resolve_spec
 
 
 def test_regular_workload_uses_the_default_config_initializer(tmp_path, monkeypatch):
