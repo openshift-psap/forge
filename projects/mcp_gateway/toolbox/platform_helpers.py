@@ -463,9 +463,7 @@ def patch_service_mesh_istio_version(
             new_text, n = _ISTIO_VERSION_RE.subn("", text)
         else:
             new_text, n = _ISTIO_VERSION_RE.subn(
-                lambda match: (
-                    f"{match.group('indent')}version: {version}{match.group('newline')}"
-                ),
+                lambda match: f"{match.group('indent')}version: {version}{match.group('newline')}",
                 text,
             )
         if n == 0 or new_text == text:
