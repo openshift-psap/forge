@@ -47,6 +47,8 @@ def test_render_uses_registry_port_literal_tag_and_selected_templates(tmp_path):
     meta = tmp_path / "artifacts/000__ci_metadata"
     meta.mkdir(parents=True)
     (meta / "variable_overrides.yaml").write_text(
+        "multiturn.namespace: custom-praxis\n"
+        "multiturn.connection.endpoint: https://praxis.custom-praxis.svc:8080\n"
         "multiturn.stack.praxis_node: a\nmultiturn.stack.simulator_node: b\n"
         "multiturn.stack.praxis_image: registry.example:5000/team/ai:old@sha256:" + "a" * 64 + "\n"
     )
@@ -78,6 +80,9 @@ def test_render_uses_registry_port_literal_tag_and_selected_templates(tmp_path):
         output = render(*flags)
         output.check_returncode()
         objects = list(yaml.safe_load_all(output.stdout))
+        assert objects[0]["kind"] == "Namespace"
+        assert objects[0]["metadata"]["name"] == "custom-praxis"
+        assert {obj["metadata"]["namespace"] for obj in objects[1:]} == {"custom-praxis"}
         containers = {
             obj["metadata"]["name"]: obj["spec"]["template"]["spec"]["containers"][0]
             for obj in objects

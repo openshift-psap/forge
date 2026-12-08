@@ -15,8 +15,8 @@ from projects.ag_praxis.toolbox.multiturn_stack import main
 
 @pytest.fixture
 def phase(monkeypatch):
-    config = Path(__file__).parents[1] / "orchestration/standalone/config.yaml"
-    defaults = yaml.safe_load(config.read_text())["multiturn"]
+    config = Path(__file__).parents[1] / "orchestration/config.d/multiturn.yaml"
+    defaults = yaml.safe_load(config.read_text())
     defaults["stack"].update(
         praxis_node="worker-a",
         simulator_node="worker-b",
@@ -25,7 +25,7 @@ def phase(monkeypatch):
         results_storage_class="local-results",
     )
     args = SimpleNamespace(
-        namespace="praxis-multi-turn", connection=defaults["connection"], stack=defaults["stack"]
+        namespace=defaults["namespace"], connection=defaults["connection"], stack=defaults["stack"]
     )
     args.stack["pull_secret"] = None
     objects, writes, classes = {}, [], []
