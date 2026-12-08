@@ -7,6 +7,15 @@ smoke_request_key: default
 benchmark_key: short
 job_name: null
 run_uuid: null # shared by all the tests of the job, generated when not set
+# Share the deployment between run_specs with the same model, deployment
+# profile and namespace: the first spec deploys, later specs reuse it, and
+# only the last spec of each group removes it. Off by default: per-workload
+# deployment isolation is the llm_d methodology (see
+# docs/benchmark-isolation.md). Enable it for multi-workload jobs that
+# deliberately want the rhaiis methodology (one deployment, N workloads).
+# Benchmarks carrying workloads.benchmarks.*.deployment_overrides never
+# share: their rendered manifest is their own.
+share_deployment_between_run_specs: false
 namespace: forge-llm-d
 kserve:
   dry_run: false

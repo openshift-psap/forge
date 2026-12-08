@@ -19,6 +19,7 @@ def run(
     smoke_pod_name: str | None = None,
     benchmark_job_name: str | None = None,
     cleanup_all_llm_d_resources: bool = False,
+    delete_inference_service: bool = True,
 ) -> int:
     """
     Clean up test resources including jobs, PVCs, and llminferenceservice.
@@ -29,6 +30,10 @@ def run(
         smoke_pod_name: Name of the smoke test pod (optional)
         benchmark_job_name: Name of the benchmark job (optional)
         cleanup_all_llm_d_resources: Clean up all llm_d labeled resources
+        delete_inference_service: Delete the inference service (and its Kueue
+            workloads and pods). False keeps the deployment for a later test
+            run reusing it; the smoke pod and benchmark resources are still
+            cleaned up.
     """
 
     execute_tasks(locals())
@@ -126,6 +131,9 @@ def delete_llm_d_labeled_resources(args, ctx):
     if not args.cleanup_all_llm_d_resources:
         return "Cleanup all llm_d resources disabled, skipping"
 
+    if not args.delete_inference_service:
+        return "Keeping the inference service for a later run, skipping labeled cleanup"
+
     _best_effort_delete(
         "llm_d jobs",
         "delete",
@@ -174,6 +182,12 @@ def delete_llm_d_labeled_resources(args, ctx):
 def delete_inference_service(args, ctx):
     """Delete the LLM inference service"""
 
+    if not args.delete_inference_service:
+        return (
+            f"Keeping llminferenceservice {args.inference_service_name} "
+            "for a later test run reusing it"
+        )
+
     result = oc(
         "delete",
         "llminferenceservice",
@@ -216,6 +230,9 @@ def delete_inference_service(args, ctx):
 def delete_workloads(args, ctx):
     """Delete Kueue workloads associated with the inference service"""
 
+    if not args.delete_inference_service:
+        return f"Keeping Kueue workloads of {args.inference_service_name} with the deployment"
+
     # Delete workloads that match the inference service name pattern
     result = oc(
         "delete",
@@ -255,6 +272,9 @@ def delete_workloads(args, ctx):
 @task
 def wait_for_workload_pods_deletion(args, ctx):
     """Wait for all llm-d workload pods to be deleted"""
+
+    if not args.delete_inference_service:
+        return f"Keeping the pods of {args.inference_service_name} with the deployment"
 
     # Show current pods in plain text with logs enabled
     shell.run(
