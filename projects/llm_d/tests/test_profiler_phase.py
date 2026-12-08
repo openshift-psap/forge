@@ -199,7 +199,7 @@ class _CopyResult:
 def _fake_phase_steps(
     monkeypatch: pytest.MonkeyPatch, trace_name: str, tmp_path: Path
 ) -> dict[str, object]:
-    """Stub out every phase step except the upload; capture the upload kwargs."""
+    """Stub out every phase step; the upload metadata is written for real."""
     trace = tmp_path / trace_name
     trace.touch()
 
@@ -218,7 +218,6 @@ def _fake_phase_steps(
         lambda: {"tensor_parallelism": 1},
     )
 
-    captured: dict[str, object] = {}
     benchmark_kwargs: dict[str, object] = {}
 
     def fake_benchmark(**kwargs):
@@ -226,47 +225,51 @@ def _fake_phase_steps(
 
     monkeypatch.setattr(profiler_phase, "run_guidellm_benchmark", fake_benchmark)
 
-    def fake_upload(traces, **kwargs):
-        captured.update(kwargs)
-        captured["_traces"] = list(traces)
-        return {"status": "success", "uploaded": len(traces)}
-
-    monkeypatch.setattr(
-        "projects.kserve.library.profiler_upload.upload_profiler_traces_to_s3", fake_upload
-    )
-    captured["_benchmark"] = benchmark_kwargs
+    captured: dict[str, object] = {"_benchmark": benchmark_kwargs}
     return captured
 
 
-def test_upload_receives_the_derived_gate_label(
+def _read_upload_metadata(tmp_path: Path) -> dict:
+    import yaml as yaml_lib
+
+    metadata_path = tmp_path / profiler_phase.UPLOAD_METADATA_FILENAME
+    assert metadata_path.is_file(), f"expected upload metadata at {metadata_path}"
+    return yaml_lib.safe_load(metadata_path.read_text(encoding="utf-8"))
+
+
+def test_metadata_receives_the_derived_gate_label(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The upload must match traces against the gate labels actually used,
+    """The upload metadata must carry the gate labels actually used,
     including the benchconf-derived label when profiler.labels is empty."""
     _init_project_config()
 
-    captured = _fake_phase_steps(monkeypatch, "trace_rank0_runisl1000_osl1000.json", tmp_path)
+    _fake_phase_steps(monkeypatch, "trace_rank0_runisl1000_osl1000.json", tmp_path)
 
     profiler_phase._run_profiler_phase(
         endpoint_url="http://endpoint", llmisvc_name="llm-d-test", namespace="test-ns"
     )
 
-    assert captured["profile_labels"] == ["isl1000_osl1000"]
+    metadata = _read_upload_metadata(tmp_path)
+    assert metadata["profile_labels"] == ["isl1000_osl1000"]
+    assert metadata["model_name"] == "openai/gpt-oss-120b"
+    assert metadata["tp_size"] == 1
 
 
-def test_upload_receives_explicit_labels_when_configured(
+def test_metadata_receives_explicit_labels_when_configured(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_project_config()
     core_config.project.set_config("profiler.labels", ["isl512_osl512"])
 
-    captured = _fake_phase_steps(monkeypatch, "trace_rank0_runisl512_osl512.json", tmp_path)
+    _fake_phase_steps(monkeypatch, "trace_rank0_runisl512_osl512.json", tmp_path)
 
     profiler_phase._run_profiler_phase(
         endpoint_url="http://endpoint", llmisvc_name="llm-d-test", namespace="test-ns"
     )
 
-    assert captured["profile_labels"] == ["isl512_osl512"]
+    metadata = _read_upload_metadata(tmp_path)
+    assert metadata["profile_labels"] == ["isl512_osl512"]
 
 
 def test_profiler_run_is_excluded_from_postprocessing(
@@ -300,28 +303,27 @@ def test_workload_completed_after_successful_phase(
     assert profiler_phase.workload_completed()
 
 
-def test_workload_not_completed_when_upload_fails(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """The model stays primed for the benchmark when only the upload fails."""
+def test_phase_does_not_upload_traces(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The test phase captures, it does not export: no S3 call from the phase,
+    and the captured traces stay in the artifacts for the post-test export."""
     _init_project_config()
 
-    _fake_phase_steps(monkeypatch, "trace_rank0_runisl1000_osl1000.json", tmp_path)
-
-    def failing_upload(_traces, **_kwargs):
-        return {"status": "failed", "error": "s3 down", "uploaded": 0}
+    def unexpected_upload(*_args, **_kwargs):
+        raise AssertionError("the profiler phase must not upload traces to S3")
 
     monkeypatch.setattr(
-        "projects.kserve.library.profiler_upload.upload_profiler_traces_to_s3", failing_upload
+        "projects.kserve.library.profiler_upload.upload_profiler_traces_to_s3",
+        unexpected_upload,
     )
 
-    with pytest.raises(RuntimeError, match="upload"):
-        profiler_phase._run_profiler_phase(
-            endpoint_url="http://endpoint", llmisvc_name="llm-d-test", namespace="test-ns"
-        )
+    trace_name = "trace_rank0_runisl1000_osl1000.json"
+    _fake_phase_steps(monkeypatch, trace_name, tmp_path)
 
-    # The workload ran; the upload failure must not un-prime the model.
-    assert profiler_phase.workload_completed()
+    profiler_phase._run_profiler_phase(
+        endpoint_url="http://endpoint", llmisvc_name="llm-d-test", namespace="test-ns"
+    )
+
+    assert (tmp_path / trace_name).is_file()
 
 
 def test_build_profiler_args_without_benchconf_uses_benchmark_args(
@@ -389,3 +391,99 @@ def test_workload_completed_resets_between_run_specs(
     # The stale True from the first run_spec must not survive: this run_spec's
     # model was never primed, so burn-in must still run.
     assert not profiler_phase.workload_completed()
+
+
+def _write_capture(tmp_path: Path, trace_name: str = "trace_rank0_runisl1000_osl1000.json") -> Path:
+    """Lay out a captured trace + upload metadata as the test phase writes them."""
+    traces_dir = tmp_path / "artifacts" / "traces"
+    traces_dir.mkdir(parents=True)
+    (traces_dir / trace_name).touch()
+    (traces_dir / profiler_phase.UPLOAD_METADATA_FILENAME).write_text(
+        yaml.safe_dump(
+            {
+                "model_name": "openai/gpt-oss-120b",
+                "accelerator": "H100",
+                "tp_size": 1,
+                "version": "vLLM-0.24.0",
+                "profile_labels": ["isl1000_osl1000"],
+                "s3_bucket": "psap-dashboard-data",
+                "s3_prefix": "pytorch-profiles/llm-d",
+                "vault": "psap-forge-dashboard-s3",
+                "credentials_file": "aws.credentials",
+            },
+            sort_keys=False,
+        )
+    )
+    return traces_dir
+
+
+def test_upload_captured_traces_is_a_noop_without_captures(tmp_path: Path) -> None:
+    _init_project_config()
+
+    # Must not raise and must not touch S3.
+    profiler_phase.upload_captured_traces(tmp_path)
+
+
+def test_upload_captured_traces_uploads_and_cleans_up(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_project_config()
+    traces_dir = _write_capture(tmp_path)
+    trace = traces_dir / "trace_rank0_runisl1000_osl1000.json"
+
+    uploaded: dict[str, object] = {}
+
+    def fake_upload(trace_files, **kwargs):
+        uploaded.update(kwargs)
+        uploaded["_traces"] = list(trace_files)
+        return {"status": "success", "uploaded": len(list(trace_files))}
+
+    monkeypatch.setattr(
+        "projects.kserve.library.profiler_upload.upload_profiler_traces_to_s3", fake_upload
+    )
+
+    profiler_phase.upload_captured_traces(tmp_path)
+
+    # The export uses the metadata captured by the test phase...
+    assert uploaded["model_name"] == "openai/gpt-oss-120b"
+    assert uploaded["profile_labels"] == ["isl1000_osl1000"]
+    assert uploaded["version"] == "vLLM-0.24.0"
+    assert uploaded["s3_prefix"] == "pytorch-profiles/llm-d"
+    assert [path.name for path in uploaded["_traces"]] == ["trace_rank0_runisl1000_osl1000.json"]
+    # ...and removes the local traces after the verified upload.
+    assert not trace.exists()
+    # The metadata stays for auditing.
+    assert (traces_dir / profiler_phase.UPLOAD_METADATA_FILENAME).is_file()
+
+
+def test_upload_captured_traces_failure_notifies_and_keeps_traces(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_project_config()
+    traces_dir = _write_capture(tmp_path)
+    trace = traces_dir / "trace_rank0_runisl1000_osl1000.json"
+
+    def failing_upload(_trace_files, **_kwargs):
+        return {"status": "failed", "error": "s3 down", "uploaded": 0}
+
+    monkeypatch.setattr(
+        "projects.kserve.library.profiler_upload.upload_profiler_traces_to_s3", failing_upload
+    )
+
+    with pytest.raises(RuntimeError, match="1 capture"):
+        profiler_phase.upload_captured_traces(tmp_path)
+
+    # The captured data survives the failed export.
+    assert trace.is_file()
+
+    notifications_dir = env.BASE_ARTIFACT_DIR / "000__ci_metadata" / "notifications"
+    assert (notifications_dir / "000__profiler-trace-upload-failed.txt").is_file()
+
+
+def test_upload_captured_traces_skips_metadata_without_traces(tmp_path: Path) -> None:
+    _init_project_config()
+    traces_dir = _write_capture(tmp_path)
+    (traces_dir / "trace_rank0_runisl1000_osl1000.json").unlink()
+
+    # Traces already gone (e.g. a previous export): skip, do not fail.
+    profiler_phase.upload_captured_traces(tmp_path)

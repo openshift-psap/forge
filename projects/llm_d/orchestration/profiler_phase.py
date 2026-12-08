@@ -2,12 +2,14 @@
 
 Runs the vLLM profiler against the deployed LLMInferenceService before the
 main benchmark: verify the env-injector prerequisites, open the profiler
-gate, drive a short GuideLLM run at the profiler rate, close the gate,
-transfer the rank-0 traces out of the pod, and upload them to S3.
+gate, drive a short GuideLLM run at the profiler rate, close the gate, and
+transfer the rank-0 traces out of the pod into the test artifacts.
 
-Mirrors the rhaiis profiler phase, on top of the shared kserve profiler
-toolbox. Failures are non-fatal: a notification file is created and the
-benchmark phase proceeds.
+The test phase only captures data: the S3 export of the captured traces
+runs from the CI entrypoint after the tests (upload_captured_traces), like
+the other post-test exports. Mirrors the rhaiis profiler phase, on top of
+the shared kserve profiler toolbox. Failures are non-fatal: a notification
+file is created and the benchmark phase proceeds.
 """
 
 from __future__ import annotations
@@ -259,7 +261,7 @@ def _run_profiler_phase(*, endpoint_url: str, llmisvc_name: str, namespace: str)
                     disable=True,
                 )
 
-        # The workload ran; a later trace-copy or upload failure must not
+        # The workload ran; a later trace-copy or metadata failure must not
         # un-prime the model for the benchmark (burn-in stays skipped).
         _profiler_workload_completed = True
 
@@ -272,45 +274,114 @@ def _run_profiler_phase(*, endpoint_url: str, llmisvc_name: str, namespace: str)
         )
         trace_files = [Path(path) for path in copy_result.copied_traces]
 
-    _upload_profiler_traces(profiler_cfg, trace_files, profile_labels=labels)
+    _write_upload_metadata(profiler_cfg, trace_files, profile_labels=labels)
 
 
-def _upload_profiler_traces(
+# Written next to the captured traces by the test phase; the post-test
+# export (upload_captured_traces) reads it back.
+UPLOAD_METADATA_FILENAME = "profiler_upload.yaml"
+
+
+def _write_upload_metadata(
     profiler_cfg: dict[str, Any],
     trace_files: list[Path],
     *,
     profile_labels: list[str],
 ) -> None:
-    from projects.kserve.library.profiler_upload import upload_profiler_traces_to_s3
+    """Persist what the post-test export needs to upload the captured traces.
 
+    The test phase captures data into the artifacts; the S3 export runs from
+    the CI entrypoint after the tests, so its parameters (model, labels, S3
+    destination, ...) must survive next to the traces — per run_spec, which
+    the post-test config no longer resolves.
+    """
     if not trace_files:
-        raise RuntimeError("No rank-0 profiler traces found to upload")
-
-    logger.info("Uploading %d rank-0 profiler trace files", len(trace_files))
+        raise RuntimeError("No rank-0 profiler traces captured to upload")
 
     deployment_profile = runtime_config.get_deployment_profile()
-    result = upload_profiler_traces_to_s3(
-        trace_files,
-        model_name=get_model_name(),
-        accelerator=profiler_cfg.get("accelerator") or "unknown",
-        tp_size=int(deployment_profile.get("tensor_parallelism", 1)),
-        version=profiler_cfg.get("version", ""),
-        profile_labels=profile_labels,
-        s3_bucket=profiler_cfg.get("s3_bucket", ""),
-        s3_prefix=profiler_cfg.get("s3_prefix", ""),
-        vault_name=profiler_cfg.get("vault", ""),
-        credentials_file=profiler_cfg.get("credentials_file", "aws.credentials"),
-        dry_run=config.project.get_config("caliper.export.dry_run", False),
+    metadata = {
+        "model_name": get_model_name(),
+        "accelerator": profiler_cfg.get("accelerator") or "unknown",
+        "tp_size": int(deployment_profile.get("tensor_parallelism", 1)),
+        "version": profiler_cfg.get("version", ""),
+        "profile_labels": profile_labels,
+        "s3_bucket": profiler_cfg.get("s3_bucket", ""),
+        "s3_prefix": profiler_cfg.get("s3_prefix", ""),
+        "vault": profiler_cfg.get("vault", ""),
+        "credentials_file": profiler_cfg.get("credentials_file", "aws.credentials"),
+    }
+    metadata_path = trace_files[0].parent / UPLOAD_METADATA_FILENAME
+    metadata_path.write_text(yaml.safe_dump(metadata, sort_keys=False))
+    logger.info("Wrote profiler upload metadata: %s", metadata_path)
+
+
+def upload_captured_traces(base_artifact_dir: Path) -> None:
+    """Upload the profiler traces captured by the test phase to S3.
+
+    Runs from the CI entrypoint after the tests: the test phase captures the
+    traces and their upload metadata into the artifacts, and the export
+    happens here with the other post-test exports (like the dashboard CSV
+    sync). Local traces are removed after a verified upload. No-op when no
+    traces were captured.
+    """
+    metadata_files = sorted(base_artifact_dir.rglob(UPLOAD_METADATA_FILENAME))
+    if not metadata_files:
+        return
+
+    from projects.core.library.ci import add_notification_file
+    from projects.kserve.library.profiler_upload import (
+        select_rank0_profiler_traces,
+        upload_profiler_traces_to_s3,
     )
-    logger.info("Profiler trace upload result: %s", result)
-    if result.get("status") != "success":
-        raise RuntimeError("Profiler trace upload did not complete successfully")
-    if not result.get("dry_run") and result.get("uploaded") != len(trace_files):
-        raise RuntimeError(
-            f"Profiler trace upload incomplete: {result.get('uploaded', 0)} "
-            f"of {len(trace_files)} files uploaded"
+
+    dry_run = config.project.get_config("caliper.export.dry_run", False)
+    failures = []
+
+    for metadata_path in metadata_files:
+        metadata = yaml.safe_load(metadata_path.read_text(encoding="utf-8"))
+        trace_files = select_rank0_profiler_traces(metadata_path.parent.iterdir())
+        if not trace_files:
+            logger.warning("No rank-0 traces left next to %s, skipping", metadata_path)
+            continue
+
+        logger.info("Uploading %d rank-0 profiler trace files", len(trace_files))
+        try:
+            result = upload_profiler_traces_to_s3(
+                trace_files,
+                model_name=metadata["model_name"],
+                accelerator=metadata["accelerator"],
+                tp_size=int(metadata["tp_size"]),
+                version=metadata["version"],
+                profile_labels=metadata["profile_labels"],
+                s3_bucket=metadata["s3_bucket"],
+                s3_prefix=metadata["s3_prefix"],
+                vault_name=metadata["vault"],
+                credentials_file=metadata["credentials_file"],
+                dry_run=dry_run,
+            )
+            logger.info("Profiler trace upload result: %s", result)
+            if result.get("status") != "success":
+                raise RuntimeError("Profiler trace upload did not complete successfully")
+            if not result.get("dry_run") and result.get("uploaded") != len(trace_files):
+                raise RuntimeError(
+                    f"Profiler trace upload incomplete: {result.get('uploaded', 0)} "
+                    f"of {len(trace_files)} files uploaded"
+                )
+            if not result.get("dry_run"):
+                for trace_file in trace_files:
+                    trace_file.unlink()
+                logger.info("Removed local profiler traces after verified S3 upload")
+        except Exception:
+            logger.exception("Profiler trace upload failed for %s", metadata_path)
+            failures.append(metadata_path)
+
+    if failures:
+        add_notification_file(
+            "profiler-trace-upload-failed",
+            "Uploading the captured profiler traces to S3 failed; the traces "
+            "remain in the test artifacts. See the CI log.",
         )
-    if not result.get("dry_run"):
-        for trace_file in trace_files:
-            trace_file.unlink()
-        logger.info("Removed local profiler traces after verified S3 upload")
+        raise RuntimeError(
+            f"Profiler trace upload failed for {len(failures)} capture(s): "
+            + ", ".join(str(path) for path in failures)
+        )
