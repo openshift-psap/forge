@@ -453,6 +453,30 @@ def _reensure_auth_caching(maas_cfg):
     )
 
 
+def _prepare_endpoint_state(ep_name, test_namespace, maas_cfg, model_name):
+    """Toggle praxis and (re-)register the model for an endpoint.
+
+    Skipped entirely when test.reuse_deployment is set: the deployment is
+    benchmarked exactly as the previous deploy left it, with no gateway
+    patch, no pod bump and no controller churn from re-registration.
+    """
+    if config.project.get_config("test.reuse_deployment"):
+        logger.info(
+            "Reusing the existing deployment: not toggling praxis nor registering the model"
+        )
+        return
+
+    _toggle_praxis_for_endpoint(ep_name, maas_cfg)
+
+    if not ep_name.startswith("maas"):
+        return
+
+    _register_maas_model(test_namespace, maas_cfg, model_name)
+    if ep_name == "maas/praxis":
+        _reensure_identity_metrics(maas_cfg)
+        _reensure_auth_caching(maas_cfg)
+
+
 def _test_endpoint(
     ep_name,
     ep_url,
@@ -500,13 +524,9 @@ def _test_endpoint(
                 logger.exception("Ignoring %s failure after primary test failure", description)
 
     try:
-        _toggle_praxis_for_endpoint(ep_name, maas_cfg)
+        _prepare_endpoint_state(ep_name, test_namespace, maas_cfg, model_name)
 
         if ep_name.startswith("maas"):
-            _register_maas_model(test_namespace, maas_cfg, model_name)
-            if ep_name == "maas/praxis":
-                _reensure_identity_metrics(maas_cfg)
-                _reensure_auth_caching(maas_cfg)
             maas_gateway_url, maas_curl_connect_to = _resolve_maas_gateway_url()
             llmisvc_name = maas_cfg["llmisvc_name"]
             subscription_name = f"{test_namespace}-{llmisvc_name}-subscription"
@@ -735,17 +755,83 @@ def _validate_benchmark_rates():
             )
 
 
+def _ensure_existing_sim_ready(test_namespace, llmisvc_name):
+    """Verify that an existing sim LLMInferenceService is Ready (read-only)."""
+    from projects.core.dsl.utils.k8s import oc_get_json
+
+    llmisvc = oc_get_json(
+        "llminferenceservice", name=llmisvc_name, namespace=test_namespace, ignore_not_found=True
+    )
+    if llmisvc is None:
+        raise RuntimeError(
+            f"LLMInferenceService {llmisvc_name} does not exist in {test_namespace}, "
+            "but test.reuse_deployment is set: forge will not deploy it. "
+            "Deploy it first (cli.py deploy) or unset test.reuse_deployment."
+        )
+
+    conditions = llmisvc.get("status", {}).get("conditions", [])
+    ready = next((c for c in conditions if c.get("type") == "Ready"), None)
+    if ready is None or ready.get("status") != "True":
+        raise RuntimeError(
+            f"LLMInferenceService {llmisvc_name} in {test_namespace} is not Ready "
+            "(test.reuse_deployment is set: forge will not redeploy or restart it). "
+            "Wait for it to become Ready, or redeploy it with cli.py deploy."
+        )
+
+    return llmisvc
+
+
+def _reuse_maas_sim_endpoint(test_namespace, maas_cfg):
+    """Resolve the SVC endpoint of an existing MaaS sim, without deploying."""
+    llmisvc_name = maas_cfg["llmisvc_name"]
+    _ensure_existing_sim_ready(test_namespace, llmisvc_name)
+
+    svc_endpoint = (
+        f"https://{llmisvc_name}-kserve-workload-svc.{test_namespace}.svc.cluster.local:8000"
+    )
+    logger.info("Reusing existing MaaS sim %s: %s", llmisvc_name, svc_endpoint)
+    return svc_endpoint
+
+
+def _reuse_gw_sim_endpoint(test_namespace):
+    """Resolve the gateway endpoint of an existing GW sim, without deploying."""
+    from projects.kserve.toolbox.deploy_llmisvc.main import try_resolve_endpoint_url
+
+    gw_cfg = config.project.get_config("platform.default_gateway")
+    llmisvc_name = gw_cfg["llmisvc_name"]
+    _ensure_existing_sim_ready(test_namespace, llmisvc_name)
+
+    endpoint_url = try_resolve_endpoint_url(
+        namespace=test_namespace,
+        inference_service_name=llmisvc_name,
+        gateway_status_address_name=gw_cfg["status_address_name"],
+    )
+    if endpoint_url is None:
+        raise RuntimeError(
+            f"Could not resolve the endpoint of the existing GW sim {llmisvc_name} in "
+            f"{test_namespace} (no address '{gw_cfg['status_address_name']}' in its status). "
+            "Check the gateway, or redeploy with cli.py deploy gw."
+        )
+
+    logger.info("Reusing existing GW sim %s: %s", llmisvc_name, endpoint_url)
+    return endpoint_url
+
+
 def _prepare_test_endpoints(test_namespace, maas_cfg):
     """Deploy sim(s), resolve gateway(s), and build endpoint list."""
     selected = config.project.get_config("test.endpoints")
     has_maas = any(ep.startswith("maas") for ep in selected)
+    reuse_deployment = config.project.get_config("test.reuse_deployment")
 
     model_name = config.project.get_config("platform.sim.model_name")
     endpoint_map = {}
     maas_endpoint = None
 
     if has_maas or "svc" in selected:
-        svc_endpoint = _deploy_maas_sim(test_namespace, maas_cfg)
+        if reuse_deployment:
+            svc_endpoint = _reuse_maas_sim_endpoint(test_namespace, maas_cfg)
+        else:
+            svc_endpoint = _deploy_maas_sim(test_namespace, maas_cfg)
         endpoint_map["svc"] = (svc_endpoint, None)
         logger.info("SVC endpoint: %s", svc_endpoint)
 
@@ -759,7 +845,10 @@ def _prepare_test_endpoints(test_namespace, maas_cfg):
         endpoint_map["maas/praxis"] = (maas_endpoint, None)
 
     if "gw" in selected:
-        gw_endpoint = _deploy_gw_sim(test_namespace)
+        if reuse_deployment:
+            gw_endpoint = _reuse_gw_sim_endpoint(test_namespace)
+        else:
+            gw_endpoint = _deploy_gw_sim(test_namespace)
         endpoint_map["gw"] = (gw_endpoint, None)
 
         if "svc" in selected and "svc" not in endpoint_map:
@@ -1001,7 +1090,12 @@ def _run_cleanup(test_namespace, maas_cfg, primary_exc):
                 if primary_exc is None:
                     finalizer_exc = finalizer_exc or sys.exc_info()
 
-    if not config.project.get_config("test.skip_cleanup"):
+    # reuse_deployment implies skip_cleanup: the deployment was created by a
+    # previous run and must outlive this one
+    skip_cleanup = config.project.get_config("test.skip_cleanup") or config.project.get_config(
+        "test.reuse_deployment"
+    )
+    if not skip_cleanup:
         if has_maas or "svc" in selected:
             _safe_finalizer(
                 "cleaning up MaaS sim",
