@@ -105,6 +105,7 @@ def run(
     ingress_namespace: str = "openshift-ingress",
     tenant_namespace: str = "models-as-a-service",
     tenant_name: str = "default-tenant",
+    aigateway_name: str = "default-aigateway",
     kuadrant_namespace: str = "kuadrant-system",
     gateway_name: str = "maas-default-gateway",
     applications_namespace: str = "redhat-ods-applications",
@@ -114,9 +115,9 @@ def run(
 
     Covers the payload-processing deployments, the MaaS gateway, and the kuadrant
     auth/ratelimiting backends (authorino, limitador), plus the MaaS control-plane
-    (maas-controller, maas-api), the MaasTenantConfig, the AuthPolicies/AuthConfigs,
-    and the effective ExtProc circuit-breaker limits and kuadrant wasm shim service
-    settings from the gateway's live Envoy config.
+    (maas-controller, maas-api), the MaasTenantConfig, the AIGateway, the
+    AuthPolicies/AuthConfigs, and the effective ExtProc circuit-breaker limits and
+    kuadrant wasm shim service settings from the gateway's live Envoy config.
     The final task condenses the observed praxis configuration into
     artifacts/praxis_state_summary.json (ext_proc budget, identity-metrics flag,
     wasm shim services, authorino settings, control-plane images) -- the input of
@@ -130,6 +131,7 @@ def run(
         ingress_namespace: Namespace where the gateway and payload-processing deployments live.
         tenant_namespace: Namespace of the MaasTenantConfig resource.
         tenant_name: Name of the MaasTenantConfig resource.
+        aigateway_name: Name of the cluster-scoped AIGateway resource.
         kuadrant_namespace: Namespace where the authorino and limitador deployments live.
         gateway_name: Name of the MaaS Gateway resource.
         applications_namespace: Namespace of the maas-controller deployment.
@@ -441,6 +443,40 @@ def capture_maas_tenant_config(args, ctx):
             args.tenant_namespace,
         )
     )
+    return "; ".join(results)
+
+
+@task
+def capture_aigateway(args, ctx):
+    """Capture the cluster-scoped AIGateway resource.
+
+    The AIGateway owns the maas-controller Deployment and records the module
+    releases of the installed RHOAI version in its status -- the provenance
+    anchor tying the captured control-plane images to the platform version
+    (the RHOAI version annotation and status.releases are only visible here).
+    No credentials in an AIGateway, safe for artifacts.
+    """
+    artifacts = args.artifact_dir / "artifacts"
+    artifacts.mkdir(parents=True, exist_ok=True)
+
+    results = [
+        _capture(
+            "AIGateway yaml",
+            artifacts / "aigateway.yaml",
+            "get",
+            "aigateway",
+            args.aigateway_name,
+            "-o",
+            "yaml",
+        ),
+        _capture(
+            "AIGateway describe",
+            artifacts / "aigateway_describe.txt",
+            "describe",
+            "aigateway",
+            args.aigateway_name,
+        ),
+    ]
     return "; ".join(results)
 
 
