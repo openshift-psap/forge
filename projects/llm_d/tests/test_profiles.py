@@ -363,13 +363,17 @@ def test_test_matrix_continues_after_a_failed_entry(monkeypatch: pytest.MonkeyPa
     _init_project_config()
     run_specs = [
         SimpleNamespace(
+            model_name="openai/gpt-oss-120b",
             deployment_profile_name="distributed-default",
             benchmark_key="multi-turn",
+            namespace="forge-llm-d",
             artifact_dirname="failed-entry",
         ),
         SimpleNamespace(
+            model_name="openai/gpt-oss-120b",
             deployment_profile_name="precise-prefix-cache",
             benchmark_key="multi-turn",
+            namespace="forge-llm-d",
             artifact_dirname="next-entry",
         ),
     ]
@@ -382,7 +386,7 @@ def test_test_matrix_continues_after_a_failed_entry(monkeypatch: pytest.MonkeyPa
         lambda _run_spec: nullcontext(),
     )
 
-    def _test_entry() -> int:
+    def _test_entry(**kwargs) -> int:
         calls.append("run")
         if len(calls) == 1:
             raise RuntimeError("expected test failure")
