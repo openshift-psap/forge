@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import gzip
 import json
 import logging
 from dataclasses import dataclass
@@ -37,8 +39,13 @@ EXTPROC_VERIFIED_FIELDS = ("max_requests", "max_pending_requests", "max_connecti
 # auth/ratelimit hop settings (endpoint, failureMode, timeout). Shared with
 # enable_maas_praxis, which sets the auth-service timeout through the kuadrant
 # operator's AUTH_SERVICE_TIMEOUT env var and verifies it.
+# Since rhcl-operator 1.5, the operator wraps that JSON string in a
+# {"data": "<base64 gzip>", "encoding": "gzip+base64"} envelope -- the plain
+# form is still emitted by earlier versions (see _decode_wasm_shim_config).
 WASM_SHIM_AUTH_SERVICE = "auth-service"
 WASM_SHIM_CONFIG_PREFIX = '{"actionSets":'
+WASM_SHIM_WRAPPER_PREFIX = '{"data":'
+WASM_SHIM_WRAPPER_ENCODING = "gzip+base64"
 
 
 @dataclass(frozen=True)
@@ -645,13 +652,51 @@ def fetch_gateway_config_dump(
         ) from exc
 
 
+def _decode_wasm_shim_config(text: str) -> dict | None:
+    """The parsed shim configuration carried by this string, None if it isn't one.
+
+    Two formats exist, both emitted as the EnvoyFilter/configuration "value":
+    - plain JSON: {"actionSets":..., "services":...} (pre-rhcl-operator-1.5)
+    - a compression envelope: {"data": "<base64 gzip>", "encoding": "gzip+base64",
+      "maxDecompressedBytes": N} whose decompressed payload is the plain JSON
+      (rhcl-operator 1.5+)
+
+    Returns the parsed document when it carries a "services" mapping, None
+    otherwise (including on any decode failure).
+    """
+    try:
+        config = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+
+    if not isinstance(config, dict):
+        return None
+
+    if config.get("encoding") == WASM_SHIM_WRAPPER_ENCODING:
+        payload = config.get("data")
+        if not isinstance(payload, str):
+            return None
+        try:
+            config = json.loads(gzip.decompress(base64.b64decode(payload)))
+        except (OSError, ValueError):  # bad base64 / bad gzip / bad inner JSON
+            return None
+        if not isinstance(config, dict):
+            return None
+
+    if isinstance(config.get("services"), dict):
+        return config
+    return None
+
+
 def extract_wasm_shim_services(document: dict) -> dict | None:
     """The kuadrant wasm shim's "services" config from an EnvoyFilter spec or config_dump.
 
-    The shim configuration is a compact JSON string ({"actionSets":...}) embedded
-    in both the EnvoyFilter CR and the gateway's live listener config. This walks
-    every string, parses the shim config and returns its "services" mapping
-    (service name -> {endpoint, failureMode, timeout, type}); None when absent.
+    The shim configuration is a compact JSON string -- plain, or gzip+base64
+    wrapped since rhcl-operator 1.5 (see _decode_wasm_shim_config) -- embedded
+    in both the EnvoyFilter CR and the gateway's live listener config. This
+    walks every string, parses the shim config and returns its "services"
+    mapping (service name -> {endpoint, failureMode, timeout, type}); None when
+    absent.
 
     Walking by content instead of a fixed path keeps this working across
     EnvoyFilter layout changes (configPatches indices, typed_config nesting).
@@ -663,15 +708,14 @@ def extract_wasm_shim_services(document: dict) -> dict | None:
         if found is not None:
             return
         if isinstance(node, str):
-            if not node.startswith(WASM_SHIM_CONFIG_PREFIX):
+            if not (
+                node.startswith(WASM_SHIM_CONFIG_PREFIX)
+                or node.startswith(WASM_SHIM_WRAPPER_PREFIX)
+            ):
                 return
-            try:
-                config = json.loads(node)
-            except json.JSONDecodeError:
-                return
-            services = config.get("services")
-            if isinstance(services, dict):
-                found = services
+            config = _decode_wasm_shim_config(node)
+            if config is not None:
+                found = config["services"]
             return
         if isinstance(node, dict):
             for value in node.values():
