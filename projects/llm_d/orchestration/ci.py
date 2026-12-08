@@ -153,18 +153,33 @@ def test(ctx) -> int:
 
     max_exit_code = run_all_tests(stop_on_error=False)
 
-    test_failed = max_exit_code != 0
-    failure_message = f"Tests completed with exit code {max_exit_code}" if test_failed else None
+    hard_failed = max_exit_code != 0
+    failure_message = f"Tests completed with exit code {max_exit_code}" if hard_failed else None
+
+    # Soft failures recorded as *-failed notification files (e.g. the
+    # profiler phase) fail the run without discarding its results, matching
+    # the rhaiis warning semantics: post-processing still runs and the
+    # dashboard CSV is still synced, but the job exits red.
+    test_warnings = ci_lib.get_failure_notification_names()
+    warning_message = None
+    if test_warnings:
+        warning_message = f"Test completed with {len(test_warnings)} warning(s): " + "; ".join(
+            test_warnings
+        )
+        logger.warning(warning_message)
+        if not hard_failed:
+            max_exit_code = 1
 
     exit_msg = None
     # Run post-processing once after all tests
     try:
-        if test_failed and failure_message:
+        if hard_failed:
             outcome = TestPhaseOutcome("FAILED", failure_message)
-        elif max_exit_code == 0:
-            outcome = TestPhaseOutcome("SUCCESS")
         else:
-            outcome = TestPhaseOutcome("FAILED", f"exit_code={max_exit_code}")
+            # A warning-only failure still produced valid benchmark data: the
+            # post-processing outcome stays a success so the KPI and MLflow
+            # exports are not marked as test-failed.
+            outcome = TestPhaseOutcome("SUCCESS", warning_message)
 
         status = run_postprocess_after_test(env.BASE_ARTIFACT_DIR, test_outcome=outcome)
 
@@ -178,8 +193,9 @@ def test(ctx) -> int:
         # outcome, the captured traces are valid data.
         profiler_phase.upload_captured_traces(env.BASE_ARTIFACT_DIR)
 
-        # Only results of fully successful test runs go to the dashboard
-        if max_exit_code == 0 and dashboard_csv.is_enabled():
+        # Only results of test runs that did not hard-fail go to the
+        # dashboard: a warning-only failure still produced valid data.
+        if not hard_failed and dashboard_csv.is_enabled():
             _sync_dashboard_csv()
 
     except Exception as e:
@@ -194,7 +210,10 @@ def test(ctx) -> int:
     return (
         max_exit_code,
         ExitCategory.TEST_FAILURE,
-        exit_msg or f"Tests failed with exit code {max_exit_code}",
+        exit_msg
+        or failure_message
+        or warning_message
+        or f"Tests failed with exit code {max_exit_code}",
     )
 
 
