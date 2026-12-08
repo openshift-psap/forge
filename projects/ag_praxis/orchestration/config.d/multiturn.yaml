@@ -7,14 +7,9 @@ connection:
   ca_configmap: postgres-service-ca
   results_pvc: benchmark-results
 stack:
-  # Optional trusted directory containing the four reviewed *.yaml.j2 files.
-  templates_dir: null
-  praxis_node: null
-  simulator_node: null
   praxis_image: null
-  pull_secret: null
   simulator_image: ghcr.io/llm-d/llm-d-inference-sim@sha256:5d90a6ffcc08694a24ce4df8202741fefb069ce0bacc6ab8251f5522888b7c2e
-  postgres_image: registry.redhat.io/rhel10/postgresql-18@sha256:1e1a140e30591ec84aa0d5953e1953dd1669025994e45241f5bf435c76c3b557
+  postgres_image: quay.io/sclorg/postgresql-18-c10s@sha256:4ed0ea7bc926897b096c542e1010d20ef5c77486b32f4819232121bf9287d9f4
   postgres_storage_class: null
   results_storage_class: null
   postgres_storage_size: 20Gi

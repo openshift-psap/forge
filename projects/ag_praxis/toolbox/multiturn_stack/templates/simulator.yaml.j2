@@ -18,7 +18,6 @@ spec:
         app.kubernetes.io/managed-by: forge
         app: sim-llm
     spec:
-      nodeSelector: {kubernetes.io/hostname: {{ stack.simulator_node | tojson }}}
       containers:
         - name: sim
           image: {{ stack.simulator_image | tojson }}

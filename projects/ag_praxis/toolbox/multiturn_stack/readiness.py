@@ -7,7 +7,6 @@ import yaml
 
 from projects.core.dsl.utils.k8s import oc, oc_get_json
 
-from .manifest_checks import matches_declared_fields
 from .templates import CLIENT_TOKEN_KEY, PRAXIS_PORT, PRAXIS_SERVICE, SERVICE_CA_KEY, render_group
 
 
@@ -19,7 +18,7 @@ def _mounted_yaml(args, path):
         raise ValueError(f"Malformed YAML in {path}") from None
 
 
-def _backend(namespace, service, port, node, container, image):
+def _backend(namespace, service, port, container, image):
     svc = oc_get_json("service", name=service, namespace=namespace)
     if not any(p["port"] == port for p in svc["spec"]["ports"]):
         raise ValueError(f"Service/{service} must expose port {port}")
@@ -38,8 +37,10 @@ def _backend(namespace, service, port, node, container, image):
     name, uid = endpoints.pop()
     pod = oc_get_json("pod", name=name, namespace=namespace)
     status = next(c for c in pod["status"]["containerStatuses"] if c["name"] == container)
-    if pod["metadata"]["uid"] != uid or pod["spec"]["nodeName"] != node or not status["ready"]:
-        raise ValueError(f"Expected ready {container} container on {node}")
+    if pod["metadata"]["uid"] != uid or not status["ready"]:
+        raise ValueError(
+            f"Expected ready {container} container on endpoint Pod/{name} with UID {uid}"
+        )
     spec = next(c for c in pod["spec"]["containers"] if c["name"] == container)
     # Older Phase 1 Pods requested a tag. Compare their resolved digest as well.
     if spec["image"] != image and status["imageID"].removeprefix("docker-pullable://") != image:
@@ -48,19 +49,8 @@ def _backend(namespace, service, port, node, container, image):
 
 
 def verify_stack(namespace: str, connection: dict, stack: dict):
-    if stack.get("templates_dir"):
-        for group in ("postgres", "simulator", "file-auth", "praxis"):
-            for wanted in render_group(group, namespace, connection, stack):
-                kind, name = wanted["kind"], wanted["metadata"]["name"]
-                actual = oc_get_json(kind, name=name, namespace=namespace)
-                if not matches_declared_fields(wanted, actual):
-                    raise ValueError(f"Live {kind}/{name} differs from the selected templates")
-    pg = _backend(
-        namespace, "postgres", 5432, stack["praxis_node"], "postgres", stack["postgres_image"]
-    )
-    simulator = _backend(
-        namespace, "sim-llm", 8000, stack["simulator_node"], "sim", stack["simulator_image"]
-    )
+    pg = _backend(namespace, "postgres", 5432, "postgres", stack["postgres_image"])
+    simulator = _backend(namespace, "sim-llm", 8000, "sim", stack["simulator_image"])
     args = next(c for c in simulator["spec"]["containers"] if c["name"] == "sim")["args"]
     if f"--model={connection['model']}" not in args:
         raise ValueError("The selected simulator does not serve the requested benchmark model")
@@ -68,14 +58,7 @@ def verify_stack(namespace: str, connection: dict, stack: dict):
     actual_itl = [arg for arg in args if arg.startswith("--inter-token-latency=")]
     if actual_itl != [expected_itl]:
         raise ValueError(f"Simulator Pod must specify {expected_itl} for this deployment")
-    gateway = _backend(
-        namespace,
-        PRAXIS_SERVICE,
-        PRAXIS_PORT,
-        stack["praxis_node"],
-        "praxis",
-        stack["praxis_image"],
-    )
+    gateway = _backend(namespace, PRAXIS_SERVICE, PRAXIS_PORT, "praxis", stack["praxis_image"])
     if pg["metadata"]["name"] != "postgres" or not any(
         v.get("persistentVolumeClaim", {}).get("claimName") == "postgres-data"
         for v in pg["spec"]["volumes"]

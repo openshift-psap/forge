@@ -15,7 +15,6 @@ def test_prepare_reuse_stops_on_failed_service_lookup(tmp_path):
     meta = tmp_path / "run/000__ci_metadata"
     meta.mkdir(parents=True)
     (meta / "variable_overrides.yaml").write_text(
-        "multiturn.stack.praxis_node: worker-a\nmultiturn.stack.simulator_node: worker-b\n"
         "multiturn.stack.praxis_image: example.org/praxis:test\n"
     )
     calls = tmp_path / "calls"
@@ -36,20 +35,13 @@ def test_prepare_reuse_stops_on_failed_service_lookup(tmp_path):
     assert yaml.safe_load((meta / "exit_status.yaml").read_text())["records"][0]["return_code"] != 0
 
 
-def test_render_uses_registry_port_literal_tag_and_selected_templates(tmp_path):
-    import shutil
-
+def test_render_uses_registry_port_literal_tag_and_packaged_templates(tmp_path):
     root = Path(__file__).resolve().parents[3]
-    directory = tmp_path / "site"
-    shutil.copytree(root / "projects/ag_praxis/toolbox/multiturn_stack/templates", directory)
-    template = directory / "simulator.yaml.j2"
-    template.write_text(template.read_text().replace("--max-num-seqs=2048", "--max-num-seqs=1024"))
     meta = tmp_path / "artifacts/000__ci_metadata"
     meta.mkdir(parents=True)
     (meta / "variable_overrides.yaml").write_text(
         "multiturn.namespace: custom-praxis\n"
         "multiturn.connection.ca_configmap: custom-service-ca\n"
-        "multiturn.stack.praxis_node: a\nmultiturn.stack.simulator_node: b\n"
         "multiturn.stack.praxis_image: registry.example:5000/team/ai:old@sha256:" + "a" * 64 + "\n"
     )
     cmd = [
@@ -57,8 +49,6 @@ def test_render_uses_registry_port_literal_tag_and_selected_templates(tmp_path):
         "-m",
         "projects.ag_praxis.orchestration.standalone_cli",
         "render",
-        "--templates-dir",
-        str(directory),
     ]
 
     def render(*flags):
@@ -101,11 +91,13 @@ def test_render_uses_registry_port_literal_tag_and_selected_templates(tmp_path):
                 "items": [{"key": "service-ca.crt", "path": ca_path}],
             }
         assert containers["praxis"]["image"] == expected
-        assert "--max-num-seqs=1024" in containers["sim-llm"]["args"]
-        assert all(obj["kind"] != "Secret" for obj in objects)
+        assert "--max-num-seqs=2048" in containers["sim-llm"]["args"]
+        for obj in objects:
+            assert obj["kind"] != "Secret"
+            if obj["kind"] in ("Pod", "Deployment"):
+                pod = obj if obj["kind"] == "Pod" else obj["spec"]["template"]
+                assert {"nodeSelector", "nodeName", "imagePullSecrets"}.isdisjoint(pod["spec"])
     assert render("--praxis-version", "v1", "--praxis-image", "r/a:v2").returncode != 0
     assert render("--praxis-version", "not a tag").returncode != 0
-    template.write_text(
-        template.read_text().replace("namespace: {{ namespace | tojson }}", "namespace: other")
-    )
-    assert render("--praxis-version", "v1").returncode != 0
+    removed = render("--templates-dir", str(tmp_path))
+    assert removed.returncode == 2 and "--templates-dir" in removed.stderr

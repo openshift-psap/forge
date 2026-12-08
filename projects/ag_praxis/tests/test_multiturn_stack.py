@@ -18,8 +18,6 @@ def phase(monkeypatch):
     config = Path(__file__).parents[1] / "orchestration/config.d/multiturn.yaml"
     defaults = yaml.safe_load(config.read_text())
     defaults["stack"].update(
-        praxis_node="worker-a",
-        simulator_node="worker-b",
         praxis_image="example.org/praxis:test",
         postgres_storage_class="local-pg",
         results_storage_class="local-results",
@@ -27,7 +25,6 @@ def phase(monkeypatch):
     args = SimpleNamespace(
         namespace=defaults["namespace"], connection=defaults["connection"], stack=defaults["stack"]
     )
-    args.stack["pull_secret"] = None
     objects, writes, classes = {}, [], []
 
     def get(kind, *, name, namespace, ignore_not_found, handled_secretly):
@@ -172,25 +169,9 @@ def test_standalone_cleanup_retains_stack_without_invoking_oc(tmp_path):
     assert not sentinel.exists()
 
 
-def test_provision_creates_custom_gateway_and_rejects_image_conflict_before_writes(phase, tmp_path):
-    import shutil
-
-    stack = phase.args.stack
-    directory = tmp_path / "templates"
-    shutil.copytree(Path(main.__file__).with_name("templates"), directory)
-    stack.update(templates_dir=str(directory), praxis_image="example.org/team/praxis:new-build")
-    path = directory / "praxis.yaml.j2"
-    custom = path.read_text().replace("memory: 2Gi", "memory: 3Gi")
-    path.write_text(custom.replace("{{ stack.praxis_image | tojson }}", "example.org/ignored:old"))
-    with pytest.raises(ValueError, match="configured image"):
-        main._provision(**vars(phase.args))
-    assert not phase.writes
-    path.write_text(custom.replace("port: {{ praxis_port }}", "port: 9443"))
-    with pytest.raises(ValueError, match="Service/praxis must expose port 8080"):
-        main._provision(**vars(phase.args))
-    assert not phase.writes
-    path.write_text(custom)
+def test_provision_uses_selected_gateway_image(phase):
+    image = "example.org/team/praxis:new-build"
+    phase.args.stack["praxis_image"] = image
     main._provision(**vars(phase.args))
     gateway = phase.objects["Deployment", "praxis"]["spec"]["template"]["spec"]["containers"][0]
-    assert gateway["image"] == stack["praxis_image"]
-    assert gateway["resources"]["limits"]["memory"] == "3Gi"
+    assert gateway["image"] == image

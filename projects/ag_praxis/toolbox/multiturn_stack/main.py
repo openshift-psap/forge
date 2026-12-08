@@ -43,13 +43,7 @@ def _claims(namespace, connection, stack):
 
 
 def validate_settings(stack):
-    for name in (
-        "praxis_node",
-        "simulator_node",
-        "praxis_image",
-        "postgres_image",
-        "simulator_image",
-    ):
+    for name in ("praxis_image", "postgres_image", "simulator_image"):
         if not isinstance(stack[name], str) or not stack[name].strip():
             raise ValueError(f"Set multiturn.stack.{name} before prepare")
     latency = stack["simulator_itl_ms"]
@@ -71,7 +65,6 @@ def render_stack(*, namespace, connection, stack):
         "praxis-db",
         "praxis-serving-cert",
         "postgres-serving-cert",
-        stack.get("pull_secret"),
     ):
         raise ValueError("Client Secret name conflicts with another operand Secret")
     objects = [{"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": namespace}}]
@@ -255,16 +248,6 @@ def _provision(namespace, connection, stack):
     if objects[0] in missing:
         _create(objects[0])
         missing.remove(objects[0])
-    pull_secret = stack.get("pull_secret")
-    if pull_secret:
-        pull = _get_secret(namespace, pull_secret)
-        if not pull or pull.get("type") not in (
-            "kubernetes.io/dockerconfigjson",
-            "kubernetes.io/dockercfg",
-        ):
-            raise ValueError(
-                f"Provide registry pull Secret/{pull_secret} in {namespace}, then repeat prepare"
-            )
     _setup_secrets(namespace, connection, running)
     pending_gateway = None
     for obj in missing:

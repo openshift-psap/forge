@@ -20,11 +20,6 @@ def main():
 
 
 def deployment_options(command):
-    command = click.option(
-        "--templates-dir",
-        type=click.Path(exists=True, file_okay=False, resolve_path=True),
-        help="Use a reviewed directory containing the four application templates.",
-    )(command)
     command = click.option("--praxis-image", help="Full pullable Praxis image, by tag or digest.")(
         command
     )
@@ -33,7 +28,7 @@ def deployment_options(command):
     )(command)
 
 
-def selected_inputs(praxis_image, praxis_version, templates_dir):
+def selected_inputs(praxis_image, praxis_version):
     get = config.project.get_config
     stack = dict(get("multiturn.stack"))
     if praxis_image is not None and praxis_version is not None:
@@ -48,8 +43,6 @@ def selected_inputs(praxis_image, praxis_version, templates_dir):
         praxis_image = f"{path}{slash}{last.split(':', 1)[0]}:{praxis_version}"
     if praxis_image is not None:
         stack["praxis_image"] = praxis_image
-    if templates_dir is not None:
-        stack["templates_dir"] = templates_dir
     return dict(
         namespace=get("multiturn.namespace"), connection=get("multiturn.connection"), stack=stack
     )
@@ -58,21 +51,19 @@ def selected_inputs(praxis_image, praxis_version, templates_dir):
 @main.command()
 @deployment_options
 @ci.safe_ci_entrypoint
-def prepare(praxis_image, praxis_version, templates_dir):
+def prepare(praxis_image, praxis_version):
     """Verify the existing stack, or provision missing application resources."""
     multiturn_stack.prepare(
-        **selected_inputs(praxis_image, praxis_version, templates_dir),
+        **selected_inputs(praxis_image, praxis_version),
         lifecycle=config.project.get_config("multiturn.lifecycle"),
     )
 
 
 @main.command()
 @deployment_options
-def render(praxis_image, praxis_version, templates_dir):
+def render(praxis_image, praxis_version):
     """Print the public manifests for this prepare configuration without cluster access."""
-    objects = multiturn_stack.render_stack(
-        **selected_inputs(praxis_image, praxis_version, templates_dir)
-    )
+    objects = multiturn_stack.render_stack(**selected_inputs(praxis_image, praxis_version))
     click.echo(yaml.safe_dump_all(objects, sort_keys=False), nl=False)
 
 

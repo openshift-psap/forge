@@ -15,13 +15,11 @@ env -i HOME="$HOME" PATH="$PATH" KUBECONFIG="$KUBECONFIG" ARTIFACT_DIR="$ARTIFAC
   python -m projects.ag_praxis.orchestration.standalone_cli prepare
 ```
 
-Example site settings (replace the worker hostnames and image reference):
+Example site settings for the upstream v0.12.1 build. For reuse, set the digest of the deployment you intend to verify.
 
 ```yaml
 multiturn.lifecycle: reuse
-multiturn.stack.praxis_node: worker-a
-multiturn.stack.simulator_node: worker-b
-multiturn.stack.praxis_image: registry.example.org/team/praxis@sha256:<built-image-digest>
+multiturn.stack.praxis_image: ghcr.io/praxis-proxy/ai@sha256:62efd7f9f6b28a516927bed3154e6e143dc82b4630b0cd07eb9d4dd9da9de87c
 multiturn.stack.simulator_itl_ms: 30
 ```
 
@@ -29,9 +27,13 @@ Forge loads [`config.d/multiturn.yaml`](../config.d/multiturn.yaml) as the `mult
 
 The client reads its bearer token from the `token` key of `multiturn.connection.client_secret` (default `praxis-file-client`). Use `multiturn.connection.ca_configmap` to select the service CA ConfigMap (default `postgres-service-ca`). OpenShift injects the bundle under `service-ca.crt`. Both PostgreSQL and Praxis mount that key. When updating an existing site settings file, remove the `endpoint`, `client_secret_key` and `ca_key` overrides under `multiturn.connection`.
 
-Prepare checks the ready Service endpoints, placement and images, mounted file-auth configuration, matching client credential, PVCs, and a read-only SQL query over verified TLS. The results PVC can be Pending until its first consumer. Each phase gets a fresh artifact directory with the same site overrides.
+OpenShift schedules the Pods. A bound local PostgreSQL PV constrains its consumer to the volume’s node. For a placement-sensitive run, check `oc -n praxis-multi-turn get pods -o wide` (substitute your namespace).
 
-For a fresh application, select `multiturn.lifecycle: provision`. Provide an available PostgreSQL 18 and simulator image, a pullable source-built Praxis image and optionally the name of an existing image pull Secret. Provision creates the namespace as needed. Supply operator-provided storage classes in `multiturn.stack.postgres_storage_class` and `multiturn.stack.results_storage_class`, or precreate the corresponding claims. PostgreSQL needs an empty data volume at first initialization. The OpenShift service CA provides serving certificates. Credentials are generated at prepare time and submitted as Secret manifests on stdin with command output suppressed. No credential values belong in the settings file.
+Prepare checks the ready Service endpoints and their backing Pod identities and images, mounted file-auth configuration, matching client credential, PVCs, and a read-only SQL query over verified TLS. The results PVC can be Pending until its first consumer. Each phase gets a fresh artifact directory with the same site overrides.
+
+For a fresh application, select `multiturn.lifecycle: provision`. Use a public Praxis build. The simulator and CentOS Stream 10 PostgreSQL 18 defaults are pinned by digest. For reuse of a retained RHEL PostgreSQL 18 Pod, set `multiturn.stack.postgres_image` to its deployed image reference or resolved digest. [PostgreSQL image family](https://github.com/sclorg/postgresql-container)
+
+Image pulls use the cluster’s normal configuration. Provision creates the namespace as needed. Supply operator-provided storage classes in `multiturn.stack.postgres_storage_class` and `multiturn.stack.results_storage_class`, or precreate the corresponding claims. PostgreSQL needs an empty data volume at first initialization. The OpenShift service CA provides serving certificates. Credentials are generated at prepare time and submitted as Secret manifests on stdin with command output suppressed. No credential values belong in the settings file.
 
 Provision checks existing objects, creates missing resources, waits for PostgreSQL and the simulator, starts Praxis and verifies readiness. A repeated prepare refuses conflicting objects or changes to an existing declared deployment. Use reuse for an application deployed outside this provisioner.
 
@@ -51,20 +53,7 @@ less public-manifests.yaml
 
 Pass the same option to `prepare` when ready. For repeated runs, keep the full image reference in `multiturn.stack.praxis_image`. The simulator and PostgreSQL images use `multiturn.stack.simulator_image` and `multiturn.stack.postgres_image`. PostgreSQL 18, the expected container entry points, and the existing Service and mount contracts are prerequisites. Reuse verifies the requested tag against the Pod specification or a selected digest against the image reference/runtime identity. A tag can move in a registry. Use a digest to reproduce a benchmark.
 
-### Customize exact manifest contents
-
-The four Jinja templates cover PostgreSQL, the simulator, the Praxis Deployment and the gateway/authentication ConfigMaps. Copy the complete set to a versioned site directory and edit the relevant file. For example, edit simulator arguments in `simulator.yaml.j2`, Praxis CPU/memory in `praxis.yaml.j2`, or the gateway filter chain in `file-auth.yaml.j2`. Keep the selected image variables, resource names, namespace, required ports, mounts and readiness contract. Use trusted templates containing public configuration and Secret references only. Provision generates credentials separately.
-
-```bash
-site=$(mktemp -d)
-cp projects/ag_praxis/toolbox/multiturn_stack/templates/*.yaml.j2 "$site/"
-vi "$site/praxis.yaml.j2"
-env -i HOME="$HOME" PATH="$PATH" ARTIFACT_DIR="$ARTIFACT_DIR" \
-  python -m "$phase" render --templates-dir "$site" > public-manifests.yaml
-less public-manifests.yaml
-```
-
-Pass `--templates-dir "$site"` to prepare, or persist the absolute directory on the machine running Forge in `multiturn.stack.templates_dir`. Render shows the public resources that provisioning can create. Operator-provided PVCs and generated Secret payloads are omitted. Provision creates missing resources and rejects conflicting existing objects. With custom templates, reuse additionally compares the declared public fields with the live resources. To upgrade a retained gateway, arrange a rollout through its owning deployment first, then verify with reuse. A different tag alone cannot start a rollout on the retained stack.
+The packaged [application templates](../../toolbox/multiturn_stack/templates) define the manifests shown by `render`. Generated credentials are submitted separately. To upgrade a retained gateway, roll it out through its owner, then use `prepare` in reuse mode with the new image.
 
 ## Simulator settings
 
