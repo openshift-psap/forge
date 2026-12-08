@@ -37,7 +37,7 @@ spec:
           type: RuntimeDefault
       containers:
       - name: praxis
-        image: {{ stack.praxis_image | tojson }}
+        image: {{ image | tojson }}
         args:
         - -c
         - /etc/praxis/config/praxis.yaml

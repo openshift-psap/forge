@@ -15,7 +15,13 @@ from .manifest_checks import (
     storage_bytes,
 )
 from .readiness import verify_stack
-from .templates import CLIENT_TOKEN_KEY, PRAXIS_SERVICE, praxis_endpoint, render_group
+from .templates import (
+    CLIENT_TOKEN_KEY,
+    PRAXIS_SERVICE,
+    component_image,
+    praxis_endpoint,
+    render_group,
+)
 
 OWNER = {"forge.openshift.io/component": "ag-praxis-multiturn"}
 DIRECTORY = "praxis-file-directory"
@@ -23,8 +29,9 @@ DIRECTORY = "praxis-file-directory"
 
 def _claims(namespace, connection, stack):
     for claim, role in (("postgres-data", "postgres"), (connection["results_pvc"], "results")):
-        size = stack[f"{role}_storage_size"]
-        storage_class = stack[f"{role}_storage_class"]
+        storage = stack[role]["storage"]
+        size = storage["size"]
+        storage_class = storage["class"]
         if storage_class == "" or storage_bytes(size) <= 0:
             raise ValueError(
                 f"Set a nonempty storage class or null, and a positive size for {claim}"
@@ -43,12 +50,21 @@ def _claims(namespace, connection, stack):
 
 
 def validate_settings(stack):
-    for name in ("praxis_image", "postgres_image", "simulator_image"):
-        if not isinstance(stack[name], str) or not stack[name].strip():
-            raise ValueError(f"Set multiturn.stack.{name} before prepare")
-    latency = stack["simulator_itl_ms"]
-    if type(latency) is not int or latency < 0:
-        raise ValueError("multiturn.stack.simulator_itl_ms must be a nonnegative integer")
+    for component, setting in (
+        ("praxis", "multiturn.stack.praxis.image"),
+        ("postgres", "multiturn.stack.postgres.image"),
+        ("simulator", "platform.sim.image"),
+    ):
+        image = component_image(stack, component)
+        if not isinstance(image, str) or not image.strip():
+            raise ValueError(f"Set {setting} before prepare")
+    latency = stack["simulator"]["inter_token_latency"]
+    # The simulator's --inter-token-latency flag accepts Go duration strings.
+    duration = r"\+?(?:0|(?:(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:ns|us|µs|μs|ms|s|m|h))+)"
+    if not isinstance(latency, str) or not re.fullmatch(duration, latency):
+        raise ValueError(
+            "platform.sim.inter_token_latency must be a nonnegative duration, e.g. 15ms"
+        )
 
 
 def render_stack(*, namespace, connection, stack):

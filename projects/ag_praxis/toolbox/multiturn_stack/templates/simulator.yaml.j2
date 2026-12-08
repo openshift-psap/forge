@@ -20,7 +20,7 @@ spec:
     spec:
       containers:
         - name: sim
-          image: {{ stack.simulator_image | tojson }}
+          image: {{ image | tojson }}
           command: ["/app/llm-d-inference-sim"]
           args:
             - "--port=8000"
@@ -29,7 +29,7 @@ spec:
             - "--max-num-seqs=2048"
             - "--max-model-len=8192"
             - "--time-to-first-token=800ms"
-            - "--inter-token-latency={{ stack.simulator_itl_ms }}ms"
+            - {{ ("--inter-token-latency=" ~ stack.simulator.inter_token_latency) | tojson }}
             - "--mode=random"
             - "--logtostderr=true"
           ports:

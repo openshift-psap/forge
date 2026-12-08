@@ -19,8 +19,8 @@ Example site settings for the upstream v0.12.1 build. For reuse, set the digest 
 
 ```yaml
 multiturn.lifecycle: reuse
-multiturn.stack.praxis_image: ghcr.io/praxis-proxy/ai@sha256:62efd7f9f6b28a516927bed3154e6e143dc82b4630b0cd07eb9d4dd9da9de87c
-multiturn.stack.simulator_itl_ms: 30
+multiturn.stack.praxis.image: ghcr.io/praxis-proxy/ai@sha256:62efd7f9f6b28a516927bed3154e6e143dc82b4630b0cd07eb9d4dd9da9de87c
+platform.sim.inter_token_latency: "30ms"
 ```
 
 Forge loads [`config.d/multiturn.yaml`](../config.d/multiturn.yaml) as the `multiturn` section. Set `multiturn.namespace` to select the deployment namespace. Prepare derives the HTTPS endpoint from the Praxis Service and that namespace. With the defaults, the base URL is `https://praxis.praxis-multi-turn.svc:8080`.
@@ -31,9 +31,9 @@ OpenShift schedules the Pods. A bound local PostgreSQL PV constrains its consume
 
 Prepare checks the ready Service endpoints and their backing Pod identities and images, mounted file-auth configuration, matching client credential, PVCs, and a read-only SQL query over verified TLS. The results PVC can be Pending until its first consumer. Each phase gets a fresh artifact directory with the same site overrides.
 
-For a fresh application, select `multiturn.lifecycle: provision`. Use a public Praxis build. The simulator and CentOS Stream 10 PostgreSQL 18 defaults are pinned by digest. For reuse of a retained RHEL PostgreSQL 18 Pod, set `multiturn.stack.postgres_image` to its deployed image reference or resolved digest. [PostgreSQL image family](https://github.com/sclorg/postgresql-container)
+For a fresh application, select `multiturn.lifecycle: provision`. Use a public Praxis build. The simulator uses the project image from `platform.sim.image`. Set it to the deployed digest for a reproducible run. A null `multiturn.stack.postgres.image` selects the toolbox’s pinned CentOS Stream 10 PostgreSQL 18 image. For reuse of a retained RHEL PostgreSQL 18 Pod, set `multiturn.stack.postgres.image` to its deployed image reference or resolved digest. [PostgreSQL image family](https://github.com/sclorg/postgresql-container)
 
-Image pulls use the cluster’s normal configuration. Provision creates the namespace as needed. Supply operator-provided storage classes in `multiturn.stack.postgres_storage_class` and `multiturn.stack.results_storage_class`, or precreate the corresponding claims. PostgreSQL needs an empty data volume at first initialization. The OpenShift service CA provides serving certificates. Credentials are generated at prepare time and submitted as Secret manifests on stdin with command output suppressed. No credential values belong in the settings file.
+Image pulls use the cluster’s normal configuration. Provision creates the namespace as needed. Supply operator-provided storage classes in `multiturn.stack.postgres.storage.class` and `multiturn.stack.results.storage.class`, or precreate the corresponding claims. Set the requested capacities with `multiturn.stack.postgres.storage.size` and `multiturn.stack.results.storage.size` (both default to `20Gi`). PostgreSQL needs an empty data volume at first initialization. The OpenShift service CA provides serving certificates. Credentials are generated at prepare time and submitted as Secret manifests on stdin with command output suppressed. No credential values belong in the settings file.
 
 Provision checks existing objects, creates missing resources, waits for PostgreSQL and the simulator, starts Praxis and verifies readiness. A repeated prepare refuses conflicting objects or changes to an existing declared deployment. Use reuse for an application deployed outside this provisioner.
 
@@ -51,13 +51,13 @@ env -i HOME="$HOME" PATH="$PATH" ARTIFACT_DIR="$ARTIFACT_DIR" \
 less public-manifests.yaml
 ```
 
-Pass the same option to `prepare` when ready. For repeated runs, keep the full image reference in `multiturn.stack.praxis_image`. The simulator and PostgreSQL images use `multiturn.stack.simulator_image` and `multiturn.stack.postgres_image`. PostgreSQL 18, the expected container entry points, and the existing Service and mount contracts are prerequisites. Reuse verifies the requested tag against the Pod specification or a selected digest against the image reference/runtime identity. A tag can move in a registry. Use a digest to reproduce a benchmark.
+Pass the same option to `prepare` when ready. For repeated runs, keep the full image reference in `multiturn.stack.praxis.image`. The simulator and PostgreSQL images use `platform.sim.image` and `multiturn.stack.postgres.image`. PostgreSQL 18, the expected container entry points, and the existing Service and mount contracts are prerequisites. Reuse verifies the requested tag against the Pod specification or a selected digest against the image reference/runtime identity. A tag can move in a registry. Use a digest to reproduce a benchmark.
 
 The packaged [application templates](../../toolbox/multiturn_stack/templates) define the manifests shown by `render`. Generated credentials are submitted separately. To upgrade a retained gateway, roll it out through its owner, then use `prepare` in reuse mode with the new image.
 
 ## Simulator settings
 
-Set `multiturn.stack.simulator_itl_ms: 15` to render `--inter-token-latency=15ms` on a new simulator. The default is 30 ms. Reuse checks the live container argument and reports a mismatch. To change a retained deployment, update that single argument via its owner, wait for the simulator rollout and then run prepare with the matching override. The requested simulator delay and the client's observed streaming interval are separate measurements.
+Set `platform.sim.inter_token_latency: "15ms"` to render `--inter-token-latency=15ms` on a new simulator. Standalone and one-turn use the same simulator image and ITL settings. The default ITL is `30ms`. Reuse checks the live container argument and reports a mismatch. To change a retained deployment, update that single argument via its owner, wait for the simulator rollout and then run prepare with the matching override. The requested simulator delay and the client's observed streaming interval are separate measurements.
 
 ## Cleanup
 

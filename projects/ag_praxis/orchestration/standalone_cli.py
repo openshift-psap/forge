@@ -31,18 +31,28 @@ def deployment_options(command):
 def selected_inputs(praxis_image, praxis_version):
     get = config.project.get_config
     stack = dict(get("multiturn.stack"))
+    unexpected = stack.keys() - {"praxis", "postgres", "results"}
+    if unexpected:
+        raise click.UsageError(
+            f"Unknown multiturn.stack settings: {', '.join(sorted(unexpected))}. "
+            "Use the component settings in config.d/multiturn.yaml and platform.sim for the simulator."
+        )
     if praxis_image is not None and praxis_version is not None:
         raise click.UsageError("Choose either --praxis-version or --praxis-image")
     if praxis_version is not None:
         if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", praxis_version):
             raise click.UsageError("--praxis-version takes an exact container image tag")
-        configured = stack.get("praxis_image")
+        configured = stack["praxis"]["image"]
         if not configured:
-            raise click.UsageError("Set multiturn.stack.praxis_image or supply --praxis-image")
+            raise click.UsageError("Set multiturn.stack.praxis.image or supply --praxis-image")
         path, slash, last = configured.split("@", 1)[0].rpartition("/")
         praxis_image = f"{path}{slash}{last.split(':', 1)[0]}:{praxis_version}"
     if praxis_image is not None:
-        stack["praxis_image"] = praxis_image
+        stack["praxis"] = {**stack["praxis"], "image": praxis_image}
+    stack["simulator"] = {
+        "image": get("platform.sim.image"),
+        "inter_token_latency": get("platform.sim.inter_token_latency"),
+    }
     return dict(
         namespace=get("multiturn.namespace"), connection=get("multiturn.connection"), stack=stack
     )

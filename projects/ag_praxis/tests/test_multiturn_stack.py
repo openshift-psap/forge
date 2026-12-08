@@ -17,11 +17,14 @@ from projects.ag_praxis.toolbox.multiturn_stack import main
 def phase(monkeypatch):
     config = Path(__file__).parents[1] / "orchestration/config.d/multiturn.yaml"
     defaults = yaml.safe_load(config.read_text())
-    defaults["stack"].update(
-        praxis_image="example.org/praxis:test",
-        postgres_storage_class="local-pg",
-        results_storage_class="local-results",
-    )
+    stack = defaults["stack"]
+    stack["praxis"]["image"] = "example.org/praxis:test"
+    stack["postgres"]["storage"]["class"] = "local-pg"
+    stack["results"]["storage"]["class"] = "local-results"
+    stack["simulator"] = {
+        "image": "example.org/sim@sha256:" + "a" * 64,
+        "inter_token_latency": "30ms",
+    }
     args = SimpleNamespace(
         namespace=defaults["namespace"], connection=defaults["connection"], stack=defaults["stack"]
     )
@@ -88,7 +91,7 @@ def test_collision_at_last_deployment_prevents_any_write(phase):
 @pytest.mark.parametrize("storage_class", ["other-operator-class", None])
 def test_external_postgres_and_class_backed_results(phase, storage_class):
     args = vars(phase.args)
-    args["stack"]["postgres_storage_class"] = None
+    args["stack"]["postgres"]["storage"]["class"] = None
     public = main.render_stack(**args)
     assert ("PersistentVolumeClaim", "postgres-data") not in [
         (o["kind"], o["metadata"]["name"]) for o in public
@@ -133,11 +136,11 @@ def test_running_application_never_rotates_a_lost_secret(phase):
     assert not phase.writes
 
 
-@pytest.mark.parametrize("latency", [True, -1, "30ms"])
+@pytest.mark.parametrize("latency", [True, 15, "-1ms", "msms", "15"])
 def test_invalid_latency_fails_before_writes(phase, latency):
     phase.args.lifecycle = "provision"
-    phase.args.stack["simulator_itl_ms"] = latency
-    with pytest.raises(ValueError, match="nonnegative integer"):
+    phase.args.stack["simulator"]["inter_token_latency"] = latency
+    with pytest.raises(ValueError, match="nonnegative duration"):
         main.prepare_application.__wrapped__(phase.args, {})
     assert not phase.writes
 
@@ -171,7 +174,7 @@ def test_standalone_cleanup_retains_stack_without_invoking_oc(tmp_path):
 
 def test_provision_uses_selected_gateway_image(phase):
     image = "example.org/team/praxis:new-build"
-    phase.args.stack["praxis_image"] = image
+    phase.args.stack["praxis"]["image"] = image
     main._provision(**vars(phase.args))
     gateway = phase.objects["Deployment", "praxis"]["spec"]["template"]["spec"]["containers"][0]
     assert gateway["image"] == image

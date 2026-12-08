@@ -15,7 +15,7 @@ def test_prepare_reuse_stops_on_failed_service_lookup(tmp_path):
     meta = tmp_path / "run/000__ci_metadata"
     meta.mkdir(parents=True)
     (meta / "variable_overrides.yaml").write_text(
-        "multiturn.stack.praxis_image: example.org/praxis:test\n"
+        "multiturn.stack.praxis.image: example.org/praxis:test\n"
     )
     calls = tmp_path / "calls"
     result = subprocess.run(
@@ -42,7 +42,13 @@ def test_render_uses_registry_port_literal_tag_and_packaged_templates(tmp_path):
     (meta / "variable_overrides.yaml").write_text(
         "multiturn.namespace: custom-praxis\n"
         "multiturn.connection.ca_configmap: custom-service-ca\n"
-        "multiturn.stack.praxis_image: registry.example:5000/team/ai:old@sha256:" + "a" * 64 + "\n"
+        "multiturn.stack.postgres.storage.class: local-pg\n"
+        "multiturn.stack.postgres.storage.size: 24Gi\n"
+        "multiturn.stack.results.storage.class: local-results\n"
+        "multiturn.stack.results.storage.size: 32Gi\n"
+        "platform.sim.image: example.org/simulator:shared\n"
+        "platform.sim.inter_token_latency: 15ms\n"
+        "multiturn.stack.praxis.image: registry.example:5000/team/ai:old@sha256:" + "a" * 64 + "\n"
     )
     cmd = [
         sys.executable,
@@ -79,6 +85,18 @@ def test_render_uses_registry_port_literal_tag_and_packaged_templates(tmp_path):
             if obj["kind"] == "Deployment"
         }
         resources = {(obj["kind"], obj["metadata"]["name"]): obj for obj in objects}
+        for name, storage_class, size in (
+            ("postgres-data", "local-pg", "24Gi"),
+            ("benchmark-results", "local-results", "32Gi"),
+        ):
+            spec = resources["PersistentVolumeClaim", name]["spec"]
+            assert spec["storageClassName"] == storage_class
+            assert spec["resources"]["requests"]["storage"] == size
+        pg_spec = resources["Pod", "postgres"]["spec"]
+        assert pg_spec["containers"][0]["image"].startswith(
+            "quay.io/sclorg/postgresql-18-c10s@sha256:"
+        )
+        assert pg_spec["initContainers"][0]["image"] == pg_spec["containers"][0]["image"]
         ca_name = "custom-service-ca"
         assert ("ConfigMap", ca_name) in resources
         for pod, volume_name, ca_path in (
@@ -91,6 +109,9 @@ def test_render_uses_registry_port_literal_tag_and_packaged_templates(tmp_path):
                 "items": [{"key": "service-ca.crt", "path": ca_path}],
             }
         assert containers["praxis"]["image"] == expected
+        assert containers["sim-llm"]["image"] == "example.org/simulator:shared"
+        assert "--inter-token-latency=15ms" in containers["sim-llm"]["args"]
+        assert "--time-to-first-token=800ms" in containers["sim-llm"]["args"]
         assert "--max-num-seqs=2048" in containers["sim-llm"]["args"]
         for obj in objects:
             assert obj["kind"] != "Secret"
@@ -101,3 +122,9 @@ def test_render_uses_registry_port_literal_tag_and_packaged_templates(tmp_path):
     assert render("--praxis-version", "not a tag").returncode != 0
     removed = render("--templates-dir", str(tmp_path))
     assert removed.returncode == 2 and "--templates-dir" in removed.stderr
+    (meta / "variable_overrides.yaml").write_text("multiturn.stack.simulator_itl_ms: 15\n")
+    stale = render("--praxis-image", "example.org/praxis:test")
+    assert (
+        stale.returncode != 0
+        and "Unknown multiturn.stack settings: simulator_itl_ms" in stale.stderr
+    )
