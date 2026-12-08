@@ -227,7 +227,7 @@ def test_prepare_cli_validates_fixture_and_keeps_credentials_out_of_artifacts(de
         yaml.safe_dump({f"multiturn.stack.{k}": v for k, v in run.inputs["stack"].items()})
     )
     result = subprocess.run(
-        [sys.executable, "-m", "projects.ag_praxis.orchestration.standalone.ci", "prepare"],
+        [sys.executable, "-m", "projects.ag_praxis.orchestration.standalone_cli", "prepare"],
         cwd=Path(__file__).resolve().parents[3],
         env={
             "HOME": str(tmp_path),

@@ -154,7 +154,7 @@ def test_standalone_cleanup_retains_stack_without_invoking_oc(tmp_path):
     trap.chmod(0o700)
     sentinel = tmp_path / "oc-called"
     result = subprocess.run(
-        [sys.executable, "-m", "projects.ag_praxis.orchestration.standalone.ci", "cleanup"],
+        [sys.executable, "-m", "projects.ag_praxis.orchestration.standalone_cli", "cleanup"],
         cwd=root,
         env={
             "HOME": str(tmp_path),

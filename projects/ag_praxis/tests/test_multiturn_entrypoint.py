@@ -20,7 +20,7 @@ def test_prepare_reuse_reads_the_configured_endpoint_and_stops_on_error(tmp_path
     )
     calls = tmp_path / "calls"
     result = subprocess.run(
-        [sys.executable, "-m", "projects.ag_praxis.orchestration.standalone.ci", "prepare"],
+        [sys.executable, "-m", "projects.ag_praxis.orchestration.standalone_cli", "prepare"],
         cwd=Path(__file__).resolve().parents[3],
         env={
             "HOME": str(tmp_path),
@@ -53,7 +53,7 @@ def test_render_uses_registry_port_literal_tag_and_selected_templates(tmp_path):
     cmd = [
         sys.executable,
         "-m",
-        "projects.ag_praxis.orchestration.standalone.ci",
+        "projects.ag_praxis.orchestration.standalone_cli",
         "render",
         "--templates-dir",
         str(directory),
