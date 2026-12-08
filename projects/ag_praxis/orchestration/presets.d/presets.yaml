@@ -25,6 +25,14 @@ auth_caching:
 no_identity_metrics:
   platform.praxis.identity_metrics: false
 
+no_optim:
+  platform.praxis.auth_timeout: null
+  platform.praxis.extproc_max_requests: null
+  platform.praxis.auth_cache_ttl: null
+  platform.praxis.auth_evaluator_cache_size: null
+  platform.praxis.identity_metrics: true
+
+
 large:
   test.sweep: large
 
