@@ -10,6 +10,13 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+# Header-presence markers, e.g. in load-test request logs:
+#   "auth_headers":"Authorization=absent X-Api-Key=present"
+# The tool reports whether each auth header was carried by the request, never the value.
+# The header names contain the api-key/token keywords, so the value patterns below must
+# not treat these markers as secret values (and mangle the header names instead).
+_HEADER_PRESENCE_MARKER = r"(?!['\"]?(?:absent|present)\b)"
+
 # Keyword patterns to detect in file content
 # These are compiled regex patterns that match common sensitive data patterns
 KEYWORD_PATTERNS = [
@@ -17,15 +24,29 @@ KEYWORD_PATTERNS = [
     r"password\s*[:=]\s*(?!get_|os\.|env\.|<|>|\[|''|\"\"|\$)['\"]?[^'\"\s<>\[\]()]{3,}",
     r"passwd\s*[:=]\s*(?!get_|os\.|env\.|<|>|\[|''|\"\"|\$)['\"]?[^'\"\s<>\[\]()]{3,}",
     # API key patterns - improved to exclude function calls and already redacted content
-    r"api[_-]?key\s*[:=]\s*(?!get_|os\.|env\.|<|>|\[|''|\"\"|\$)['\"]?[^'\"\s<>\[\]()]{3,}",
-    r"apikey\s*[:=]\s*(?!get_|os\.|env\.|<|>|\[|''|\"\"|\$)['\"]?[^'\"\s<>\[\]()]{3,}",
-    r"api[_-]?secret\s*[:=]\s*(?!get_|os\.|env\.|<|>|\[|''|\"\"|\$)['\"]?[^'\"\s<>\[\]()]{3,}",
+    r"api[_-]?key\s*[:=]\s*(?!get_|os\.|env\.|<|>|\[|''|\"\"|\$)"
+    + _HEADER_PRESENCE_MARKER
+    + r"['\"]?[^'\"\s<>\[\]()]{3,}",
+    r"apikey\s*[:=]\s*(?!get_|os\.|env\.|<|>|\[|''|\"\"|\$)"
+    + _HEADER_PRESENCE_MARKER
+    + r"['\"]?[^'\"\s<>\[\]()]{3,}",
+    r"api[_-]?secret\s*[:=]\s*(?!get_|os\.|env\.|<|>|\[|''|\"\"|\$)"
+    + _HEADER_PRESENCE_MARKER
+    + r"['\"]?[^'\"\s<>\[\]()]{3,}",
     # Token patterns (general token pattern still disabled, but specific ones enabled)
     # r"(?:^|[^a-zA-Z])token\s*[:=]\s*(?![=~<>])\S+", # DISABLED, too sensitive for inference work ...
-    r"secret[_-]?token\s*[:=]\s*(?!get_|os\.|env\.|<|>|\[)['\"]?[^'\"\s<>\[\]()]{3,}",
-    r"access[_-]?token\s*[:=]\s*(?!get_|os\.|env\.|<|>|\[)['\"]?[^'\"\s<>\[\]()]{3,}",
-    r"api[_-]?token\s*[:=]\s*(?!get_|os\.|env\.|<|>|\[)['\"]?[^'\"\s<>\[\]()]{3,}",
-    r"refresh[_-]?token\s*[:=]\s*(?!get_|os\.|env\.|<|>|\[)['\"]?[^'\"\s<>\[\]()]{3,}",
+    r"secret[_-]?token\s*[:=]\s*(?!get_|os\.|env\.|<|>\[)"
+    + _HEADER_PRESENCE_MARKER
+    + r"['\"]?[^'\"\s<>\[\]()]{3,}",
+    r"access[_-]?token\s*[:=]\s*(?!get_|os\.|env\.|<|>\[)"
+    + _HEADER_PRESENCE_MARKER
+    + r"['\"]?[^'\"\s<>\[\]()]{3,}",
+    r"api[_-]?token\s*[:=]\s*(?!get_|os\.|env\.|<|>\[)"
+    + _HEADER_PRESENCE_MARKER
+    + r"['\"]?[^'\"\s<>\[\]()]{3,}",
+    r"refresh[_-]?token\s*[:=]\s*(?!get_|os\.|env\.|<|>\[)"
+    + _HEADER_PRESENCE_MARKER
+    + r"['\"]?[^'\"\s<>\[\]()]{3,}",
     # Bearer tokens (compiled with IGNORECASE, so one pattern covers both cases)
     # Require minimum 20 characters and avoid matching descriptive text like "bearer token file"
     r"Bearer\s+[A-Za-z0-9+/=]{20,}",
