@@ -54,11 +54,9 @@ _PLATFORM_REPO_DEFAULT = "https://github.com/Kuadrant/mcp-gateway.git"
 _PLATFORM_SUBDIR_DEFAULT = "config/openshift"
 _PLATFORM_CLONE_DIR = Path(os.environ.get("FORGE_BASE_DIR", "/tmp")) / "mcp-gw-platform-manifests"
 
-# Upstream mcp-gateway still pins EOL Istio (v1.26-latest). Current
-# servicemeshoperator3 / Sail rejects that for new installs.
-# Fallback when auto-detection is unavailable.
-_DEFAULT_ISTIO_VERSION = "v1.27-latest"
-_ISTIO_VERSION_RE = re.compile(r"^(\s*version:\s*)\S+\s*$", re.MULTILINE)
+_ISTIO_VERSION_RE = re.compile(
+    r"^(?P<indent>[ \t]*)version:[^\r\n]*(?P<newline>\r?\n|$)", re.MULTILINE
+)
 
 
 _RESOLVED_REF_MARKER = ".forge-resolved-ref"
@@ -441,104 +439,18 @@ def _force_remove_namespace_finalizers(namespace: str) -> None:
         logger.warning("Failed to remove finalizers from %s: %s", namespace, exc)
 
 
-def detect_highest_supported_istio_version() -> str | None:
-    """Query the Istio CRD on the cluster and return the highest supported version.
-
-    Reads the ``spec.version`` enum from the ``istios.sailoperator.io`` CRD
-    and returns the highest ``vX.Y-latest`` entry.  Falls back to the highest
-    specific version (e.g. ``v1.27.3``) if no ``-latest`` entries exist.
-
-    Returns None if the CRD doesn't exist or the version enum can't be parsed.
-    """
-    import json as json_mod
-
-    result = oc(
-        "get",
-        "crd",
-        "istios.sailoperator.io",
-        "-o",
-        "json",
-        check=False,
-        log_stdout=False,
-    )
-    if result.returncode != 0 or not result.stdout.strip():
-        logger.warning("Could not read istios.sailoperator.io CRD for version detection")
-        return None
-
-    try:
-        crd = json_mod.loads(result.stdout)
-    except Exception:
-        logger.warning("Failed to parse istios.sailoperator.io CRD JSON")
-        return None
-
-    # Walk the CRD schema to find the version enum
-    for api_version in crd.get("spec", {}).get("versions", []):
-        version_enum = (
-            api_version.get("schema", {})
-            .get("openAPIV3Schema", {})
-            .get("properties", {})
-            .get("spec", {})
-            .get("properties", {})
-            .get("version", {})
-            .get("enum", [])
-        )
-        if version_enum:
-            # Filter out None values
-            versions = [v for v in version_enum if v]
-            if not versions:
-                continue
-
-            # Prefer vX.Y-latest entries
-            latest_versions = [v for v in versions if v.endswith("-latest")]
-            if latest_versions:
-                latest_versions.sort(key=_version_sort_key, reverse=True)
-                logger.info(
-                    "Auto-detected highest Istio version: %s (from %s)",
-                    latest_versions[0],
-                    versions,
-                )
-                return latest_versions[0]
-
-            # Fall back to highest specific version
-            versions.sort(key=_version_sort_key, reverse=True)
-            logger.info(
-                "Auto-detected highest Istio version: %s (from %s)",
-                versions[0],
-                versions,
-            )
-            return versions[0]
-
-    logger.warning("Could not find version enum in istios.sailoperator.io CRD")
-    return None
-
-
-def _version_sort_key(version: str) -> tuple:
-    """Extract a sortable tuple from an Istio version string like 'v1.27-latest' or 'v1.27.3'."""
-    # Strip leading 'v' and trailing '-latest'
-    v = version.lstrip("v").replace("-latest", ".9999")
-    parts = []
-    for p in v.split("."):
-        try:
-            parts.append(int(p))
-        except ValueError:
-            parts.append(0)
-    return tuple(parts)
-
-
 def patch_service_mesh_istio_version(
     kustomize_path: Path,
-    version: str = _DEFAULT_ISTIO_VERSION,
+    version: str | None = None,
 ) -> list[str]:
-    """Rewrite ``spec.version`` in Istio / IstioCNI manifests under *kustomize_path*.
+    """Set or unset ``spec.version`` in Istio / IstioCNI manifests.
 
-    Upstream mcp-gateway pins an EOL Istio tag that current Sail / OSSM 3
-    rejects. Forge patches the cloned manifests before ``oc apply -k``.
+    When *version* is None, remove upstream pins and let Sail / OSSM choose its
+    supported default. Otherwise, pin the requested version. Manifests are
+    patched before ``oc apply -k``.
 
     Returns the list of files that were modified.
     """
-    if not version:
-        return []
-
     patched: list[str] = []
     for path in sorted(kustomize_path.rglob("*.yaml")):
         text = path.read_text(encoding="utf-8")
@@ -547,18 +459,25 @@ def patch_service_mesh_istio_version(
         if "version:" not in text:
             continue
 
-        new_text, n = _ISTIO_VERSION_RE.subn(rf"\g<1>{version}", text)
+        if version is None:
+            new_text, n = _ISTIO_VERSION_RE.subn("", text)
+        else:
+            new_text, n = _ISTIO_VERSION_RE.subn(
+                lambda match: (
+                    f"{match.group('indent')}version: {version}{match.group('newline')}"
+                ),
+                text,
+            )
         if n == 0 or new_text == text:
             continue
 
         path.write_text(new_text, encoding="utf-8")
         patched.append(str(path))
-        logger.info("Patched Istio version -> %s in %s", version, path)
+        if version is None:
+            logger.info("Removed Istio version pin from %s", path)
+        else:
+            logger.info("Patched Istio version -> %s in %s", version, path)
 
     if not patched:
-        logger.warning(
-            "No Istio/IstioCNI version fields patched under %s (wanted %s)",
-            kustomize_path,
-            version,
-        )
+        logger.warning("No Istio/IstioCNI version fields patched under %s", kustomize_path)
     return patched
