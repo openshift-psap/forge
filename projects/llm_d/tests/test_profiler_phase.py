@@ -355,3 +355,37 @@ def test_build_profiler_args_without_benchconf_fails_clearly(
 
     with pytest.raises(ValueError, match="--backend"):
         profiler_phase.build_profiler_args({}, None)
+
+
+def test_workload_completed_resets_between_run_specs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """run_all_tests drives several do_test calls in one process; a flag left
+    over from a successful run_spec must not mark the next run_spec's model as
+    primed when its own profiler phase failed before driving the workload."""
+    _init_project_config()
+    core_config.project.set_config("profiler.enabled", True)
+    core_config.project.set_config("profiler.version", "vLLM-0.24.0")
+
+    # First run_spec: the phase completes end to end.
+    captured = _fake_phase_steps(monkeypatch, "trace_rank0_runisl1000_osl1000.json", tmp_path)
+    assert captured
+
+    profiler_phase.run_profiler_phase(
+        endpoint_url="http://endpoint", llmisvc_name="llm-d-a", namespace="ns-a"
+    )
+    assert profiler_phase.workload_completed()
+
+    # Second run_spec: prerequisites fail before any workload is driven.
+    def fail_prereqs(**_kwargs):
+        raise RuntimeError("prerequisites not met")
+
+    monkeypatch.setattr(profiler_phase, "verify_profiler_prereqs", fail_prereqs)
+
+    profiler_phase.run_profiler_phase(
+        endpoint_url="http://endpoint", llmisvc_name="llm-d-b", namespace="ns-b"
+    )
+
+    # The stale True from the first run_spec must not survive: this run_spec's
+    # model was never primed, so burn-in must still run.
+    assert not profiler_phase.workload_completed()
