@@ -30,12 +30,9 @@ class GitOpsPipelineTests(unittest.TestCase):
         self.assertEqual([w["name"] for w in pipeline["workspaces"]], ["artifacts"])
         internal = next(w for w in task["workspaces"] if w["name"] == "internal")
         self.assertTrue(internal["optional"])
-        target = next((w for w in task["workspaces"] if w["name"] == "target-kubeconfig"), None)
-        workload_workspace = "internal"
-        if target is not None:
-            self.assertTrue(target["optional"])
-            self.assertTrue(target["readOnly"])
-            workload_workspace = target["name"]
+        target = next(w for w in task["workspaces"] if w["name"] == "target-kubeconfig")
+        self.assertTrue(target["optional"])
+        self.assertTrue(target["readOnly"])
         self.assertIn(
             {"name": "FORGE_SHARED_DIR", "value": "$(workspaces.internal.path)"},
             task["steps"][0]["env"],
@@ -59,7 +56,7 @@ class GitOpsPipelineTests(unittest.TestCase):
                 {w["name"]: (w["workspace"], w["subPath"]) for w in step["workspaces"]},
                 {
                     "artifacts": ("artifacts", "public"),
-                    workload_workspace: ("artifacts", "internal/ibmcloud/target"),
+                    "target-kubeconfig": ("artifacts", "internal/ibmcloud/target"),
                 },
             )
 

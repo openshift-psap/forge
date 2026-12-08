@@ -45,11 +45,8 @@ def test_regular_workload_uses_the_default_config_initializer(tmp_path, monkeypa
     monkeypatch.setattr(ci_base.env, "init", Mock())
     monkeypatch.setattr(ci_base.run, "init", Mock())
     monkeypatch.setattr(ci_base.run, "register_signal_callback", Mock())
-    monkeypatch.setenv("FORGE_USE_WORKSPACE_KUBECONFIG", "false")
     monkeypatch.setenv("KUBECONFIG", "/task/kubeconfig")
-    process_fjob_environment(
-        {"env": {"KUBECONFIG": "/assigned/kubeconfig", "FORGE_USE_WORKSPACE_KUBECONFIG": "true"}}
-    )
+    process_fjob_environment({"env": {"KUBECONFIG": "/assigned/kubeconfig"}})
     config_init = Mock()
     monkeypatch.setattr(ci_base.config, "init", config_init)
     app = ci_base.CIApp(
@@ -60,7 +57,6 @@ def test_regular_workload_uses_the_default_config_initializer(tmp_path, monkeypa
 
     config_init.assert_called_once_with(tmp_path)
     assert os.environ["KUBECONFIG"] == "/assigned/kubeconfig"
-    assert os.environ["FORGE_USE_WORKSPACE_KUBECONFIG"] == "false"
 
 
 def test_pipeline_uses_mcp_gateway_commands_and_private_kubeconfig():
@@ -193,10 +189,9 @@ def test_create_hands_off_private_kubeconfig_and_workload_uses_it(tmp_path, monk
     assert kubeconfig.read_text() == credential_marker
     assert kubeconfig.stat().st_mode & 0o777 == 0o600
 
-    monkeypatch.setenv("FORGE_USE_WORKSPACE_KUBECONFIG", "true")
+    # The forge-step task exports these after selecting the workspace kubeconfig.
     monkeypatch.setenv("KUBECONFIG", str(kubeconfig))
     monkeypatch.setenv("CLUSTERLESS_MODE", "false")
-    process_fjob_environment({"env": {"KUBECONFIG": "/wrong/config", "CLUSTERLESS_MODE": "true"}})
 
     def check_prepare_kubeconfig(_config_dir):
         assert os.environ["KUBECONFIG"] == str(kubeconfig)

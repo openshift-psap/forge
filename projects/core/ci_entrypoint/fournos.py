@@ -158,13 +158,8 @@ def process_fjob_environment(fjob_spec):
 
         logger.info(f"Loading {len(env_vars)} environment variables from FournosJob")
 
-        use_workspace_kubeconfig = os.environ.get("FORGE_USE_WORKSPACE_KUBECONFIG") == "true"
         # Update environment variables
         for key, value in env_vars.items():
-            if key == "FORGE_USE_WORKSPACE_KUBECONFIG" or (
-                use_workspace_kubeconfig and key in {"KUBECONFIG", "CLUSTERLESS_MODE"}
-            ):
-                continue
             os.environ[key] = str(value)
             logger.debug(f"Set environment variable: {key}={value}")
 
