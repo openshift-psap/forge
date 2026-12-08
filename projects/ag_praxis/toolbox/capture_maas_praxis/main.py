@@ -49,6 +49,10 @@ class DeploymentTarget:
     namespace: str
     selector: str
     dirname: str
+    # Cap on `oc logs --tail`: None captures everything (hot-path pods are
+    # bumped fresh before each benchmark, so their logs are bounded by one
+    # window); control-plane pods are not bumped, so their logs are capped.
+    log_tail: int | None = None
 
     def artifact_dir(self, artifacts_root: Path) -> Path:
         """Return the dedicated artifact directory of this component."""
@@ -96,17 +100,20 @@ def run(
     tenant_name: str = "default-tenant",
     kuadrant_namespace: str = "kuadrant-system",
     gateway_name: str = "maas-default-gateway",
+    applications_namespace: str = "redhat-ods-applications",
+    infra_namespace: str = "redhat-ai-gateway-infra",
 ):
     """Capture the state of the inference hot-path deployments for debugging.
 
     Covers the payload-processing deployments, the MaaS gateway, and the kuadrant
-    auth/ratelimiting backends (authorino, limitador), plus the MaasTenantConfig,
-    the AuthPolicies/AuthConfigs, and the effective ExtProc circuit-breaker limits
-    and kuadrant wasm shim service settings from the gateway's live Envoy config.
+    auth/ratelimiting backends (authorino, limitador), plus the MaaS control-plane
+    (maas-controller, maas-api), the MaasTenantConfig, the AuthPolicies/AuthConfigs,
+    and the effective ExtProc circuit-breaker limits and kuadrant wasm shim service
+    settings from the gateway's live Envoy config.
     The final task condenses the observed praxis configuration into
     artifacts/praxis_state_summary.json (ext_proc budget, identity-metrics flag,
-    wasm shim services, authorino settings) -- the input of the
-    500-cliff postprocess report.
+    wasm shim services, authorino settings, control-plane images) -- the input of
+    the 500-cliff postprocess report.
 
     Each component's files are saved in a dedicated directory under the artifacts
     directory (e.g. artifacts/authorino/deployment.yaml), with its pod logs under
@@ -118,6 +125,8 @@ def run(
         tenant_name: Name of the MaasTenantConfig resource.
         kuadrant_namespace: Namespace where the authorino and limitador deployments live.
         gateway_name: Name of the MaaS Gateway resource.
+        applications_namespace: Namespace of the maas-controller deployment.
+        infra_namespace: Namespace of the maas-api deployment.
     """
     return execute_tasks(locals())
 
@@ -160,14 +169,46 @@ def build_hot_path_targets(
     ]
 
 
+def build_control_plane_targets(
+    applications_namespace: str, infra_namespace: str
+) -> list[DeploymentTarget]:
+    """Build the list of MaaS control-plane deployments (maas-controller, maas-api).
+
+    Not on the request hot path, but their deployment details are the provenance
+    record of the run -- the one-off image overrides (poc/maas-image-override.sh)
+    and any RHOAI upgrade are only visible here. Their pods are not bumped before
+    the benchmark, so their logs are captured with a bounded tail.
+    """
+    return [
+        DeploymentTarget(
+            name="maas-controller",
+            namespace=applications_namespace,
+            selector="control-plane=maas-controller",
+            dirname="maas-controller",
+            log_tail=2000,
+        ),
+        DeploymentTarget(
+            name="maas-api",
+            namespace=infra_namespace,
+            selector="app.kubernetes.io/name=maas-api",
+            dirname="maas-api",
+            log_tail=2000,
+        ),
+    ]
+
+
 @task
-def resolve_hot_path_deployments(args, ctx):
-    """Resolve the hot-path deployments to capture (gateway deployment name is discovered by label)."""
+def resolve_capture_targets(args, ctx):
+    """Resolve the deployments to capture (gateway deployment name is discovered by label)."""
     ctx.hot_path_deployments = build_hot_path_targets(
         args.ingress_namespace, args.kuadrant_namespace, args.gateway_name
     )
-    names = ", ".join(f"{t.name} ({t.namespace})" for t in ctx.hot_path_deployments)
-    return f"Hot-path deployments to capture: {names}"
+    ctx.control_plane_deployments = build_control_plane_targets(
+        args.applications_namespace, args.infra_namespace
+    )
+    targets = [*ctx.hot_path_deployments, *ctx.control_plane_deployments]
+    names = ", ".join(f"{t.name} ({t.namespace})" for t in targets)
+    return f"Deployments to capture: {names}"
 
 
 @task
@@ -178,6 +219,8 @@ def capture_overview(args, ctx):
     namespaces = {
         "ingress": args.ingress_namespace,
         "kuadrant": args.kuadrant_namespace,
+        "applications": args.applications_namespace,
+        "infra": args.infra_namespace,
     }
     results = []
     for dirname, namespace in namespaces.items():
@@ -210,11 +253,11 @@ def capture_overview(args, ctx):
 
 @task
 def capture_deployments(args, ctx):
-    """Capture YAML, wide listing and describe output for each hot-path deployment."""
+    """Capture YAML, wide listing and describe output for each captured deployment."""
     artifacts = args.artifact_dir / "artifacts"
 
     results = []
-    for target in ctx.hot_path_deployments:
+    for target in [*ctx.hot_path_deployments, *ctx.control_plane_deployments]:
         target_dir = target.artifact_dir(artifacts)
         target_dir.mkdir(parents=True, exist_ok=True)
         results.append(
@@ -258,11 +301,11 @@ def capture_deployments(args, ctx):
 
 @task
 def capture_pods(args, ctx):
-    """Capture YAML, status and describe output for the hot-path deployment pods."""
+    """Capture YAML, status and describe output for the captured deployment pods."""
     artifacts = args.artifact_dir / "artifacts"
 
     results = []
-    for target in ctx.hot_path_deployments:
+    for target in [*ctx.hot_path_deployments, *ctx.control_plane_deployments]:
         target_dir = target.artifact_dir(artifacts)
         target_dir.mkdir(parents=True, exist_ok=True)
         results.append(
@@ -309,20 +352,23 @@ def capture_pods(args, ctx):
 
 @task
 def capture_pod_logs(args, ctx):
-    """Capture logs for the hot-path deployment pods.
+    """Capture logs for the captured deployment pods.
 
-    `--tail=-1` is mandatory: `oc logs` defaults to only the last 10 lines when a
-    selector is given, which would truncate the gateway's Envoy access log — the
-    record of every request the gateway rejected, and the only place where the
-    failing filter is named (`%RESPONSE_CODE_DETAILS%`).
+    `--tail=-1` is mandatory for the hot path: `oc logs` defaults to only the
+    last 10 lines when a selector is given, which would truncate the gateway's
+    Envoy access log — the record of every request the gateway rejected, and the
+    only place where the failing filter is named (`%RESPONSE_CODE_DETAILS%`).
 
-    No tail cap is needed otherwise: the pods are bumped fresh before each benchmark
-    endpoint, so the logs are bounded by one benchmark window.
+    No tail cap is needed there: the hot-path pods are bumped fresh before each
+    benchmark endpoint, so the logs are bounded by one benchmark window. The
+    control-plane pods (maas-controller, maas-api) are NOT bumped, so their logs
+    are captured with the bounded tail of their target.
     """
     artifacts = args.artifact_dir / "artifacts"
 
     results = []
-    for target in ctx.hot_path_deployments:
+    for target in [*ctx.hot_path_deployments, *ctx.control_plane_deployments]:
+        tail = f"--tail={target.log_tail}" if target.log_tail is not None else "--tail=-1"
         logs_dir = target.artifact_dir(artifacts) / "logs"
         logs_dir.mkdir(parents=True, exist_ok=True)
         results.append(
@@ -336,7 +382,7 @@ def capture_pod_logs(args, ctx):
                 target.namespace,
                 "--all-containers",
                 "--prefix",
-                "--tail=-1",
+                tail,
             )
         )
         results.append(
@@ -351,7 +397,7 @@ def capture_pod_logs(args, ctx):
                 "--all-containers",
                 "--prefix",
                 "--previous",
-                "--tail=-1",
+                tail,
             )
         )
     return "; ".join(results)
@@ -554,6 +600,7 @@ def write_state_summary(args, ctx):
         "identity_metrics": summarize_identity_metrics(artifacts),
         "wasm_services": summarize_wasm_services(artifacts),
         "authorino": summarize_authorino(artifacts),
+        "maas_control_plane": summarize_control_plane(artifacts),
     }
     dest = artifacts / "praxis_state_summary.json"
     dest.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -790,6 +837,38 @@ def summarize_wasm_services(artifacts: Path) -> dict | None:
     except json.JSONDecodeError as exc:
         logger.warning("Failed to parse %s: %s", path, exc)
         return None
+
+
+def summarize_control_plane(artifacts: Path) -> dict:
+    """Observed MaaS control-plane details: running images of maas-controller and maas-api.
+
+    The images are the provenance record of the run: the one-off overrides
+    (poc/maas-image-override.sh) and RHOAI upgrades are only visible here. For
+    maas-controller, the RELATED_IMAGE_* env vars are also recorded -- an
+    overridden RELATED_IMAGE_ODH_MAAS_API_IMAGE changes the image maas-controller
+    deploys for maas-api. The deployment YAML artifacts are the robust record;
+    this is the summary extraction.
+    """
+    summary = {}
+    for dirname in ("maas-controller", "maas-api"):
+        doc = _load_yaml_file(artifacts / dirname / "deployment.yaml")
+        if not doc:
+            summary[dirname] = None
+            continue
+
+        containers = (doc.get("spec") or {}).get("template", {}).get("spec", {}).get(
+            "containers"
+        ) or []
+        entry = {"images": {c.get("name"): c.get("image") for c in containers}}
+        if dirname == "maas-controller":
+            related_images = {}
+            for container in containers:
+                for env in container.get("env") or []:
+                    if str(env.get("name", "")).startswith("RELATED_IMAGE_"):
+                        related_images[env["name"]] = env.get("value")
+            entry["related_images"] = related_images
+        summary[dirname] = entry
+    return summary
 
 
 if __name__ == "__main__":
