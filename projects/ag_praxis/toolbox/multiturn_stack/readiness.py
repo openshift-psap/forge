@@ -7,7 +7,14 @@ import yaml
 
 from projects.core.dsl.utils.k8s import oc, oc_get_json
 
-from .templates import CLIENT_TOKEN_KEY, PRAXIS_PORT, PRAXIS_SERVICE, SERVICE_CA_KEY, render_group
+from .templates import (
+    CLIENT_TOKEN_KEY,
+    PRAXIS_PORT,
+    PRAXIS_SERVICE,
+    SERVICE_CA_KEY,
+    component_image,
+    render_group,
+)
 
 
 def _mounted_yaml(args, path):
@@ -49,16 +56,18 @@ def _backend(namespace, service, port, container, image):
 
 
 def verify_stack(namespace: str, connection: dict, stack: dict):
-    pg = _backend(namespace, "postgres", 5432, "postgres", stack["postgres_image"])
-    simulator = _backend(namespace, "sim-llm", 8000, "sim", stack["simulator_image"])
+    pg = _backend(namespace, "postgres", 5432, "postgres", component_image(stack, "postgres"))
+    simulator = _backend(namespace, "sim-llm", 8000, "sim", component_image(stack, "simulator"))
     args = next(c for c in simulator["spec"]["containers"] if c["name"] == "sim")["args"]
     if f"--model={connection['model']}" not in args:
         raise ValueError("The selected simulator does not serve the requested benchmark model")
-    expected_itl = f"--inter-token-latency={stack['simulator_itl_ms']}ms"
+    expected_itl = f"--inter-token-latency={stack['simulator']['inter_token_latency']}"
     actual_itl = [arg for arg in args if arg.startswith("--inter-token-latency=")]
     if actual_itl != [expected_itl]:
         raise ValueError(f"Simulator Pod must specify {expected_itl} for this deployment")
-    gateway = _backend(namespace, PRAXIS_SERVICE, PRAXIS_PORT, "praxis", stack["praxis_image"])
+    gateway = _backend(
+        namespace, PRAXIS_SERVICE, PRAXIS_PORT, "praxis", component_image(stack, "praxis")
+    )
     if pg["metadata"]["name"] != "postgres" or not any(
         v.get("persistentVolumeClaim", {}).get("claimName") == "postgres-data"
         for v in pg["spec"]["volumes"]

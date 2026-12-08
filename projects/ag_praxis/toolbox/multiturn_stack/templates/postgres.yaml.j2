@@ -32,7 +32,7 @@ spec:
     seccompProfile: {type: RuntimeDefault}
   initContainers:
     - name: prepare-server-key
-      image: {{ stack.postgres_image | tojson }}
+      image: {{ image | tojson }}
       command: ["/bin/sh", "-ec"]
       env:
         - name: FORGE_DB_INSTANCE
@@ -71,7 +71,7 @@ spec:
         - {name: private, mountPath: /private}
   containers:
     - name: postgres
-      image: {{ stack.postgres_image | tojson }}
+      image: {{ image | tojson }}
       args:
         - run-postgresql
         - -c

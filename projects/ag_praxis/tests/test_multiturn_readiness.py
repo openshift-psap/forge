@@ -17,11 +17,14 @@ from projects.ag_praxis.toolbox.multiturn_stack.templates import render_group
 def deployment(monkeypatch):
     project = Path(__file__).parents[1]
     defaults = yaml.safe_load((project / "orchestration/config.d/multiturn.yaml").read_text())
-    defaults["stack"].update(
-        praxis_image="example.org/praxis:test",
-        postgres_storage_class="local-pg",
-        results_storage_class="local-results",
-    )
+    stack = defaults["stack"]
+    stack["praxis"]["image"] = "example.org/praxis:test"
+    stack["postgres"]["storage"]["class"] = "local-pg"
+    stack["results"]["storage"]["class"] = "local-results"
+    stack["simulator"] = {
+        "image": "example.org/sim@sha256:" + "a" * 64,
+        "inter_token_latency": "30ms",
+    }
     namespace = "custom-praxis"
     defaults["connection"]["ca_configmap"] = "custom-service-ca"
     inputs = {
@@ -185,7 +188,7 @@ def test_fresh_postgres_volume_rejects_foreign_data_and_allows_own_restart(deplo
 
 def test_new_latency_is_rendered_and_reuse_reports_drift(deployment):
     inputs = deployment.inputs
-    inputs["stack"]["simulator_itl_ms"] = 15
+    inputs["stack"]["simulator"]["inter_token_latency"] = "15ms"
     manifest, _ = render_group("simulator", **inputs)
     desired = manifest["spec"]["template"]["spec"]["containers"][0]["args"]
     assert "--inter-token-latency=15ms" in desired
@@ -228,7 +231,8 @@ def test_prepare_cli_validates_fixture_and_keeps_credentials_out_of_artifacts(de
     (meta / "variable_overrides.yaml").write_text(
         yaml.safe_dump(
             {
-                **{f"multiturn.stack.{k}": v for k, v in run.inputs["stack"].items()},
+                "multiturn.stack.praxis.image": run.inputs["stack"]["praxis"]["image"],
+                "platform.sim.image": run.inputs["stack"]["simulator"]["image"],
                 "multiturn.namespace": run.inputs["namespace"],
                 "multiturn.connection.ca_configmap": run.inputs["connection"]["ca_configmap"],
             }

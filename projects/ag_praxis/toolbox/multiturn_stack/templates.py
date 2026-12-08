@@ -8,12 +8,23 @@ from projects.core.dsl.template import render_template
 
 PRAXIS_SERVICE = "praxis"
 PRAXIS_PORT = 8080
+DEFAULT_POSTGRES_IMAGE = (
+    "quay.io/sclorg/postgresql-18-c10s@"
+    "sha256:4ed0ea7bc926897b096c542e1010d20ef5c77486b32f4819232121bf9287d9f4"
+)
 CLIENT_TOKEN_KEY = "token"
 SERVICE_CA_KEY = "service-ca.crt"
 
 
 def praxis_endpoint(namespace):
     return f"https://{PRAXIS_SERVICE}.{namespace}.svc:{PRAXIS_PORT}"
+
+
+def component_image(stack, component):
+    image = stack[component]["image"]
+    if component == "postgres" and image is None:
+        return DEFAULT_POSTGRES_IMAGE
+    return image
 
 
 def render_group(group, namespace, connection, stack):
@@ -27,6 +38,8 @@ def render_group(group, namespace, connection, stack):
         "connection": connection,
         "service_ca_key": SERVICE_CA_KEY,
     }
+    if group != "file-auth":
+        context["image"] = component_image(stack, group)
     objects = list(yaml.safe_load_all(render_template(template, context, templates_dir=directory)))
     # The provisioner owns these names, and waits for or verifies them by name.
     expected = {
@@ -60,7 +73,7 @@ def render_group(group, namespace, connection, stack):
             pod = obj["spec"] if kind == "Pod" else obj["spec"]["template"]["spec"]
             name = {"postgres": "postgres", "simulator": "sim", "praxis": "praxis"}[group]
             images = [c.get("image") for c in pod["containers"] if c["name"] == name]
-            if images != [stack[group + "_image"]]:
+            if images != [context["image"]]:
                 raise ValueError(f"{template} must use the configured image for container {name}")
         if group == "file-auth":
             key = "praxis.yaml" if identity[1] == "praxis-file-config" else "api-key-policy.yaml"
