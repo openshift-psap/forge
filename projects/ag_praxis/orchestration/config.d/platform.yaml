@@ -98,7 +98,7 @@ praxis:
   # requests with an instant empty HTTP 500 before auth. Valid range 1-1024;
   # out-of-range values silently fall back to 8. The effective limits are verified
   # against the gateway's live Envoy config after activation.
-  extproc_max_requests: null
+  extproc_max_requests: 1024
   # Identity-metrics toggle for the maas-gateway-auth AuthPolicy (the `metrics`
   # field of the identity response filter, hardcoded true by maas-controller's
   # template). With it on, authorino re-compiles and re-evaluates the filter's
@@ -124,7 +124,7 @@ praxis:
   # listener config. null removes forge's override, restoring the platform
   # baseline (the RHCL 200ms). Can also be used as a matrix deployment_level
   # dimension (e.g. ["200ms", "2s", "5s"]).
-  auth_timeout: 5s
+  auth_timeout: 10s
   # TTL (seconds) of the evaluation caches on the gateway AuthPolicy
   # (maas-gateway-auth): maas-controller ships ttl 60 on every cached rule
   # (apiKeyValidation, subscription-info) and regenerates the policy on
@@ -139,7 +139,7 @@ praxis:
   # authorino, it does not remove the RPC. Verified against the
   # kuadrant-derived AuthConfigs (what authorino actually evaluates). null
   # keeps the maas-controller default (60).
-  auth_cache_ttl: null
+  auth_cache_ttl: 3600
   # Size (MB) of authorino's evaluator cache (spec.evaluatorCacheSize on the
   # Authorino CR, default 1). NOT optional when raising auth_cache_ttl
   # (CONNLINK-2020): the cache (freecache) silently refuses entries larger
@@ -147,7 +147,7 @@ praxis:
   # the default 1 MB nothing may store, with no log or metric showing it.
   # Verified against the authorino Deployment rolled by the authorino-operator
   # (the --evaluator-cache-size container arg). null keeps the default (1).
-  auth_evaluator_cache_size: null
+  auth_evaluator_cache_size: 3
   payload_processing:
     replicas: 1
     cpu_request: 100m
