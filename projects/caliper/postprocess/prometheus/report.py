@@ -202,7 +202,7 @@ def _render_legend_html(legend) -> str:
     return f"<details><summary>Legend details ({series_count} series)</summary>{inner}</details>"
 
 
-def assemble_report(display_title: str, sections: list[str]) -> str:
+def assemble_report(display_title: str, sections: list[str], extra_css: str = "") -> str:
     sections_joined = "\n".join(sections)
     escaped_title = html_module.escape(display_title)
     return (
@@ -213,6 +213,7 @@ def assemble_report(display_title: str, sections: list[str]) -> str:
         f"<title>{escaped_title}</title>\n"
         f'<script src="https://cdn.plot.ly/plotly-latest.min.js"></script>\n'
         f"<style>\n"
+        f"{extra_css}\n"
         f"body {{ font-family: sans-serif; margin: 20px; }}\n"
         f".metric-section {{ margin-bottom: 40px; border-bottom: 1px solid #ccc; padding-bottom: 20px; }}\n"
         f".no-data {{ color: #888; font-style: italic; }}\n"
