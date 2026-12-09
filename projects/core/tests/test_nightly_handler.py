@@ -1,5 +1,8 @@
 """Tests for nightly Fournos job setup."""
 
+import json
+
+import projects.core.nightly.handler as nightly_handler
 from projects.core.nightly.handler import _get_forge_job_env
 
 
@@ -35,3 +38,22 @@ def test_uses_image_commit_when_no_ref_is_configured_or_inherited(monkeypatch):
     monkeypatch.delenv("PULL_NUMBER", raising=False)
 
     assert _get_forge_job_env(None, None) == {}
+
+
+def test_nightly_status_parameters_include_child_mlflow_parent_url(monkeypatch, tmp_path):
+    monkeypatch.setattr(nightly_handler.env, "ARTIFACT_DIR", tmp_path)
+    (tmp_path / "result.txt").write_text("SUCCESS")
+
+    nightly_handler._create_test_metadata(
+        "0123456789abcdef",
+        "mcp_gateway_version",
+        "https://mlflow.example/#/experiments/17/runs/parent-run/artifacts",
+    )
+
+    parameters = json.loads((tmp_path / "parameters.json").read_text())
+    assert parameters["outcome"] == "success"
+    assert parameters["mcp_gateway_version"] == "0123456789abcdef"
+    assert (
+        parameters["child_mlflow_run_url"]
+        == "https://mlflow.example/#/experiments/17/runs/parent-run/artifacts"
+    )

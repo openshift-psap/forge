@@ -83,6 +83,53 @@ class CaliperMLflowVerifier(NightlyVerifier):
     def _load_connection(self) -> dict:
         return load_mlflow_connection(self.secret_name, self.secret_file)
 
+    def get_job_run_url(self, job_name: str) -> str | None:
+        """Find the MLflow parent run for a completed Fournos job."""
+        from urllib.parse import quote
+
+        import mlflow
+
+        from projects.caliper.public.mlflow import assert_tracking_uri_has_no_userinfo
+
+        connection = self._load_connection()
+        with mlflow_tracking_context(connection, workspace=self.workspace):
+            client = mlflow.tracking.MlflowClient()
+            experiment = client.get_experiment_by_name(self.experiment)
+            if experiment is None:
+                logger.warning(
+                    "Cannot find MLflow run for Fournos job %s: experiment is missing",
+                    job_name,
+                )
+                return None
+
+            escaped_job_name = job_name.replace("\\", "\\\\").replace("'", "\\'")
+            runs = client.search_runs(
+                experiment_ids=[experiment.experiment_id],
+                filter_string=f"tags.fjob.name = '{escaped_job_name}'",
+                order_by=["start_time ASC"],
+                max_results=1000,
+            )
+
+        parent_runs = [run for run in runs if not run.data.tags.get("mlflow.parentRunId")]
+        run = next((run for run in parent_runs if run.info.run_name == job_name), None)
+        if run is None and parent_runs:
+            run = parent_runs[0]
+        if run is None:
+            logger.warning("No MLflow parent run found for Fournos job %s", job_name)
+            return None
+
+        tracking_uri = connection.get("tracking_uri", "").rstrip("/")
+        if not tracking_uri.startswith(("http://", "https://")):
+            logger.warning("Cannot build MLflow URL for Fournos job %s", job_name)
+            return None
+        assert_tracking_uri_has_no_userinfo(tracking_uri)
+
+        workspace_query = f"?workspace={quote(self.workspace, safe='')}" if self.workspace else ""
+        return (
+            f"{tracking_uri}#/experiments/{run.info.experiment_id}/runs/"
+            f"{run.info.run_id}/artifacts{workspace_query}"
+        )
+
     def _query_latest_run(self) -> str | None:
         import mlflow
 

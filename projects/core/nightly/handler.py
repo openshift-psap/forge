@@ -88,7 +88,7 @@ def _receive_image(receiver_name: str, receiver_cfg: dict) -> str:
 
 def _confirm_nightly(
     project: str, image_version: str, source_name: str, verifier_cfg: dict
-) -> None:
+) -> str | None:
     """Compare resolved version against last tested, create FournosJob if new."""
     verifier_cls = _resolve_class(verifier_cfg["class"])
     verifier = verifier_cls(verifier_cfg)
@@ -105,14 +105,15 @@ def _confirm_nightly(
             "nightly-noop", f"Version {image_version} already tested — no-op."
         )
         (env.ARTIFACT_DIR / "result.txt").write_text("NO-OP")
-        return
+        return None
 
     logger.info("New version detected: %s (previous: %s)", image_version, last_version or "<none>")
-    _create_fournos_job(project, image_version, verifier_cfg)
+    child_mlflow_run_url = _create_fournos_job(project, image_version, verifier_cfg, verifier)
 
     result_msg = f"FournosJob completed for {project} version {image_version}"
     ci_lib.add_notification_file("nightly-triggered", result_msg)
     (env.ARTIFACT_DIR / "result.txt").write_text("SUCCESS")
+    return child_mlflow_run_url
 
 
 @requires(
@@ -122,7 +123,9 @@ def _confirm_nightly(
     preset="nightly.preset",
     owner="nightly.owner",
 )
-def _create_fournos_job(project: str, version: str, verifier_cfg: dict, _cfg) -> None:
+def _create_fournos_job(
+    project: str, version: str, verifier_cfg: dict, verifier, _cfg
+) -> str | None:
     """Create a FournosJob for the full test run using the fournos_launcher toolbox."""
     from projects.fournos_launcher.toolbox.submit_and_wait.main import run as submit_and_wait
 
@@ -153,7 +156,7 @@ def _create_fournos_job(project: str, version: str, verifier_cfg: dict, _cfg) ->
         _cfg.pipeline,
     )
 
-    submit_and_wait(
+    job_context = submit_and_wait(
         project,
         cluster_name=_cfg.cluster,
         args=args_list,
@@ -167,8 +170,29 @@ def _create_fournos_job(project: str, version: str, verifier_cfg: dict, _cfg) ->
         wait=True,
     )
 
+    job_name = getattr(job_context, "final_job_name", None)
+    get_job_run_url = getattr(verifier, "get_job_run_url", None)
+    if not job_name or not callable(get_job_run_url):
+        logger.info("Child MLflow run URL is unavailable for the selected verifier")
+        return None
 
-def _create_test_metadata(version: str | None, version_parameter: str | None) -> None:
+    try:
+        run_url = get_job_run_url(job_name)
+    except Exception as exc:
+        logger.warning(
+            "Could not resolve child MLflow run URL (%s); omitting the status parameter",
+            type(exc).__name__,
+        )
+        return None
+
+    if run_url:
+        logger.info("Resolved child MLflow parent run URL for Fournos job %s", job_name)
+    return run_url
+
+
+def _create_test_metadata(
+    version: str | None, version_parameter: str | None, child_mlflow_run_url: str | None = None
+) -> None:
     """Write Caliper test metadata so the caliper export ``run_naming``
     templates can resolve the ``{outcome}`` placeholder and export nightly parameters."""
     result_file = env.ARTIFACT_DIR / "result.txt"
@@ -185,6 +209,8 @@ def _create_test_metadata(version: str | None, version_parameter: str | None) ->
     parameters = {"outcome": outcome}
     if version is not None and isinstance(version_parameter, str) and version_parameter.strip():
         parameters[version_parameter] = version
+    if child_mlflow_run_url:
+        parameters["child_mlflow_run_url"] = child_mlflow_run_url
 
     parameters_file = env.ARTIFACT_DIR / "parameters.json"
     parameters_file.write_text(json.dumps(parameters, indent=2, sort_keys=True) + "\n")
@@ -203,6 +229,7 @@ def run():
     logger.info("Project: %s, nightly source bundle: %s", project, source_name)
 
     image_version: str | None = None
+    child_mlflow_run_url: str | None = None
     try:
         try:
             image_version = _receive_image(source_name, receiver_cfg)
@@ -217,7 +244,9 @@ def run():
             ) from None
 
         try:
-            _confirm_nightly(project, image_version, source_name, verifier_cfg)
+            child_mlflow_run_url = _confirm_nightly(
+                project, image_version, source_name, verifier_cfg
+            )
         except Exception as exc:
             logger.error("confirm-nightly failed (%s); error details redacted", type(exc).__name__)
             ci_lib.add_notification_file(
@@ -229,4 +258,4 @@ def run():
                 "Nightly verification or job submission failed; error details were redacted"
             ) from None
     finally:
-        _create_test_metadata(image_version, version_parameter)
+        _create_test_metadata(image_version, version_parameter, child_mlflow_run_url)
