@@ -6,9 +6,17 @@ import logging
 
 import yaml
 
-from projects.core.dsl import always, entrypoint, execute_tasks, retry, task
+from projects.core.dsl import (
+    always,
+    entrypoint,
+    execute_tasks,
+    on_failure,
+    retry,
+    task,
+    user_notification,
+)
 from projects.core.dsl.template import render_template
-from projects.core.dsl.utils.k8s import best_effort_oc, oc, oc_apply
+from projects.core.dsl.utils.k8s import best_effort_oc, oc, oc_apply, oc_deletion_status
 
 logger = logging.getLogger("DSL")
 
@@ -124,13 +132,20 @@ def resolve_names(args, ctx):
 
 @task
 def delete_previous(args, ctx):
-    """Delete any existing MaaS resources before re-creating them."""
+    """Request deletion of any existing MaaS resources before re-creating them.
+
+    Deletions are issued with --wait=false: waiting for completion (and for the
+    appearance of the resources) is the job of wait_previous_deletion, which
+    fails fast with the state of any resource that refuses to disappear.
+    """
     best_effort_oc(
         "delete",
         "maassubscription",
         f"{args.model_namespace}-{ctx.model_ref_name}-subscription",
         "-n",
         args.tenant_namespace,
+        "--wait=false",
+        "--ignore-not-found",
     )
     best_effort_oc(
         "delete",
@@ -138,8 +153,18 @@ def delete_previous(args, ctx):
         f"{args.model_namespace}-{ctx.model_ref_name}-access",
         "-n",
         args.tenant_namespace,
+        "--wait=false",
+        "--ignore-not-found",
     )
-    best_effort_oc("delete", "maasmodelref", ctx.model_ref_name, "-n", args.model_namespace)
+    best_effort_oc(
+        "delete",
+        "maasmodelref",
+        ctx.model_ref_name,
+        "-n",
+        args.model_namespace,
+        "--wait=false",
+        "--ignore-not-found",
+    )
 
     if ctx.is_external:
         best_effort_oc(
@@ -148,6 +173,8 @@ def delete_previous(args, ctx):
             ctx.model_ref_name,
             "-n",
             args.model_namespace,
+            "--wait=false",
+            "--ignore-not-found",
         )
         best_effort_oc(
             "delete",
@@ -155,6 +182,8 @@ def delete_previous(args, ctx):
             f"{ctx.model_ref_name}-provider",
             "-n",
             args.model_namespace,
+            "--wait=false",
+            "--ignore-not-found",
         )
         best_effort_oc(
             "delete",
@@ -162,15 +191,104 @@ def delete_previous(args, ctx):
             ctx.model_ref_name,
             "-n",
             args.model_namespace,
+            "--wait=false",
+            "--ignore-not-found",
         )
         best_effort_oc(
-            "delete", "httproute", f"{ctx.model_ref_name}-route", "-n", args.model_namespace
+            "delete",
+            "httproute",
+            f"{ctx.model_ref_name}-route",
+            "-n",
+            args.model_namespace,
+            "--wait=false",
+            "--ignore-not-found",
         )
         best_effort_oc(
-            "delete", "secret", f"{ctx.model_ref_name}-creds", "-n", args.model_namespace
+            "delete",
+            "secret",
+            f"{ctx.model_ref_name}-creds",
+            "-n",
+            args.model_namespace,
+            "--wait=false",
+            "--ignore-not-found",
         )
 
-    return "Deleted previous MaaS resources"
+    return "Deletion of previous MaaS resources requested"
+
+
+def _previous_maas_resources(args, ctx):
+    """The resources delete_previous removes, as (kind, name, namespace) tuples."""
+    resources = [
+        (
+            "maassubscription",
+            f"{args.model_namespace}-{ctx.model_ref_name}-subscription",
+            args.tenant_namespace,
+        ),
+        (
+            "maasauthpolicy",
+            f"{args.model_namespace}-{ctx.model_ref_name}-access",
+            args.tenant_namespace,
+        ),
+        ("maasmodelref", ctx.model_ref_name, args.model_namespace),
+    ]
+    if ctx.is_external:
+        resources.extend(
+            [
+                (
+                    "externalmodel.inference.opendatahub.io",
+                    ctx.model_ref_name,
+                    args.model_namespace,
+                ),
+                (
+                    "externalprovider.inference.opendatahub.io",
+                    f"{ctx.model_ref_name}-provider",
+                    args.model_namespace,
+                ),
+                ("externalmodel.maas.opendatahub.io", ctx.model_ref_name, args.model_namespace),
+                ("httproute", f"{ctx.model_ref_name}-route", args.model_namespace),
+                ("secret", f"{ctx.model_ref_name}-creds", args.model_namespace),
+            ]
+        )
+    return resources
+
+
+def _notify_stuck_deletion(args, ctx, exception):
+    """on_failure handler: surface a blocked MaaS deletion in the run notifications."""
+    user_notification.error(
+        "maas-deletion-stuck",
+        "MaaS resources from a previous run could not be fully deleted; the model "
+        "cannot be re-registered until the cluster state is repaired.\n\n"
+        f"{exception}\n\n"
+        "A resource reported as 'deleting since ...' with finalizers is blocked in "
+        "Terminating: the maas-controller cleanup keeps failing (commonly the "
+        "subscription API-key revocation Job — check the maas-controller and "
+        "maas-api logs). This does not recover by waiting longer.",
+    )
+
+
+@on_failure(_notify_stuck_deletion)
+@retry(attempts=20, delay=15, backoff=1.0)
+@task
+def wait_previous_deletion(args, ctx):
+    """Wait for previously deleted MaaS resources to fully disappear.
+
+    Fails fast rather than applying on top of a half-deleted resource: applying
+    over an object stuck in Terminating silently produces a resource that never
+    becomes active (observed as a MaaSModelRef forever Pending on governance
+    pairing). The failure reason lists every lingering resource and whether its
+    deletion is merely slow or blocked by finalizers.
+    """
+    remaining = []
+    for kind, name, namespace in _previous_maas_resources(args, ctx):
+        status = oc_deletion_status(kind, name, namespace=namespace)
+        if status is None:
+            continue
+        remaining.append(f"{kind} {namespace}/{name}: {status}")
+
+    if remaining:
+        return False, "; ".join(remaining)
+
+    return "Previous MaaS resources fully deleted"
 
 
 def _template_context(args, ctx):

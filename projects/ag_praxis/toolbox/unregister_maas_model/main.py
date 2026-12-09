@@ -4,8 +4,15 @@ from __future__ import annotations
 
 import logging
 
-from projects.core.dsl import entrypoint, execute_tasks, task
-from projects.core.dsl.utils.k8s import best_effort_oc, oc
+from projects.core.dsl import (
+    entrypoint,
+    execute_tasks,
+    on_failure,
+    retry,
+    task,
+    user_notification,
+)
+from projects.core.dsl.utils.k8s import best_effort_oc, oc, oc_deletion_status
 
 logger = logging.getLogger("DSL")
 
@@ -134,9 +141,10 @@ def delete_maas_subscription(args, ctx):
         f"{args.model_namespace}-{ctx.model_ref_name}-subscription",
         "-n",
         args.tenant_namespace,
+        "--wait=false",
         "--ignore-not-found",
     )
-    return f"Deleted MaaSSubscription {ctx.model_ref_name}-subscription"
+    return f"Deletion of MaaSSubscription {ctx.model_ref_name}-subscription requested"
 
 
 @task
@@ -148,9 +156,10 @@ def delete_maas_auth_policy(args, ctx):
         f"{args.model_namespace}-{ctx.model_ref_name}-access",
         "-n",
         args.tenant_namespace,
+        "--wait=false",
         "--ignore-not-found",
     )
-    return f"Deleted MaaSAuthPolicy {ctx.model_ref_name}-access"
+    return f"Deletion of MaaSAuthPolicy {ctx.model_ref_name}-access requested"
 
 
 @task
@@ -162,9 +171,10 @@ def delete_maas_model_ref(args, ctx):
         ctx.model_ref_name,
         "-n",
         args.model_namespace,
+        "--wait=false",
         "--ignore-not-found",
     )
-    return f"Deleted MaaSModelRef {ctx.model_ref_name}"
+    return f"Deletion of MaaSModelRef {ctx.model_ref_name} requested"
 
 
 @task
@@ -179,6 +189,7 @@ def delete_external_model(args, ctx):
         ctx.model_ref_name,
         "-n",
         args.model_namespace,
+        "--wait=false",
         "--ignore-not-found",
     )
     best_effort_oc(
@@ -187,6 +198,7 @@ def delete_external_model(args, ctx):
         f"{ctx.model_ref_name}-provider",
         "-n",
         args.model_namespace,
+        "--wait=false",
         "--ignore-not-found",
     )
     best_effort_oc(
@@ -195,6 +207,7 @@ def delete_external_model(args, ctx):
         ctx.model_ref_name,
         "-n",
         args.model_namespace,
+        "--wait=false",
         "--ignore-not-found",
     )
     best_effort_oc(
@@ -203,6 +216,7 @@ def delete_external_model(args, ctx):
         f"{ctx.model_ref_name}-route",
         "-n",
         args.model_namespace,
+        "--wait=false",
         "--ignore-not-found",
     )
     best_effort_oc(
@@ -211,9 +225,89 @@ def delete_external_model(args, ctx):
         f"{ctx.model_ref_name}-creds",
         "-n",
         args.model_namespace,
+        "--wait=false",
         "--ignore-not-found",
     )
-    return f"Deleted ExternalModel, ExternalProvider, credential secret for {ctx.model_ref_name}"
+    return (
+        f"Deletion of ExternalModel, ExternalProvider, credential secret for "
+        f"{ctx.model_ref_name} requested"
+    )
+
+
+def _deleted_maas_resources(args, ctx):
+    """The resources this command deletes, as (kind, name, namespace) tuples."""
+    resources = [
+        (
+            "maassubscription",
+            f"{args.model_namespace}-{ctx.model_ref_name}-subscription",
+            args.tenant_namespace,
+        ),
+        (
+            "maasauthpolicy",
+            f"{args.model_namespace}-{ctx.model_ref_name}-access",
+            args.tenant_namespace,
+        ),
+        ("maasmodelref", ctx.model_ref_name, args.model_namespace),
+    ]
+    if ctx.is_external:
+        resources.extend(
+            [
+                (
+                    "externalmodel.inference.opendatahub.io",
+                    ctx.model_ref_name,
+                    args.model_namespace,
+                ),
+                (
+                    "externalprovider.inference.opendatahub.io",
+                    f"{ctx.model_ref_name}-provider",
+                    args.model_namespace,
+                ),
+                ("externalmodel.maas.opendatahub.io", ctx.model_ref_name, args.model_namespace),
+                ("httproute", f"{ctx.model_ref_name}-route", args.model_namespace),
+                ("secret", f"{ctx.model_ref_name}-creds", args.model_namespace),
+            ]
+        )
+    return resources
+
+
+def _notify_stuck_deletion(args, ctx, exception):
+    """on_failure handler: surface a blocked MaaS deletion in the run notifications."""
+    user_notification.error(
+        "maas-deletion-stuck",
+        "Unregister did not complete: MaaS resources could not be fully deleted. "
+        "They will block the next run, which cannot re-register the model until "
+        "the cluster state is repaired.\n\n"
+        f"{exception}\n\n"
+        "A resource reported as 'deleting since ...' with finalizers is blocked in "
+        "Terminating: the maas-controller cleanup keeps failing (commonly the "
+        "subscription API-key revocation Job — check the maas-controller and "
+        "maas-api logs). This does not recover by waiting longer.",
+    )
+
+
+@on_failure(_notify_stuck_deletion)
+@retry(attempts=20, delay=15, backoff=1.0)
+@task
+def wait_maas_deletion(args, ctx):
+    """Wait for the deleted MaaS resources to fully disappear.
+
+    Fails fast instead of leaving them half-deleted: a resource stuck in
+    Terminating (finalizer not clearing) stays forever and blocks the next run,
+    which cannot re-register the model until the cluster state is repaired. The
+    failure reason lists every lingering resource and whether its deletion is
+    merely slow or blocked by finalizers.
+    """
+    remaining = []
+    for kind, name, namespace in _deleted_maas_resources(args, ctx):
+        status = oc_deletion_status(kind, name, namespace=namespace)
+        if status is None:
+            continue
+        remaining.append(f"{kind} {namespace}/{name}: {status}")
+
+    if remaining:
+        return False, "; ".join(remaining)
+
+    return "MaaS resources fully deleted"
 
 
 if __name__ == "__main__":
