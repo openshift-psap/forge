@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from projects.ag_praxis.toolbox.multiturn_stack import main
+from projects.cluster.toolbox.deploy_postgres import main as pg
 from projects.kserve.toolbox.deploy_k8s_vllm_sim import main as sim
 from projects.kserve.toolbox.deploy_k8s_vllm_sim import retain
 
@@ -34,7 +35,13 @@ def phase(monkeypatch, tmp_path):
     objects, writes, classes = {}, [], []
     from_files = []
 
-    def get(kind, *, name, namespace, ignore_not_found=False, handled_secretly=False):
+    def get(
+        kind, *, name=None, namespace, ignore_not_found=False, handled_secretly=False, selector=None
+    ):
+        if kind in ("pods", "replicasets"):
+            k = "Pod" if kind == "pods" else "ReplicaSet"
+            return {"items": [o for (obj_kind, _), o in objects.items() if obj_kind == k]}
+        kind = {"secret": "Secret", "pvc": "PersistentVolumeClaim"}.get(kind, kind)
         assert handled_secretly == (kind == "Secret")
         return objects.get((kind, name))
 
@@ -68,6 +75,39 @@ def phase(monkeypatch, tmp_path):
             assert key not in objects
             writes.append(key)
             objects[key] = obj
+            if key == ("Deployment", "postgres"):
+                obj["metadata"]["uid"] = "pg-deploy"
+                objects["ReplicaSet", "pg-rs"] = {
+                    "metadata": {
+                        "name": "pg-rs",
+                        "uid": "pg-rs",
+                        "ownerReferences": [
+                            {"controller": True, "kind": "Deployment", "uid": "pg-deploy"}
+                        ],
+                    }
+                }
+                objects["Pod", "pg-pod"] = {
+                    "metadata": {
+                        "name": "pg-pod",
+                        "uid": "pg-pod",
+                        "ownerReferences": [
+                            {"controller": True, "kind": "ReplicaSet", "uid": "pg-rs"}
+                        ],
+                    },
+                    "spec": obj["spec"]["template"]["spec"],
+                    "status": {
+                        "phase": "Running",
+                        "conditions": [{"type": "Ready", "status": "True"}],
+                        "containerStatuses": [
+                            {
+                                "name": "postgres",
+                                "restartCount": 0,
+                                "state": {"running": {}},
+                                "ready": True,
+                            }
+                        ],
+                    },
+                }
             if key[1] == stack["simulator"]["name"]:
                 obj["metadata"]["uid"] = "uid-" + key[0]
             return SimpleNamespace(returncode=0, stdout=json.dumps(obj))
@@ -91,8 +131,22 @@ def phase(monkeypatch, tmp_path):
             task.__wrapped__(sim_args, ctx)
         return ctx
 
+    def execute_postgres_tasks(values):
+        args_pg, ctx = SimpleNamespace(**values), SimpleNamespace()
+        for task in (
+            pg.inspect_resources,
+            pg.prepare_service,
+            pg.prepare_deployment,
+            pg.wait_postgres_running,
+            pg.wait_postgres_ready,
+        ):
+            result = task.__wrapped__(args_pg, ctx)
+            assert not isinstance(result, tuple), result
+        return ctx
+
+    monkeypatch.setattr(pg, "execute_tasks", execute_postgres_tasks)
     monkeypatch.setattr(sim, "execute_tasks", execute_sim_tasks)
-    for module in (sim, retain):
+    for module in (sim, retain, pg):
         monkeypatch.setattr(module, "oc", oc)
         monkeypatch.setattr(module, "oc_get_json", get)
     monkeypatch.setattr(main, "verify_stack", Mock())
@@ -305,8 +359,25 @@ def test_cli_provisions_via_shared_command_and_second_prepare_creates_nothing(ph
         lambda values: main.prepare_application.__wrapped__(SimpleNamespace(**values), {}),
     )
     cli.prepare.callback.__wrapped__(None, None)
-    assert phase.writes.index(("Pod", "postgres")) < phase.writes.index(("Deployment", "alt-sim"))
+    assert phase.writes.index(("Deployment", "postgres")) < phase.writes.index(
+        ("Deployment", "alt-sim")
+    )
     assert phase.writes.index(("Service", "alt-sim")) < phase.writes.index(("Deployment", "praxis"))
     phase.writes.clear()
     cli.prepare.callback.__wrapped__(None, None)
     assert phase.writes == []
+
+
+@pytest.mark.parametrize("pod_name", ["postgres", "another-consumer"])
+def test_existing_pvc_consumer_stops_provision_before_writes(phase, pod_name):
+    ns = phase.args.namespace
+    phase.objects["Namespace", ns] = {"metadata": {"name": ns}}
+    phase.objects["Pod", pod_name] = {
+        "metadata": {"name": pod_name, "deletionTimestamp": "today"},
+        "spec": {
+            "volumes": [{"name": "v", "persistentVolumeClaim": {"claimName": "postgres-data"}}]
+        },
+    }
+    with pytest.raises(ValueError, match="use reuse"):
+        provision(**vars(phase.args))
+    assert not phase.writes

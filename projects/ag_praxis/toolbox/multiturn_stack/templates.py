@@ -4,11 +4,13 @@ from pathlib import Path
 
 import yaml
 
+from projects.cluster.toolbox import deploy_postgres
 from projects.core.dsl.template import render_template
 from projects.kserve.toolbox.deploy_k8s_vllm_sim import manifests as sim_manifests
 
 PRAXIS_SERVICE = "praxis"
 PRAXIS_PORT = 8080
+OWNER = {"forge.openshift.io/component": "ag-praxis-multiturn"}
 DEFAULT_POSTGRES_IMAGE = (
     "quay.io/sclorg/postgresql-18-c10s@"
     "sha256:4ed0ea7bc926897b096c542e1010d20ef5c77486b32f4819232121bf9287d9f4"
@@ -54,7 +56,22 @@ def praxis_configmaps(namespace, simulator_name):
     ]
 
 
+def postgres_settings(namespace, connection, stack):
+    return dict(
+        namespace=namespace,
+        image=component_image(stack, "postgres"),
+        pvc="postgres-data",
+        credential_secret="praxis-db",
+        ca_configmap=connection["ca_configmap"],
+        username="praxis",
+        database="praxis",
+        resource_labels=OWNER,
+    )
+
+
 def render_group(group, namespace, connection, stack):
+    if group == "postgres":
+        return deploy_postgres.render(**postgres_settings(namespace, connection, stack))
     if group == "file-auth":
         return praxis_configmaps(namespace, stack["simulator"]["name"])
     if group == "simulator":
@@ -76,14 +93,7 @@ def render_group(group, namespace, connection, stack):
     }
     objects = list(yaml.safe_load_all(render_template(template, context, templates_dir=directory)))
     # The provisioner owns these names, and waits for or verifies them by name.
-    expected = {
-        "postgres": {
-            ("Service", "postgres"),
-            ("ConfigMap", connection["ca_configmap"]),
-            ("Pod", "postgres"),
-        },
-        "praxis": {("Deployment", "praxis"), ("Service", PRAXIS_SERVICE)},
-    }[group]
+    expected = {("Deployment", "praxis"), ("Service", PRAXIS_SERVICE)}
     seen = set()
     for obj in objects:
         meta = obj.get("metadata", {}) if isinstance(obj, dict) else {}
@@ -103,7 +113,7 @@ def render_group(group, namespace, connection, stack):
             raise ValueError(f"Service/{PRAXIS_SERVICE} must expose port {PRAXIS_PORT}")
         if kind in ("Deployment", "Pod"):
             pod = obj["spec"] if kind == "Pod" else obj["spec"]["template"]["spec"]
-            name = {"postgres": "postgres", "praxis": "praxis"}[group]
+            name = "praxis"
             images = [c.get("image") for c in pod["containers"] if c["name"] == name]
             if images != [context["image"]]:
                 raise ValueError(f"{template} must use the configured image for container {name}")

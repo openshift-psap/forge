@@ -6,6 +6,7 @@ import json
 import re
 import secrets
 
+from projects.cluster.toolbox import deploy_postgres
 from projects.core.dsl import entrypoint, execute_tasks, task
 from projects.core.dsl.utils.k8s import matches_declared_fields, oc, oc_get_json
 from projects.kserve.toolbox.deploy_k8s_vllm_sim import main as deploy_sim_command
@@ -18,13 +19,14 @@ from .manifest_checks import (
 from .readiness import verify_stack
 from .templates import (
     CLIENT_TOKEN_KEY,
+    OWNER,
     PRAXIS_SERVICE,
     component_image,
+    postgres_settings,
     praxis_endpoint,
     render_group,
 )
 
-OWNER = {"forge.openshift.io/component": "ag-praxis-multiturn"}
 DIRECTORY = "praxis-file-directory"
 
 
@@ -189,8 +191,10 @@ def _setup_secrets(namespace, connection, running):
         existing = _get_secret(namespace, name)
         if existing:
             data[name] = _validate_secret(existing, keys)
-    if ("Pod", "postgres") in running and "praxis-db" not in data:
-        raise ValueError("Recover the missing PostgreSQL Secret for the existing database Pod")
+    if ("Deployment", "postgres") in running and "praxis-db" not in data:
+        raise ValueError(
+            "Recover the missing PostgreSQL Secret for the existing database Deployment"
+        )
     if ("Deployment", "praxis") in running and data.keys() != required.keys():
         raise ValueError("Recover the missing credentials for the existing Praxis Deployment")
     if DIRECTORY in data and client not in data:
@@ -265,6 +269,10 @@ def _prepare_dependencies(namespace, connection, stack):
             running[obj["kind"], obj["metadata"]["name"]] = existing
         else:
             missing.append(obj)
+    if ("Namespace", namespace) in running:
+        deploy_postgres.check_consumers(
+            namespace, "postgres-data", running.get(("Deployment", "postgres"))
+        )
     sim_name = stack["simulator"]["name"]
     check_pair(running.get(("Deployment", sim_name)), running.get(("Service", sim_name)))
     # OpenShift's service-ca signs into named Secrets. Refuse to claim unrelated certificates.
@@ -292,22 +300,17 @@ def _prepare_dependencies(namespace, connection, stack):
         _create(objects[0])
         missing.remove(objects[0])
     _setup_secrets(namespace, connection, running)
+    delegated = {
+        ("Deployment", "postgres"),
+        ("Service", "postgres"),
+        ("ConfigMap", connection["ca_configmap"]),
+        ("Deployment", sim_name),
+        ("Service", sim_name),
+        ("Deployment", "praxis"),
+    }
     for obj in missing:
-        if obj["kind"] == "Deployment" or (obj["kind"], obj["metadata"]["name"]) == (
-            "Service",
-            sim_name,
-        ):
-            continue  # The simulator toolbox owns its pair. Start Praxis after both dependencies.
-        _create(obj)
-    oc(
-        "wait",
-        "--for=condition=Ready",
-        "pod/postgres",
-        "-n",
-        namespace,
-        "--timeout=10m",
-        timeout_seconds=620,
-    )
+        if (obj["kind"], obj["metadata"]["name"]) not in delegated:
+            _create(obj)
 
 
 def _start_gateway(namespace, connection, stack):
@@ -357,8 +360,9 @@ def prepare_application(args, ctx):
         if args.stage in ("all", "dependencies"):
             _prepare_dependencies(args.namespace, args.connection, args.stack)
             if args.stage == "dependencies":
-                return "PostgreSQL and standalone dependencies prepared"
+                return "Standalone namespace, claims, credentials and configuration prepared"
             # Direct toolbox callers retain the complete prepare operation.
+            deploy_postgres.run(**postgres_settings(args.namespace, args.connection, args.stack))
             deploy_sim_command.run(
                 namespace=args.namespace,
                 model_name=args.connection["model"],

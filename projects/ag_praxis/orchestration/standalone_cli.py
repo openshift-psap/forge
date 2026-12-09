@@ -7,6 +7,7 @@ import click
 import yaml
 
 from projects.ag_praxis.toolbox import multiturn_stack
+from projects.cluster.toolbox import deploy_postgres
 from projects.core.library import ci, config, env, run
 from projects.kserve.toolbox.deploy_k8s_vllm_sim import main as deploy_sim_command
 
@@ -69,6 +70,7 @@ def prepare(praxis_image, praxis_version):
     lifecycle = config.project.get_config("multiturn.lifecycle")
     if lifecycle == "provision":
         multiturn_stack.prepare(**inputs, lifecycle=lifecycle, stage="dependencies")
+        deploy_postgres.run(**multiturn_stack.postgres_settings(**inputs))
         deploy_sim_command.run(
             namespace=inputs["namespace"],
             model_name=inputs["connection"]["model"],
