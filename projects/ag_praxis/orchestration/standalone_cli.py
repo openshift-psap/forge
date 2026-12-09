@@ -6,7 +6,7 @@ from pathlib import Path
 import click
 import yaml
 
-from projects.ag_praxis.toolbox import multiturn_stack
+from projects.ag_praxis.toolbox import multiturn_stack, prepare_praxis, verify_praxis
 from projects.cluster.toolbox import deploy_postgres
 from projects.core.library import ci, config, env, run
 from projects.kserve.toolbox.deploy_k8s_vllm_sim import main as deploy_sim_command
@@ -69,7 +69,7 @@ def prepare(praxis_image, praxis_version):
     inputs = selected_inputs(praxis_image, praxis_version)
     lifecycle = config.project.get_config("multiturn.lifecycle")
     if lifecycle == "provision":
-        multiturn_stack.prepare(**inputs, lifecycle=lifecycle, stage="dependencies")
+        multiturn_stack.prepare_dependencies(**inputs)
         deploy_postgres.run(**multiturn_stack.postgres_settings(**inputs))
         deploy_sim_command.run(
             namespace=inputs["namespace"],
@@ -78,9 +78,10 @@ def prepare(praxis_image, praxis_version):
             existing_policy="retain",
             resource_labels=multiturn_stack.OWNER,
         )
-        multiturn_stack.prepare(**inputs, lifecycle=lifecycle, stage="gateway")
-    else:
-        multiturn_stack.prepare(**inputs, lifecycle=lifecycle)
+        prepare_praxis.run(**inputs)
+    elif lifecycle != "reuse":
+        raise click.UsageError("multiturn.lifecycle must be reuse or provision")
+    verify_praxis.run(**inputs)
 
 
 @main.command()

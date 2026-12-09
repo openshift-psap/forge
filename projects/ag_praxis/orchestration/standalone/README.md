@@ -93,6 +93,23 @@ only available during provisioning.
 
 Set `platform.sim.inter_token_latency: "15ms"` to render `--inter-token-latency=15ms` on a new simulator. Standalone and one-turn use the same simulator image and ITL settings. The default ITL is `30ms`. Reuse checks the live container argument and reports a mismatch. To change a retained deployment, update that single argument via its owner, wait for the simulator rollout and then run prepare with the matching override. The requested simulator delay and the client's observed streaming interval are separate measurements.
 
+## Prepare and verify the gateway
+
+In `reuse`, the standalone CLI calls `verify-praxis` directly. In `provision`, it prepares the namespace, credentials, claims and configuration, calls the shared PostgreSQL and simulator toolboxes, then runs `prepare-praxis` followed by `verify-praxis`.
+
+The two gateway commands can also run individually from the Forge repository root. Supply the benchmark namespace, the resolved `multiturn.connection` JSON object and the resolved `multiturn.stack` JSON object including the selected `platform.sim` name, image and inter-token latency under `simulator`. The connection contains the client Secret name. Forge reads the credential in the cluster.
+
+```bash
+toolbox() {
+  env -i HOME="$HOME" PATH="$PATH" PYTHONPATH="$PWD" KUBECONFIG="$KUBECONFIG" ARTIFACT_DIR="$ARTIFACT_DIR" \
+    ./bin/run_toolbox ag_praxis "$@"
+}
+toolbox prepare-praxis --namespace "$NAMESPACE" --connection "$CONNECTION_JSON" --stack "$STACK_JSON"
+toolbox verify-praxis --namespace "$NAMESPACE" --connection "$CONNECTION_JSON" --stack "$STACK_JSON"
+```
+
+Run `prepare-praxis` after provisioning its dependencies. Its three tasks wait for the simulator, create or check the gateway Deployment, and wait for Praxis. The read-only verifier checks PostgreSQL storage, simulator settings, the Praxis endpoint, mounted configuration and CA, file-backed credentials, and a PostgreSQL application login over verified TLS. Each check appears by name in Forge's task log.
+
 ## Cleanup
 
 ```bash

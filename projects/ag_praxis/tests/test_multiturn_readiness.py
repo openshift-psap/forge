@@ -2,15 +2,18 @@
 
 import base64
 import hashlib
+import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import yaml
 
-from projects.ag_praxis.toolbox.multiturn_stack import readiness
 from projects.ag_praxis.toolbox.multiturn_stack.templates import render_group
+from projects.ag_praxis.toolbox.verify_praxis import main as readiness
 
 
 @pytest.fixture(params=["postgres", "postgres-847bd9c-abcde"])
@@ -112,6 +115,14 @@ def deployment(monkeypatch, request):
         )
         return SimpleNamespace(stdout="t\n")
 
+    def execute(values):
+        args, ctx = SimpleNamespace(**values), SimpleNamespace()
+        for task in vars(readiness).values():
+            if getattr(task, "is_dsl_task", False) is True:
+                task.__wrapped__(args, ctx)
+        return ctx
+
+    monkeypatch.setattr(readiness, "execute_tasks", execute)
     monkeypatch.setattr(readiness, "oc", exec_read)
     monkeypatch.setattr(readiness, "oc_get_json", get)
     return SimpleNamespace(
@@ -125,7 +136,7 @@ def deployment(monkeypatch, request):
 
 
 def test_ready_endpoints_allow_verified_runtime_digests(deployment):
-    readiness.verify_stack(**deployment.inputs)
+    readiness.run(**deployment.inputs)
 
 
 @pytest.mark.parametrize(
@@ -153,7 +164,7 @@ def test_readiness_rejects_drift_without_exposing_secrets(deployment, drift, cap
     else:
         run.mounts["api-keys.yaml"] = yaml.safe_dump({"keys": [{"hash": "sha256:wrong"}]})
     with pytest.raises(ValueError) as failure:
-        readiness.verify_stack(**run.inputs)
+        readiness.run(**run.inputs)
     for private in (run.token, run.digest, base64.b64encode(run.token.encode()).decode()):
         assert private not in str(failure.value) + caplog.text
 
@@ -201,18 +212,14 @@ def test_new_latency_is_rendered_and_reuse_reports_drift(deployment):
     desired = manifest["spec"]["template"]["spec"]["containers"][0]["args"]
     assert "--inter-token-latency=15ms" in desired
     with pytest.raises(ValueError, match="15ms"):
-        readiness.verify_stack(**inputs)
+        readiness.run(**inputs)
     deployment.objects["pod", "alt-sim-pod"]["spec"]["containers"][0]["args"] = desired
-    readiness.verify_stack(**inputs)
+    readiness.run(**inputs)
 
 
-def test_cli_prepare_cleanup_prepare_retains_fixture_and_keeps_credentials_out_of_artifacts(
-    deployment, tmp_path
-):
-    import json
-    import os
-    import sys
-
+@pytest.fixture
+def fixture_oc(deployment, tmp_path):
+    """Emulate reads. Any cluster mutation during reuse fails the subprocess."""
     run = deployment
     oc = tmp_path / "oc"
     oc.write_text(
@@ -228,7 +235,7 @@ def test_cli_prepare_cleanup_prepare_retains_fixture_and_keeps_credentials_out_o
         "elif a[0] == 'exec' and 'cat' in a:\n"
         "    print(mounts[Path(a[-1]).name])\n"
         f"elif a[0] == 'exec' and 'pod/{run.pg_name}' in a and sys.stdin.read().startswith('SELECT'):\n"
-        "    print('t')\n"
+        "    print('f' if Path(__file__).with_name('sql-fails').exists() else 't')\n"
         "else:\n"
         "    sys.exit(2)\n"
     )
@@ -236,6 +243,18 @@ def test_cli_prepare_cleanup_prepare_retains_fixture_and_keeps_credentials_out_o
     (tmp_path / "fixture").write_text(
         json.dumps([{"/".join(k): v for k, v in run.objects.items()}, run.mounts])
     )
+    return {
+        "HOME": str(tmp_path),
+        "PATH": f"{tmp_path}:{os.defpath}",
+        "PYTHONPATH": str(Path(__file__).resolve().parents[3]),
+        "ARTIFACT_DIR": str(tmp_path / "artifacts"),
+    }
+
+
+def test_cli_prepare_cleanup_prepare_retains_fixture_and_keeps_credentials_out_of_artifacts(
+    deployment, tmp_path, fixture_oc
+):
+    run = deployment
     meta = tmp_path / "artifacts/000__ci_metadata"
     meta.mkdir(parents=True)
     (meta / "variable_overrides.yaml").write_text(
@@ -263,11 +282,7 @@ def test_cli_prepare_cleanup_prepare_retains_fixture_and_keeps_credentials_out_o
         result = subprocess.run(
             [sys.executable, "-m", "projects.ag_praxis.orchestration.standalone_cli", action],
             cwd=root,
-            env={
-                "HOME": str(tmp_path),
-                "PATH": f"{tmp_path}:{os.defpath}",
-                "ARTIFACT_DIR": str(directory),
-            },
+            env={**fixture_oc, "ARTIFACT_DIR": str(directory)},
             capture_output=True,
             check=True,
         )
@@ -290,4 +305,47 @@ def test_reuse_rejects_claim_mounted_outside_data_path(deployment):
     server = next(c for c in pod["spec"]["containers"] if c["name"] == "postgres")
     next(m for m in server["volumeMounts"] if m["name"] == "data")["mountPath"] = "/unrelated"
     with pytest.raises(ValueError, match="must mount PVC/postgres-data"):
-        readiness.verify_stack(**deployment.inputs)
+        readiness.run(**deployment.inputs)
+
+
+@pytest.mark.parametrize("failure", ["latency", "sql"])
+def test_verify_toolbox_identifies_failed_task(deployment, tmp_path, fixture_oc, failure):
+    settings = deployment.inputs
+    if failure == "latency":
+        settings["stack"]["simulator"]["inter_token_latency"] = "15ms"
+        task, reason = "verify_simulator_model_and_latency", "--inter-token-latency=15ms"
+    else:
+        (tmp_path / "sql-fails").touch()
+        task, reason = "verify_postgres_login_over_tls", "PostgreSQL 18 application login"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "bin/run_toolbox",
+            "ag_praxis",
+            "verify-praxis",
+            "--namespace",
+            settings["namespace"],
+            "--connection",
+            json.dumps(settings["connection"]),
+            "--stack",
+            json.dumps(settings["stack"]),
+        ],
+        cwd=Path(__file__).resolve().parents[3],
+        env=fixture_oc,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    logs = result.stdout + result.stderr
+    assert f"TASK EXCEPTION: {task}" in logs and reason in logs, logs
+    if failure == "latency":
+        assert "SKIPPING TASK: verify_postgres_login_over_tls" in logs
+    for path in (tmp_path / "artifacts").rglob("*"):
+        if path.is_file():
+            logs += path.read_text()
+    for private in (
+        deployment.token,
+        deployment.digest,
+        base64.b64encode(deployment.token.encode()).decode(),
+    ):
+        assert private not in logs
