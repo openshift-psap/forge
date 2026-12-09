@@ -20,15 +20,18 @@ from projects.core.notifications.helpers import (
     get_test_artifacts_root,
     read_test_duration,
 )
-from projects.core.notifications.provider import NotificationContext, SlackNotificationProvider
+from projects.core.notifications.provider import (
+    FINISH_REASON_COMPLETED,
+    FINISH_REASON_COMPLETED_WITH_CENSORING,
+    NotificationContext,
+    SlackNotificationProvider,
+)
 
 logger = logging.getLogger(__name__)
 
 # Relative improvement beyond threshold is reported as improvement.
 # Matches Caliper max_relative_regression semantics (fraction → percent).
 _DEFAULT_INTERESTING_PCT = 10.0
-_COMPLETED_FINISH_REASONS = {"success", "completed"}
-_CENSORED_FINISH_REASON = "completed with censoring"
 
 _GROUP_LABEL_KEYS = (
     "num_servers",
@@ -62,7 +65,7 @@ class CaliperSlackProvider(SlackNotificationProvider):
     def should_notify(self, context: NotificationContext) -> bool:
         from projects.core.library import config
 
-        if context.finish_reason not in _COMPLETED_FINISH_REASONS:
+        if context.finish_reason != FINISH_REASON_COMPLETED:
             # Failures and completed-with-censoring runs should always be
             # visible, but censoring is a warning rather than a test failure.
             return True
@@ -84,10 +87,13 @@ def format_caliper_slack_message(context: NotificationContext) -> str:
     report = load_analyze_report(context)
     interesting = interesting_results(report) if report else []
 
-    if context.finish_reason not in _COMPLETED_FINISH_REASONS | {_CENSORED_FINISH_REASON}:
+    if context.finish_reason not in {
+        FINISH_REASON_COMPLETED,
+        FINISH_REASON_COMPLETED_WITH_CENSORING,
+    }:
         icon = ":x:"
         headline = f"{context.project_name} test failed"
-    elif context.finish_reason == _CENSORED_FINISH_REASON:
+    elif context.finish_reason == FINISH_REASON_COMPLETED_WITH_CENSORING:
         icon = ":warning:"
         headline = f"{context.project_name} test completed with artifact censoring"
     elif interesting:
@@ -118,7 +124,7 @@ def format_caliper_slack_message(context: NotificationContext) -> str:
 
     if interesting:
         parts.append("*Changes:*\n" + format_interesting_changes(interesting))
-    elif context.finish_reason in _COMPLETED_FINISH_REASONS and report:
+    elif context.finish_reason == FINISH_REASON_COMPLETED and report:
         verdict = (report.get("overall") or {}).get("verdict") or (
             report.get("analysis") or {}
         ).get("status", "")

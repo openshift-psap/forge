@@ -29,7 +29,11 @@ from projects.core.notifications.caliper_slack import (
     load_analyze_report,
 )
 from projects.core.notifications.helpers import read_test_duration
-from projects.core.notifications.provider import NotificationContext
+from projects.core.notifications.provider import (
+    FINISH_REASON_COMPLETED,
+    FINISH_REASON_COMPLETED_WITH_CENSORING,
+    NotificationContext,
+)
 
 
 def _result_row(row: dict, verdict: str) -> dict:
@@ -178,7 +182,7 @@ def test_load_analyze_report_from_artifact_dir(tmp_path: Path, fake_config):
     )
     ctx = NotificationContext(
         status={},
-        finish_reason="success",
+        finish_reason=FINISH_REASON_COMPLETED,
         project_name="mcp_gateway",
         artifact_dir=tmp_path,
     )
@@ -209,7 +213,7 @@ def test_format_message_regression_headline(tmp_path: Path, fake_config, monkeyp
                 "backends": {"mlflow": {"run_url": "https://mlflow.example/run/1"}}
             }
         },
-        finish_reason="success",
+        finish_reason=FINISH_REASON_COMPLETED,
         project_name="mcp_gateway",
         artifact_dir=tmp_path,
     )
@@ -233,7 +237,7 @@ def test_load_analyze_report_raises_on_corrupt_json(tmp_path: Path, fake_config)
     out.write_text("{not-json", encoding="utf-8")
     ctx = NotificationContext(
         status={},
-        finish_reason="success",
+        finish_reason=FINISH_REASON_COMPLETED,
         project_name="mcp_gateway",
         artifact_dir=tmp_path,
     )
@@ -274,7 +278,7 @@ def test_should_notify_skips_quiet_success(tmp_path: Path, fake_config):
     )
     ctx = NotificationContext(
         status={},
-        finish_reason="completed",
+        finish_reason=FINISH_REASON_COMPLETED,
         project_name="mcp_gateway",
         artifact_dir=tmp_path,
     )
@@ -286,7 +290,7 @@ def test_censoring_is_reported_as_warning_not_test_failure(tmp_path: Path, fake_
     _write_report(tmp_path, _report())
     ctx = NotificationContext(
         status={"success": True, "censoring_occurred": True},
-        finish_reason="completed with censoring",
+        finish_reason=FINISH_REASON_COMPLETED_WITH_CENSORING,
         project_name="mcp_gateway",
         artifact_dir=tmp_path,
     )
@@ -363,7 +367,7 @@ def test_read_test_duration_uses_test_phase_not_first_pipeline_phase(tmp_path: P
 
     context = NotificationContext(
         status={},
-        finish_reason="completed",
+        finish_reason=FINISH_REASON_COMPLETED,
         project_name="mcp_gateway",
         artifact_dir=tmp_path,
     )
@@ -384,7 +388,7 @@ def test_read_test_duration_does_not_use_another_phase_when_test_is_missing(
 
     context = NotificationContext(
         status={},
-        finish_reason="completed",
+        finish_reason=FINISH_REASON_COMPLETED,
         project_name="mcp_gateway",
         artifact_dir=tmp_path,
     )
