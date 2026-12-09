@@ -10,7 +10,7 @@ from projects.kserve.toolbox.deploy_k8s_vllm_sim import main, retain
 
 
 def test_default_still_replaces_and_preserves_simulator_options(monkeypatch, tmp_path):
-    oc = Mock(return_value=SimpleNamespace(stdout="deployment-uid"))
+    oc = Mock(return_value=SimpleNamespace(stdout="1"))
     apply = Mock()
     monkeypatch.setattr(main, "oc", oc)
     monkeypatch.setattr(main, "oc_apply", apply)
@@ -21,6 +21,10 @@ def test_default_still_replaces_and_preserves_simulator_options(monkeypatch, tmp
         main.delete_existing.__wrapped__(args, ctx)
         main.create_deployment.__wrapped__(args, ctx)
         main.create_service.__wrapped__(args, ctx)
+        assert (
+            main.wait_deployment_ready.original_func(args, ctx)
+            == "Deployment sim-llm ready with 1 replicas"
+        )
         return ctx
 
     monkeypatch.setattr(main, "execute_tasks", execute)
@@ -35,11 +39,12 @@ def test_default_still_replaces_and_preserves_simulator_options(monkeypatch, tmp
         ("delete", "deployment", "sim-llm"),
         ("delete", "service", "sim-llm"),
     ]
+    assert oc.call_args.args[-1] == "jsonpath={.status.availableReplicas}"
     deployment, service = [call.args[1] for call in apply.call_args_list]
     flags = deployment["spec"]["template"]["spec"]["containers"][0]["args"]
     assert flags[flags.index("--served-model-name") + 1 :][:2] == ["first", "second"]
     assert {"--max-num-seqs=10240", "--time-to-first-token=1000ms"}.issubset(flags)
-    assert service["metadata"]["ownerReferences"][0]["uid"] == "deployment-uid"
+    assert service["metadata"]["ownerReferences"][0]["uid"] == "1"
 
 
 @pytest.mark.parametrize("foreign", [True, False])
@@ -61,3 +66,10 @@ def test_concurrent_create_checks_winner_without_overwriting(monkeypatch, foreig
     else:
         assert retain.create_or_verify(desired, {"owner": "benchmark"}) == "winner"
     assert [call.args[0] for call in create.call_args_list] == ["create"]
+
+
+def test_caller_can_delegate_readiness_without_polling(monkeypatch):
+    oc = Mock()
+    monkeypatch.setattr(main, "oc", oc)
+    assert main.wait_deployment_ready.original_func(SimpleNamespace(wait_for_ready=False), None)
+    oc.assert_not_called()

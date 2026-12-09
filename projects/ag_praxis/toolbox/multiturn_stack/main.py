@@ -264,6 +264,7 @@ def prepare(*, namespace: str, connection: dict, stack: dict, lifecycle: str, st
             model_name=connection["model"],
             **stack["simulator"],
             existing_policy="retain",
+            wait_for_ready=False,
             resource_labels=OWNER,
         )
     prepare_praxis.run(**inputs)

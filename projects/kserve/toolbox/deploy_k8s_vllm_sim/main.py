@@ -33,6 +33,7 @@ def run(
     inter_token_latency: str = "30ms",
     mode: str = manifests.MODE,
     existing_policy: str = "replace",
+    wait_for_ready: bool = True,
     resource_labels: dict[str, str] | None = None,
 ) -> str:
     """Deploy an llm-d simulator as a Deployment + Service.
@@ -51,6 +52,7 @@ def run(
         inter_token_latency: Simulated inter-token latency.
         mode: Simulator response mode.
         existing_policy: Replace resources (default) or retain and verify them.
+        wait_for_ready: Wait for available replicas unless the caller performs readiness checks.
         resource_labels: Additional ownership labels required in retain mode.
     """
     if existing_policy not in ("replace", "retain"):
@@ -165,6 +167,8 @@ def create_service(args, ctx):
 @task
 def wait_deployment_ready(args, ctx):
     """Wait for the sim Deployment to have available replicas."""
+    if not args.wait_for_ready:
+        return "Simulator readiness delegated to the caller"
     result = oc(
         "get",
         "deployment",

@@ -108,7 +108,11 @@ toolbox prepare-praxis --namespace "$NAMESPACE" --connection "$CONNECTION_JSON" 
 toolbox verify-praxis --namespace "$NAMESPACE" --connection "$CONNECTION_JSON" --stack "$STACK_JSON"
 ```
 
-Run `prepare-praxis` after provisioning its dependencies. It waits for the simulator and checks both gateway resources and serving-certificate ownership before the first write. It creates or checks the Service first so OpenShift can issue `praxis-serving-cert`, then creates or checks the Deployment and waits for its rollout. If creation stops after the Service, rerun the same command. It retains the matching Service and certificate and creates the missing Deployment. The read-only verifier checks PostgreSQL storage, simulator settings, the Praxis endpoint, mounted configuration and CA, file-backed credentials, and a PostgreSQL application login over verified TLS. Each check appears by name in Forge's task log.
+Run `prepare-praxis` after provisioning its dependencies. It waits for the simulator Pod to be Running and Ready, then checks both gateway resources and serving-certificate ownership before the first write. It creates or checks the Service first so OpenShift can issue `praxis-serving-cert`, then creates or checks the Deployment and waits for its rollout. If creation stops after the Service, rerun the same command. It retains the matching Service and certificate and creates the missing Deployment. The read-only verifier checks PostgreSQL storage, simulator settings, the Praxis endpoint, mounted configuration and CA, file-backed credentials, and a PostgreSQL application login over verified TLS. Each check appears by name in Forge's task log.
+
+During standalone provisioning, `prepare-praxis` owns the simulator wait. The shared simulator command defaults to waiting for available replicas for its other callers. Forge reports separate Running and Ready tasks for each standalone Deployment. Startup polls every five seconds for about one minute. Once Running, the simulator gets about ten minutes for its HTTP probe and Praxis gets about five minutes for its TCP probe. Both checks require the same Pod to become Ready and its Deployment rollout to complete.
+
+The task log identifies the selected Pod and reports container waiting reasons and scheduling conditions when available. A restarted container, a terminal Pod, or replacement of the tracked Running Pod fails preparation. These checks use Kubernetes reads. In `reuse`, the CLI continues to call the read-only verifier directly.
 
 ## Cleanup
 
