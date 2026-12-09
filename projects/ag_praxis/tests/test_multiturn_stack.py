@@ -403,17 +403,22 @@ def test_prepare_toolbox_creates_gateway_once_and_waits_in_order(phase, tmp_path
         "from pathlib import Path\n"
         "import json, sys\n"
         "root = Path(__file__).parent\n"
-        "obj = root / 'gateway.json'\n"
         "args = sys.argv[1:]\n"
-        "with (root / 'calls').open('a') as f: print(' '.join(args), file=f)\n"
-        "if args[:2] == ['rollout', 'status']: pass\n"
-        "elif args[:3] == ['get', 'Deployment', 'praxis']:\n"
+        "def record(action):\n"
+        "    with (root / 'calls').open('a') as f: print(action, file=f)\n"
+        "if args[:2] == ['rollout', 'status']:\n"
+        "    record('wait ' + args[2])\n"
+        "elif args[0] == 'get':\n"
+        "    obj = root / (args[1] + '-' + args[2])\n"
         "    if not obj.exists():\n"
-        "        print('Error from server (NotFound): deployments.apps praxis not found', file=sys.stderr)\n"
+        "        print('Error from server (NotFound): resource not found', file=sys.stderr)\n"
         "        sys.exit(1)\n"
         "    print(obj.read_text())\n"
-        "elif args[0] == 'create' and not obj.exists():\n"
-        "    obj.write_text(json.dumps(json.load(sys.stdin)))\n"
+        "elif args[:3] == ['create', '-f', '-']:\n"
+        "    obj = json.load(sys.stdin)\n"
+        "    kind = obj['kind']\n"
+        "    with (root / (kind + '-' + obj['metadata']['name'])).open('x') as f: json.dump(obj, f)\n"
+        "    record('create ' + kind)\n"
         "else: sys.exit(2)\n"
     )
     script.chmod(0o700)
@@ -443,19 +448,80 @@ def test_prepare_toolbox_creates_gateway_once_and_waits_in_order(phase, tmp_path
             text=True,
         )
         assert result.returncode == 0, result.stdout + result.stderr
-    commands = [line.split()[:3] for line in (tmp_path / "calls").read_text().splitlines()]
-    wait_sim = ["rollout", "status", "deployment/sim-llm"]
-    wait_gateway = ["rollout", "status", "deployment/praxis"]
-    get_gateway = ["get", "Deployment", "praxis"]
-    assert commands == [
-        wait_sim,
-        get_gateway,
-        ["create", "-f", "-"],
-        wait_gateway,
-        wait_sim,
-        get_gateway,
-        wait_gateway,
+    assert (tmp_path / "calls").read_text().splitlines() == [
+        "wait deployment/sim-llm",
+        "create Service",
+        "create Deployment",
+        "wait deployment/praxis",
+        "wait deployment/sim-llm",
+        "wait deployment/praxis",
     ]
+
+
+@pytest.mark.parametrize("owner_marker", ["ownerReferences", "annotations"])
+def test_gateway_retry_keeps_service_and_certificate(phase, monkeypatch, owner_marker):
+    settings = vars(phase.args)
+    create = gateway.create
+
+    def interrupted(obj):
+        if obj["kind"] == "Deployment":
+            raise RuntimeError("interrupted")
+        create(obj)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(gateway, "create", interrupted)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            gateway.run(**settings)
+    assert phase.writes == [("Service", "praxis")]
+    service = phase.objects["Service", "praxis"]
+    service["metadata"]["uid"] = "service-uid"
+    metadata = (
+        {owner_marker: [{"kind": "Service", "uid": "service-uid"}]}
+        if owner_marker == "ownerReferences"
+        else {owner_marker: {"service.beta.openshift.io/originating-service-uid": "service-uid"}}
+    )
+    cert = phase.objects["Secret", "praxis-serving-cert"] = {"metadata": metadata}
+    phase.writes.clear()
+    gateway.run(**settings)
+    assert phase.writes == [("Deployment", "praxis")]
+    deployment = phase.objects["Deployment", "praxis"]
+    phase.writes.clear()
+    gateway.run(**settings)
+    assert phase.writes == []
+    assert phase.objects["Service", "praxis"] is service
+    assert phase.objects["Secret", "praxis-serving-cert"] is cert
+    assert phase.objects["Deployment", "praxis"] is deployment
+
+
+@pytest.mark.parametrize(
+    "conflict", ["foreign_deployment", "service_drift", "foreign_cert", "orphan_cert"]
+)
+@pytest.mark.parametrize("entrypoint", [gateway.run, main.run])
+def test_gateway_conflict_precedes_writes(phase, conflict, entrypoint):
+    settings = vars(phase.args)
+    if conflict == "foreign_deployment":
+        phase.objects["Deployment", "praxis"] = {"metadata": {"labels": {}}}
+        error = "not owned"
+    else:
+        if conflict != "orphan_cert":
+            service = next(
+                obj
+                for obj in main.render_stack(**settings)
+                if obj["kind"] == "Service" and obj["metadata"]["name"] == "praxis"
+            )
+            phase.objects["Service", "praxis"] = service
+            service["metadata"]["uid"] = "praxis-uid"
+        if conflict == "service_drift":
+            service["spec"]["ports"][0]["port"] = 8443
+            error = "differs"
+        else:
+            phase.objects["Secret", "praxis-serving-cert"] = {
+                "metadata": {"ownerReferences": [{"kind": "Service", "uid": "other-uid"}]}
+            }
+            error = "does not belong"
+    with pytest.raises(ValueError, match=error):
+        entrypoint(**settings)
+    assert not phase.writes
 
 
 def test_dependency_tasks_create_once_and_keep_credentials_out_of_artifacts(
@@ -470,6 +536,8 @@ def test_dependency_tasks_create_once_and_keep_credentials_out_of_artifacts(
     with env.TempArtifactDir(tmp_path):
         main.run(**vars(phase.args))
         assert ("Secret", "praxis-file-client") in phase.writes
+        assert ("Service", "praxis") not in phase.writes
+        assert ("Deployment", "praxis") not in phase.writes
         phase.writes.clear()
         main.run(**vars(phase.args))
     assert not phase.writes

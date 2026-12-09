@@ -70,7 +70,7 @@ less public-manifests.yaml
 
 Pass the same option to `prepare` when ready. For repeated runs, keep the full image reference in `multiturn.stack.praxis.image`. The simulator and PostgreSQL images use `platform.sim.image` and `multiturn.stack.postgres.image`. PostgreSQL 18, the expected container entry points, and the existing Service and mount contracts are prerequisites. Reuse verifies the requested tag against the Pod specification or a selected digest against the image reference/runtime identity. A tag can move in a registry. Use a digest to reproduce a benchmark.
 
-The [application templates](../../toolbox/multiturn_stack/templates) define the Kubernetes resources. Two configuration files supply the Praxis ConfigMaps:
+The [gateway manifest](../../toolbox/prepare_praxis/templates/praxis.yaml.j2) defines the Praxis Service and Deployment. Offline preview and the prepare command use the same renderer. Two separate configuration files supply the Praxis ConfigMaps:
 
 - [api-key-policy.yaml](../../toolbox/multiturn_stack/config/api-key-policy.yaml) is the static policy. Praxis mounts it from `praxis-file-policy` at `/etc/praxis/api-key-policy.yaml`. It reads the credential hashes from the separately mounted `praxis-file-directory` Secret.
 - [praxis.yaml.j2](../../toolbox/multiturn_stack/config/praxis.yaml.j2) renders the gateway configuration with the namespace and listener port. Praxis loads it from `praxis-file-config` at `/etc/praxis/config/praxis.yaml`. Its policy filter points to the mounted policy file via `config_path`.
@@ -108,7 +108,7 @@ toolbox prepare-praxis --namespace "$NAMESPACE" --connection "$CONNECTION_JSON" 
 toolbox verify-praxis --namespace "$NAMESPACE" --connection "$CONNECTION_JSON" --stack "$STACK_JSON"
 ```
 
-Run `prepare-praxis` after provisioning its dependencies. Its three tasks wait for the simulator, create or check the gateway Deployment, and wait for Praxis. The read-only verifier checks PostgreSQL storage, simulator settings, the Praxis endpoint, mounted configuration and CA, file-backed credentials, and a PostgreSQL application login over verified TLS. Each check appears by name in Forge's task log.
+Run `prepare-praxis` after provisioning its dependencies. It waits for the simulator and checks both gateway resources and serving-certificate ownership before the first write. It creates or checks the Service first so OpenShift can issue `praxis-serving-cert`, then creates or checks the Deployment and waits for its rollout. If creation stops after the Service, rerun the same command. It retains the matching Service and certificate and creates the missing Deployment. The read-only verifier checks PostgreSQL storage, simulator settings, the Praxis endpoint, mounted configuration and CA, file-backed credentials, and a PostgreSQL application login over verified TLS. Each check appears by name in Forge's task log.
 
 ## Cleanup
 

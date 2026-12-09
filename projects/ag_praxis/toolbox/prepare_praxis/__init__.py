@@ -1,3 +1,4 @@
 from .main import run
+from .manifests import render
 
-__all__ = ["run"]
+__all__ = ["render", "run"]
