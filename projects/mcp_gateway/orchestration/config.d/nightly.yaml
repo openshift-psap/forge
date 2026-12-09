@@ -1,0 +1,27 @@
+source: ghcr
+sources:
+  ghcr:
+    receiver:
+      class: "projects.mcp_gateway.nightly_resolvers.ghcr_receiver.GHCRReceiver"
+      repo: "Kuadrant/mcp-gateway"
+      image: "kuadrant/mcp-gateway"
+    verifier:
+      class: "projects.caliper.orchestration.mlflow_verifier.CaliperMLflowVerifier"
+      experiment: "mcp-gw-cpt-ghcr"
+      version_parameter: "mcp_gateway_version"
+  # Example bundle for another source. Keep commented until its receiver exists.
+  # quay:
+  #   receiver:
+  #     class: "projects.mcp_gateway.nightly_resolvers.quay_receiver.QuayReceiver"
+  #     repo: "example/mcp-gateway"
+  #     image: "mcp-gateway"
+  #   verifier:
+  #     class: "projects.caliper.orchestration.mlflow_verifier.CaliperMLflowVerifier"
+  #     experiment: "mcp-gw-cpt-quay"
+  #     version_parameter: "mcp_gateway_version"
+cluster: "avis-cluster"
+version_key: "infrastructure.mcp_gateway_version"
+pipeline: "forge-full"
+preset: "demo"
+owner: "ashtakb"
+forge_pull_sha: null

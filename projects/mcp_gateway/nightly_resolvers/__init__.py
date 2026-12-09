@@ -1,5 +1,6 @@
 """MCP Gateway nightly resolvers.
 
 Contains ImageReceiver implementations for different image sources.
-Receiver selection is config-driven via nightly.sources.<source>.receiver.
+The selected nightly source bundle configures both its receiver and verifier
+under nightly.sources.<source>.
 """

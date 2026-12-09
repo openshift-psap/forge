@@ -10,6 +10,7 @@ Error visibility is provided via notification files in the CI metadata directory
 from __future__ import annotations
 
 import importlib
+import json
 import logging
 import os
 
@@ -21,10 +22,26 @@ from projects.core.library.postprocess import create_test_metadata
 logger = logging.getLogger(__name__)
 
 
-def _get_source_config() -> dict:
-    """Read the source-specific config from nightly.sources.<source>."""
-    source = config.project.get_config("nightly.source")
-    return config.project.get_config(f"nightly.sources.{source}")
+def _get_source_config() -> tuple[str, dict]:
+    """Load the selected source bundle, including its receiver and verifier."""
+    source_name = config.project.get_config("nightly.source")
+    if not isinstance(source_name, str) or not source_name.strip():
+        raise ValueError("nightly.source must be a non-empty string")
+
+    source_cfg = config.project.get_config(f"nightly.sources.{source_name}")
+    if not isinstance(source_cfg, dict):
+        raise TypeError(f"nightly.sources.{source_name} must be a mapping")
+
+    for kind in ("receiver", "verifier"):
+        plugin_cfg = source_cfg.get(kind)
+        if not isinstance(plugin_cfg, dict):
+            raise TypeError(f"nightly.sources.{source_name}.{kind} must be a mapping")
+        if not isinstance(plugin_cfg.get("class"), str):
+            raise ValueError(
+                f"nightly.sources.{source_name}.{kind}.class must be a dotted class path"
+            )
+
+    return source_name, source_cfg
 
 
 def _resolve_class(dotted_path: str):
@@ -34,12 +51,12 @@ def _resolve_class(dotted_path: str):
     return getattr(mod, class_name)
 
 
-def _receive_image(source_cfg: dict) -> str:
-    """Resolve the latest available version from the source's receiver."""
-    receiver_cls = _resolve_class(source_cfg["receiver"])
-    receiver = receiver_cls()
+def _receive_image(receiver_name: str, receiver_cfg: dict) -> str:
+    """Resolve the latest available version using the selected receiver."""
+    receiver_cls = _resolve_class(receiver_cfg["class"])
+    receiver = receiver_cls(receiver_cfg)
 
-    logger.info("Using receiver: %s", type(receiver).__name__)
+    logger.info("Using receiver '%s': %s", receiver_name, type(receiver).__name__)
     version = receiver.get_latest_version()
     logger.info("Resolved version: %s", version)
 
@@ -50,21 +67,17 @@ def _receive_image(source_cfg: dict) -> str:
     return version
 
 
-def _confirm_nightly(project: str, image_version: str, source_cfg: dict) -> None:
+def _confirm_nightly(
+    project: str, image_version: str, source_name: str, verifier_cfg: dict
+) -> None:
     """Compare resolved version against last tested, create FournosJob if new."""
-    verifier_cls = _resolve_class(config.project.get_config("nightly.verifier"))
-    verifier = verifier_cls()
+    verifier_cls = _resolve_class(verifier_cfg["class"])
+    verifier = verifier_cls(verifier_cfg)
 
-    logger.info("Using verifier: %s", type(verifier).__name__)
-    try:
-        last_version = verifier.get_last_tested_version()
-    except Exception as e:
-        logger.warning(
-            "Verifier failed (bootstrap scenario?): %s. "
-            "Treating as no previous version — will launch a new run.",
-            e,
-        )
-        last_version = ""
+    logger.info("Using verifier from source bundle '%s': %s", source_name, type(verifier).__name__)
+    last_version = verifier.get_last_tested_version()
+    if last_version is None:
+        logger.info("No previous tested version found; this is the initial nightly run.")
     logger.info("Last tested version: '%s'", last_version or "<none>")
 
     if image_version == last_version:
@@ -76,11 +89,11 @@ def _confirm_nightly(project: str, image_version: str, source_cfg: dict) -> None
         return
 
     logger.info("New version detected: %s (previous: %s)", image_version, last_version or "<none>")
-    _create_fournos_job(project, image_version, source_cfg)
+    _create_fournos_job(project, image_version, verifier_cfg)
 
-    result_msg = f"FournosJob created for {project} version {image_version}"
+    result_msg = f"FournosJob completed for {project} version {image_version}"
     ci_lib.add_notification_file("nightly-triggered", result_msg)
-    (env.ARTIFACT_DIR / "result.txt").write_text(result_msg)
+    (env.ARTIFACT_DIR / "result.txt").write_text("SUCCESS")
 
 
 @requires(
@@ -90,7 +103,7 @@ def _confirm_nightly(project: str, image_version: str, source_cfg: dict) -> None
     preset="nightly.preset",
     owner="nightly.owner",
 )
-def _create_fournos_job(project: str, version: str, source_cfg: dict, _cfg) -> None:
+def _create_fournos_job(project: str, version: str, verifier_cfg: dict, _cfg) -> None:
     """Create a FournosJob for the full test run using the fournos_launcher toolbox."""
     from projects.fournos_launcher.toolbox.submit_and_wait.main import run as submit_and_wait
 
@@ -98,8 +111,15 @@ def _create_fournos_job(project: str, version: str, source_cfg: dict, _cfg) -> N
 
     args_list = [_cfg.preset] if _cfg.preset else []
 
+    forge_pull_sha = config.project.get_config(
+        "nightly.forge_pull_sha", None, print=False, warn=False
+    )
+    if not forge_pull_sha:
+        forge_pull_sha = os.environ.get("PULL_PULL_SHA")
+    job_env = {"PULL_PULL_SHA": forge_pull_sha} if forge_pull_sha else {}
+
     overrides = {_cfg.version_key: version}
-    if mlflow_experiment := source_cfg.get("mlflow_experiment"):
+    if mlflow_experiment := verifier_cfg.get("experiment"):
         overrides["caliper.export.backend.mlflow.config.experiment"] = mlflow_experiment
         logger.info("MLflow experiment override: %s", mlflow_experiment)
 
@@ -120,23 +140,33 @@ def _create_fournos_job(project: str, version: str, source_cfg: dict, _cfg) -> N
         owner=_cfg.owner,
         display_name=f"nightly {project} {version}",
         pipeline_name=_cfg.pipeline,
+        env=job_env,
         exclusive=True,
-        wait=False,
+        wait=True,
     )
 
 
-def _create_test_metadata() -> None:
+def _create_test_metadata(version: str | None, version_parameter: str | None) -> None:
     """Write Caliper test metadata so the caliper export ``run_naming``
-    templates can resolve the ``{outcome}`` placeholder."""
+    templates can resolve the ``{outcome}`` placeholder and export nightly parameters."""
     result_file = env.ARTIFACT_DIR / "result.txt"
-    if result_file.exists():
-        outcome = "noop" if result_file.read_text().strip() == "NO-OP" else "launched"
-    else:
+    if not result_file.exists():
         outcome = "error"
+    else:
+        result = result_file.read_text().strip()
+        outcome = {"NO-OP": "no-op", "SUCCESS": "success"}.get(result, "error")
 
     labels = {"outcome": outcome}
     create_test_metadata(env.ARTIFACT_DIR, labels, dump_config=False)
     logger.info("Wrote test labels: %s", labels)
+
+    parameters = {"outcome": outcome}
+    if version is not None and isinstance(version_parameter, str) and version_parameter.strip():
+        parameters[version_parameter] = version
+
+    parameters_file = env.ARTIFACT_DIR / "parameters.json"
+    parameters_file.write_text(json.dumps(parameters, indent=2, sort_keys=True) + "\n")
+    logger.info("Wrote nightly MLflow parameters: %s", sorted(parameters))
 
 
 def run():
@@ -144,21 +174,37 @@ def run():
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
     project = config.project.get_config("project.name")
-    source_cfg = _get_source_config()
-    logger.info("Project: %s, source config: %s", project, source_cfg)
+    source_name, source_cfg = _get_source_config()
+    receiver_cfg = source_cfg["receiver"]
+    verifier_cfg = source_cfg["verifier"]
+    version_parameter = verifier_cfg.get("version_parameter")
+    logger.info("Project: %s, nightly source bundle: %s", project, source_name)
 
+    image_version: str | None = None
     try:
-        image_version = _receive_image(source_cfg)
-    except Exception as e:
-        logger.error("receive-image failed: %s", e)
-        ci_lib.add_notification_file("nightly-receive-image-failed", f"FATAL: {e}")
-        raise
+        try:
+            image_version = _receive_image(source_name, receiver_cfg)
+        except Exception as exc:
+            logger.error("receive-image failed (%s); error details redacted", type(exc).__name__)
+            ci_lib.add_notification_file(
+                "nightly-receive-image-failed",
+                "FATAL: image receiver failed; error details were redacted to protect credentials.",
+            )
+            raise RuntimeError(
+                "Nightly image receiver failed; error details were redacted"
+            ) from None
 
-    try:
-        _confirm_nightly(project, image_version, source_cfg)
-    except Exception as e:
-        logger.error("confirm-nightly failed: %s", e)
-        ci_lib.add_notification_file("nightly-confirm-failed", f"FATAL: {e}")
-        raise
+        try:
+            _confirm_nightly(project, image_version, source_name, verifier_cfg)
+        except Exception as exc:
+            logger.error("confirm-nightly failed (%s); error details redacted", type(exc).__name__)
+            ci_lib.add_notification_file(
+                "nightly-confirm-failed",
+                "FATAL: nightly verification or job submission failed; "
+                "error details were redacted to protect credentials.",
+            )
+            raise RuntimeError(
+                "Nightly verification or job submission failed; error details were redacted"
+            ) from None
     finally:
-        _create_test_metadata()
+        _create_test_metadata(image_version, version_parameter)

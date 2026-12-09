@@ -10,7 +10,11 @@ from abc import ABC, abstractmethod
 
 
 class ImageReceiver(ABC):
-    """Fetches the latest available version from a container registry."""
+    """Fetches the latest version using a selected receiver's config mapping."""
+
+    def __init__(self, receiver_config: dict):
+        """Initialize with the selected receiver's configuration."""
+        self.receiver_config = receiver_config
 
     @abstractmethod
     def get_latest_version(self) -> str:
