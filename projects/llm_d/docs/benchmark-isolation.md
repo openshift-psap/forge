@@ -109,3 +109,29 @@ benchmarks:
         - name: VLLM_DEV_MODE
           value: "1"
 ```
+
+## Opt-in deployment sharing between run_specs
+
+`runtime.share_deployment_between_run_specs` (default `false`) lets
+multi-workload jobs deliberately opt out of per-workload isolation and use
+the rhaiis methodology instead: run_specs with the same model, deployment
+profile and namespace share one deployment — the first spec deploys it and
+runs the cluster-level setup, later specs reuse it, and only the last spec
+of the group removes it.
+
+What this accepts, per the factors above:
+
+- **KV-cache residue**: later workloads run against a deployment warmed by
+  the earlier ones. GuideLLM's per-benchmark prefix keys mitigate this for
+  standard load generation, but the isolation is not guaranteed.
+- **Learned routing state**: on intelligentrouting profiles, the EPP
+  scheduler receives live KV-cache events and adapts its prefix-aware
+  scoring; a reused deployment carries the routing state learned from the
+  earlier workloads.
+- **KV transfer state**: P/D (NixlConnector) and KV-offload deployments
+  keep KV state in the transfer path or the offload store across workloads.
+
+Benchmarks carrying `deployment_overrides` never share a deployment, even
+with sharing enabled: their rendered manifest is their own (for example a
+workload-specific `--max-model-len`), so reusing another workload's
+deployment would run against the wrong configuration.

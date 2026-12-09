@@ -39,7 +39,7 @@ from projects.guidellm.toolbox.run_smoke_request import main as run_smoke_reques
 from projects.kserve.toolbox.capture_llmisvc_state import main as capture_llmisvc_state
 from projects.kserve.toolbox.deploy_llmisvc import main as deploy_llmisvc
 from projects.kserve.toolbox.wait_kserve_ready import main as wait_kserve_ready
-from projects.llm_d.orchestration import runtime_config
+from projects.llm_d.orchestration import profiler_phase, runtime_config
 from projects.llm_d.orchestration.prepare_phase import prepare_model_cache
 from projects.llm_d.orchestration.render_inference_service import (
     render_inference_service_from_parts,
@@ -277,12 +277,49 @@ def run_all_tests(stop_on_error: bool = False) -> int:
     from projects.llm_d.orchestration import runtime_config
 
     max_exit_code = 0
+    run_specs = runtime_config.get_run_specs()
+
+    # Deployments can be shared between run_specs with the same model,
+    # deployment profile and namespace: the first spec deploys, later specs
+    # reuse it, and only the last spec of each group removes it. This is
+    # what makes a multi-workload (rhaiis-style) job pay the deployment
+    # cost once. Off by default: per-workload deployment isolation is the
+    # llm_d methodology (docs/benchmark-isolation.md), and stateful
+    # deployment shapes (EPP prefix-cache learning, P/D KV transfer, KV
+    # offload) must not silently carry one workload's state into the next
+    # one's measurements. Benchmarks with deployment_overrides never share:
+    # their rendered manifest is their own.
+    share_deployments = config.project.get_config(
+        "runtime.share_deployment_between_run_specs", False
+    )
+    deployment_keys = []
+    for run_spec in run_specs:
+        with runtime_config.activate_run_spec(run_spec):
+            key = (run_spec.model_name, run_spec.deployment_profile_name, run_spec.namespace)
+            if not share_deployments or runtime_config.get_benchmark_deployment_overrides():
+                key = (*key, run_spec.benchmark_key)
+        deployment_keys.append(key)
+
     try:
-        for run_spec in runtime_config.get_run_specs():
+        for run_index, run_spec in enumerate(run_specs):
             with runtime_config.activate_run_spec(run_spec):
                 with env.NextArtifactDir(run_spec.artifact_dirname):
+                    deployment_key = deployment_keys[run_index]
+                    reuse_deployment = deployment_key in deployment_keys[:run_index]
+                    keep_deployment = deployment_key in deployment_keys[run_index + 1 :]
+                    if reuse_deployment or keep_deployment:
+                        logger.info(
+                            "Deployment %s shared with %s run_spec(s): reuse=%s keep=%s",
+                            deployment_key,
+                            deployment_keys.count(deployment_key) - 1,
+                            reuse_deployment,
+                            keep_deployment,
+                        )
                     try:
-                        exit_code = do_test()
+                        exit_code = do_test(
+                            reuse_deployment=reuse_deployment,
+                            keep_deployment=keep_deployment,
+                        )
                         max_exit_code = max(max_exit_code, exit_code)
 
                         if exit_code != 0 and stop_on_error:
@@ -328,6 +365,7 @@ def run_finalizers(
     benchmark_times: tuple[datetime, datetime] | None = None,
     test_start_time: datetime | None = None,
     capture_session: Any = None,
+    keep_deployment: bool = False,
 ) -> tuple[type[BaseException], BaseException, Any] | None:
     def _run_finalizer(
         description: str,
@@ -402,12 +440,15 @@ def run_finalizers(
         "cleaning up runtime resources",
         cleanup_test_resources,
         llmisvc_name=llmisvc_name or "llmisvc-name-not-available",
+        keep_deployment=keep_deployment,
     )
 
     return primary_exc, finalizer_exc
 
 
-def _start_trace_capture(deployment_id: str, *, manifest_path: Path):
+def _start_trace_capture(
+    deployment_id: str, *, manifest_path: Path, reuse_deployment: bool = False
+):
     """Deploy the trace collector for this capture, or return None when disabled.
 
     A startup failure raises: requested tracing must fail setup rather than run
@@ -423,12 +464,12 @@ def _start_trace_capture(deployment_id: str, *, manifest_path: Path):
     from projects.cluster.library.tracing.instrumentation import build_capture_id
     from projects.cluster.library.tracing.models import TracingConfigError
 
-    if config.project.get_config("runtime.kserve.reuse_existing"):
+    if reuse_deployment or config.project.get_config("runtime.kserve.reuse_existing"):
         # A reused service keeps its original, untraced manifest, so it would
         # send nothing to the new collector.
         raise TracingConfigError(
-            "tracing requires a fresh deployment, but runtime.kserve.reuse_existing "
-            "reuses an existing inference service without the tracing instrumentation; "
+            "tracing requires a fresh deployment, but the deployment is being reused "
+            "(runtime.kserve.reuse_existing, or an earlier run_spec deployed it); "
             "disable one of them"
         )
 
@@ -654,11 +695,25 @@ def teardown_profiler_injector_if_configured(
     teardown(namespace=namespace, labels=_injector_labels())
 
 
-def do_test() -> int:
+def do_test(*, reuse_deployment: bool = False, keep_deployment: bool = False) -> int:
+    """Run one test (one run_spec): deploy, benchmark, capture, clean up.
+
+    Args:
+        reuse_deployment: An earlier run_spec already deployed (and set up the
+            cluster for) this model/profile/namespace: reuse the existing
+            LLMInferenceService instead of deploying a fresh one.
+        keep_deployment: A later run_spec reuses this deployment: the
+            finalizers must not delete the LLMInferenceService (per-run_spec
+            resources — smoke pod, benchmark job — are still cleaned up).
+    """
     # Load minimal config needed for orchestration flow
 
     namespace = runtime_config.get_namespace()
     dry_run = config.project.get_config("runtime.kserve.dry_run", False)
+
+    # Fail fast on missing profiler upload prerequisites, before deploying.
+    if profiler_phase.is_enabled():
+        profiler_phase.validate_config()
 
     if not dry_run:
         # Ensure namespace exists before starting any deployments
@@ -669,14 +724,21 @@ def do_test() -> int:
         # Ensure LocalQueue exists when kueue is enabled
         ensure_kueue_local_queue()
 
-        # Delete all existing resources if configured
-        cleanup_existing_resources(namespace)
+        if reuse_deployment:
+            # The cluster-level setup and the deployment itself were prepared
+            # by an earlier run_spec sharing them: re-validating here would
+            # only repeat work, and the start-of-run cleanup would destroy
+            # the deployment the earlier spec left for this one.
+            logger.info("Reusing the deployment prepared by an earlier run_spec")
+        else:
+            # Delete all existing resources if configured
+            cleanup_existing_resources(namespace)
 
-        # validate before prepare: fail_if_not_enabled is a safeguard against
-        # accidentally enabling UWM, so it must run before prepare gets a chance to.
-        validate_user_workload_monitoring()
-        validate_gpu_operator_dcgm.run()
-        prepare_user_workload_monitoring(during="test")
+            # validate before prepare: fail_if_not_enabled is a safeguard against
+            # accidentally enabling UWM, so it must run before prepare gets a chance to.
+            validate_user_workload_monitoring()
+            validate_gpu_operator_dcgm.run()
+            prepare_user_workload_monitoring(during="test")
 
         # Deploy the profiler injector before any pods are created: the
         # webhook must be active to inject into labelled serving pods. The
@@ -718,10 +780,16 @@ def do_test() -> int:
         # Start the trace collector before the instrumented serving pods, so no
         # spans are lost at startup. Tracing off is a no-op.
         if not dry_run:
-            capture_session = _start_trace_capture(actual_llmisvc_name, manifest_path=manifest_path)
+            capture_session = _start_trace_capture(
+                actual_llmisvc_name,
+                manifest_path=manifest_path,
+                reuse_deployment=reuse_deployment,
+            )
 
         # Step 2: Deploy using the actual name from the manifest
-        endpoint_url = deploy_inference_service_from_manifest(manifest_path, actual_llmisvc_name)
+        endpoint_url = deploy_inference_service_from_manifest(
+            manifest_path, actual_llmisvc_name, reuse_deployment=reuse_deployment
+        )
 
         if dry_run:
             logging.warning("Running in dry-run mode, skipping the rest of the test steps")
@@ -734,7 +802,17 @@ def do_test() -> int:
 
         run_smoke_request(endpoint_url=endpoint_url)
 
-        # Run burn-in phase if enabled (primes KV cache and CUDA kernels)
+        # Run the PyTorch profiler phase if enabled (collects traces before
+        # the benchmark; failures are non-fatal and only notify).
+        profiler_phase.run_profiler_phase(
+            endpoint_url=endpoint_url,
+            llmisvc_name=actual_llmisvc_name,
+            namespace=namespace,
+        )
+
+        # Run burn-in phase if enabled (primes KV cache and CUDA kernels).
+        # Skipped when the profiler ran: the profiler drive already primed
+        # the model, mirroring the rhaiis warmup/profiler interplay.
         _run_burnin_if_enabled(endpoint_url=endpoint_url)
 
         benchmark_start = datetime.now(UTC)
@@ -773,6 +851,7 @@ def do_test() -> int:
                 benchmark_times=benchmark_times,
                 test_start_time=test_start_time,
                 capture_session=capture_session,
+                keep_deployment=keep_deployment,
             )
         elif capture_session is not None:
             _remove_trace_collector_without_capture(capture_session)
@@ -900,12 +979,20 @@ def build_inference_service_manifest(llmisvc_name: str) -> tuple[Path, str]:
     return manifest_path, actual_llmisvc_name
 
 
-def deploy_inference_service_from_manifest(manifest_path: Path, actual_llmisvc_name: str) -> str:
+def deploy_inference_service_from_manifest(
+    manifest_path: Path,
+    actual_llmisvc_name: str,
+    *,
+    reuse_deployment: bool = False,
+) -> str:
     """Deploy LLMInferenceService from pre-built manifest and return endpoint URL.
 
     Args:
         manifest_path: Path to the pre-built manifest
         actual_llmisvc_name: The actual name of the LLMInferenceService from the manifest
+        reuse_deployment: Reuse the LLMInferenceService deployed by an earlier
+            run_spec (same model, profile and namespace) instead of deploying
+            a fresh one; falls back to a fresh deployment when it is absent.
 
     Returns:
         Gateway endpoint URL
@@ -926,7 +1013,7 @@ def deploy_inference_service_from_manifest(manifest_path: Path, actual_llmisvc_n
         namespace=namespace,
         llmisvc_name=actual_llmisvc_name,
         gateway=gateway,
-        reuse_existing=reuse_existing,
+        reuse_existing=reuse_existing or reuse_deployment,
         dry_run=dry_run,
     )
     if endpoint_url:
@@ -1085,6 +1172,10 @@ def _should_run_burnin() -> bool:
     """Determine if burn-in phase should run based on the burnin config."""
     burnin_cfg = runtime_config.get_burnin_config()
     if not burnin_cfg.get("enabled", False):
+        return False
+
+    if profiler_phase.workload_completed():
+        logger.info("Burn-in phase skipped: the profiler phase already drove the model")
         return False
 
     return True
@@ -1246,11 +1337,14 @@ def write_endpoint_url(*, artifact_dir: Path, endpoint_url: str | None) -> None:
     endpoint_file.write_text(f"{endpoint_url}\n", encoding="utf-8")
 
 
-def cleanup_test_resources(llmisvc_name: str | None) -> None:
+def cleanup_test_resources(llmisvc_name: str | None, *, keep_deployment: bool = False) -> None:
     """Cleanup test resources using the toolbox script
 
     Args:
         llmisvc_name: The actual LLMInferenceService name that was deployed, or None if deployment failed
+        keep_deployment: Do not delete the LLMInferenceService: a later
+            run_spec reuses this deployment. Per-run_spec resources (smoke
+            pod, benchmark job) are still cleaned up.
     """
 
     # Skip cleanup when in dry-run mode
@@ -1267,11 +1361,18 @@ def cleanup_test_resources(llmisvc_name: str | None) -> None:
     platform = runtime_config.get_platform_config()
     smoke = platform["smoke"]
 
+    if keep_deployment:
+        logger.info(
+            "Keeping LLMInferenceService %s for a later run_spec reusing this deployment",
+            llmisvc_name,
+        )
+
     cleanup_test_resources_command.run(
         namespace=namespace,
         inference_service_name=llmisvc_name,
         smoke_pod_name=smoke["pod_name"],
         benchmark_job_name=runtime_config.get_benchmark_job_name(),
+        delete_inference_service=not keep_deployment,
     )
 
 

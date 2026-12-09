@@ -363,13 +363,17 @@ def test_test_matrix_continues_after_a_failed_entry(monkeypatch: pytest.MonkeyPa
     _init_project_config()
     run_specs = [
         SimpleNamespace(
+            model_name="openai/gpt-oss-120b",
             deployment_profile_name="distributed-default",
             benchmark_key="multi-turn",
+            namespace="forge-llm-d",
             artifact_dirname="failed-entry",
         ),
         SimpleNamespace(
+            model_name="openai/gpt-oss-120b",
             deployment_profile_name="precise-prefix-cache",
             benchmark_key="multi-turn",
+            namespace="forge-llm-d",
             artifact_dirname="next-entry",
         ),
     ]
@@ -382,7 +386,7 @@ def test_test_matrix_continues_after_a_failed_entry(monkeypatch: pytest.MonkeyPa
         lambda _run_spec: nullcontext(),
     )
 
-    def _test_entry() -> int:
+    def _test_entry(**kwargs) -> int:
         calls.append("run")
         if len(calls) == 1:
             raise RuntimeError("expected test failure")
@@ -1213,3 +1217,28 @@ def test_tracing_smoke_preset_enables_tracing_over_the_shared_defaults() -> None
     assert settings.mode is TracingMode.STANDARD
     assert settings.sample_ratio == 1.0
     assert settings.collector_image == DEFAULT_COLLECTOR_IMAGE
+
+
+def test_render_adds_profiler_annotations_when_enabled() -> None:
+    _init_project_config()
+    core_config.project.set_config("model_cache.enabled", False)
+    core_config.project.set_config("runtime.model_name", "openai/gpt-oss-120b")
+    core_config.project.set_config("profiler.enabled", True)
+    core_config.project.set_config("profiler.ranges", "500-503")
+
+    manifest = _render_with_profile("simple-tp1-x1")
+
+    # The CRD propagates spec.labels/spec.annotations to the workload pods
+    # (spec.template has no metadata field).
+    assert manifest["spec"]["labels"]["vllm-profiler/enabled"] == "true"
+    assert manifest["spec"]["annotations"]["vllm.profiler/ranges"] == "500-503"
+
+
+def test_render_omits_profiler_annotations_by_default() -> None:
+    _init_project_config()
+    core_config.project.set_config("model_cache.enabled", False)
+    core_config.project.set_config("runtime.model_name", "Qwen/Qwen3-0.6B")
+
+    manifest = _render_with_profile("simple-tp1-x1")
+
+    assert "vllm-profiler/enabled" not in manifest["spec"].get("labels", {})
