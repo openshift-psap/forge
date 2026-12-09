@@ -11,10 +11,12 @@ import pytest
 import yaml
 
 from projects.ag_praxis.toolbox.multiturn_stack import main
+from projects.kserve.toolbox.deploy_k8s_vllm_sim import main as sim
+from projects.kserve.toolbox.deploy_k8s_vllm_sim import retain
 
 
 @pytest.fixture
-def phase(monkeypatch):
+def phase(monkeypatch, tmp_path):
     config = Path(__file__).parents[1] / "orchestration/config.d/multiturn.yaml"
     defaults = yaml.safe_load(config.read_text())
     stack = defaults["stack"]
@@ -22,6 +24,7 @@ def phase(monkeypatch):
     stack["postgres"]["storage"]["class"] = "local-pg"
     stack["results"]["storage"]["class"] = "local-results"
     stack["simulator"] = {
+        "name": "sim-llm",
         "image": "example.org/sim@sha256:" + "a" * 64,
         "inter_token_latency": "30ms",
     }
@@ -31,8 +34,8 @@ def phase(monkeypatch):
     objects, writes, classes = {}, [], []
     from_files = []
 
-    def get(kind, *, name, namespace, ignore_not_found, handled_secretly):
-        assert ignore_not_found and handled_secretly == (kind == "Secret")
+    def get(kind, *, name, namespace, ignore_not_found=False, handled_secretly=False):
+        assert handled_secretly == (kind == "Secret")
         return objects.get((kind, name))
 
     def oc(*cmd, **opts):
@@ -61,20 +64,48 @@ def phase(monkeypatch):
         if cmd[0] == "create":
             obj = json.loads(opts["input_text"])
             key = (obj["kind"], obj["metadata"]["name"])
-            assert opts["handled_secretly"] == (key[0] == "Secret")
+            assert opts.get("handled_secretly", False) == (key[0] == "Secret")
             assert key not in objects
             writes.append(key)
             objects[key] = obj
+            if key[1] == stack["simulator"]["name"]:
+                obj["metadata"]["uid"] = "uid-" + key[0]
+            return SimpleNamespace(returncode=0, stdout=json.dumps(obj))
+        elif cmd[:2] == ("get", "deployment"):
+            return SimpleNamespace(stdout=objects["Deployment", cmd[2]]["metadata"]["uid"])
         elif cmd[:2] == ("get", "storageclass"):
             classes.append(cmd[2])
         else:
             assert cmd[0] in ("rollout", "wait")
 
+    def execute_sim_tasks(values):
+        sim_args = SimpleNamespace(**values, artifact_dir=tmp_path)
+        assert sim_args.existing_policy == "retain"
+        ctx = SimpleNamespace()
+        for task in (
+            sim.delete_existing,
+            sim.wait_old_resources_gone,
+            sim.create_deployment,
+            sim.create_service,
+        ):
+            task.__wrapped__(sim_args, ctx)
+        return ctx
+
+    monkeypatch.setattr(sim, "execute_tasks", execute_sim_tasks)
+    for module in (sim, retain):
+        monkeypatch.setattr(module, "oc", oc)
+        monkeypatch.setattr(module, "oc_get_json", get)
+    monkeypatch.setattr(main, "verify_stack", Mock())
     monkeypatch.setattr(main, "oc", oc)
     monkeypatch.setattr(main, "oc_get_json", get)
     return SimpleNamespace(
         args=args, objects=objects, writes=writes, classes=classes, from_files=from_files
     )
+
+
+def provision(**settings):
+    args = SimpleNamespace(**settings, lifecycle="provision", stage="all")
+    main.prepare_application.__wrapped__(args, {})
 
 
 def test_reuse_only_invokes_readiness(phase, monkeypatch):
@@ -90,7 +121,7 @@ def test_reuse_only_invokes_readiness(phase, monkeypatch):
 
 
 def test_provision_retry_preserves_credentials_and_does_not_read_classes(phase):
-    main._provision(**vars(phase.args))
+    provision(**vars(phase.args))
     assert set(phase.classes) == {"local-pg", "local-results"}
     secret = phase.objects["Secret", "praxis-file-client"]
     token = base64.b64decode(secret["data"]["token"])
@@ -110,14 +141,14 @@ def test_provision_retry_preserves_credentials_and_does_not_read_classes(phase):
     phase.from_files.clear()
     phase.classes.clear()
     phase.writes.clear()
-    main._provision(**vars(phase.args))
+    provision(**vars(phase.args))
     assert not phase.writes and not phase.classes and not phase.from_files
 
 
 def test_collision_at_last_deployment_prevents_any_write(phase):
     phase.objects["Deployment", "praxis"] = {"metadata": {"name": "praxis"}}
     with pytest.raises(ValueError, match="not owned"):
-        main._provision(**vars(phase.args))
+        provision(**vars(phase.args))
     assert not phase.writes
 
 
@@ -130,13 +161,13 @@ def test_external_postgres_and_class_backed_results(phase, storage_class):
         (o["kind"], o["metadata"]["name"]) for o in public
     ]
     with pytest.raises(ValueError, match="Operator-provided PVC/postgres-data"):
-        main._provision(**args)
+        provision(**args)
     assert not phase.writes and not phase.classes
     claim = next(main._claims(**args))
     claim["spec"]["storageClassName"] = storage_class
     claim["spec"]["resources"]["requests"]["storage"] = "128Gi"
     phase.objects["PersistentVolumeClaim", "postgres-data"] = claim
-    main._provision(**args)
+    provision(**args)
     assert phase.classes == ["local-results"]
     assert ("PersistentVolumeClaim", "postgres-data") not in phase.writes
     assert ("PersistentVolumeClaim", "benchmark-results") in phase.writes
@@ -153,19 +184,19 @@ def test_incomplete_secret_stage_retries_with_same_token(phase, monkeypatch):
     with monkeypatch.context() as temporary:
         temporary.setattr(main, "_create", interrupted)
         with pytest.raises(RuntimeError, match="interrupted"):
-            main._provision(**vars(phase.args))
+            provision(**vars(phase.args))
     client = phase.objects["Secret", "praxis-file-client"]
-    main._provision(**vars(phase.args))
+    provision(**vars(phase.args))
     assert phase.objects["Secret", "praxis-file-client"] is client
     assert phase.writes.count(("Secret", "praxis-file-client")) == 1
 
 
 def test_running_application_never_rotates_a_lost_secret(phase):
-    main._provision(**vars(phase.args))
+    provision(**vars(phase.args))
     del phase.objects["Secret", "praxis-db"]
     phase.writes.clear()
     with pytest.raises(ValueError, match="Recover the missing PostgreSQL Secret"):
-        main._provision(**vars(phase.args))
+        provision(**vars(phase.args))
     assert not phase.writes
 
 
@@ -208,6 +239,74 @@ def test_standalone_cleanup_retains_stack_without_invoking_oc(tmp_path):
 def test_provision_uses_selected_gateway_image(phase):
     image = "example.org/team/praxis:new-build"
     phase.args.stack["praxis"]["image"] = image
-    main._provision(**vars(phase.args))
+    provision(**vars(phase.args))
     gateway = phase.objects["Deployment", "praxis"]["spec"]["template"]["spec"]["containers"][0]
     assert gateway["image"] == image
+
+
+def test_simulator_service_retry_and_legacy_retention(phase):
+    settings = vars(phase.args)
+    provision(**settings)
+    key = ("Service", "sim-llm")
+    original_deploy = phase.objects["Deployment", "sim-llm"]
+    assert (
+        phase.objects[key]["metadata"]["ownerReferences"][0]["uid"]
+        == original_deploy["metadata"]["uid"]
+    )
+    del phase.objects[key]
+    phase.writes.clear()
+    provision(**settings)
+    assert phase.writes == [key]
+    assert phase.objects["Deployment", "sim-llm"] is original_deploy
+    phase.objects[key]["metadata"].pop("ownerReferences")
+    phase.writes.clear()
+    provision(**settings)
+    assert not phase.writes
+    assert "ownerReferences" not in phase.objects[key]["metadata"]
+
+
+@pytest.mark.parametrize("conflict", ["orphan", "owner", "drift", "foreign"])
+def test_provision_rejects_existing_simulator_conflicts_before_write(phase, conflict):
+    settings = vars(phase.args)
+    provision(**settings)
+    if conflict == "orphan":
+        del phase.objects["Deployment", "sim-llm"]
+    elif conflict == "owner":
+        phase.objects["Service", "sim-llm"]["metadata"]["ownerReferences"][0]["uid"] = "other"
+    elif conflict == "drift":
+        phase.objects["Deployment", "sim-llm"]["spec"]["replicas"] = 2
+    else:
+        phase.objects["Deployment", "sim-llm"]["metadata"]["labels"].clear()
+    del phase.objects["PersistentVolumeClaim", "benchmark-results"]
+    phase.writes.clear()
+    with pytest.raises(ValueError):
+        provision(**settings)
+    assert not phase.writes
+
+
+@pytest.mark.parametrize("name", ["praxis", "postgres", "../other", "a" * 64])
+def test_invalid_simulator_name_precedes_writes(phase, name):
+    phase.args.stack["simulator"]["name"] = name
+    with pytest.raises(ValueError, match="platform.sim.name"):
+        provision(**vars(phase.args))
+    assert not phase.writes
+
+
+def test_cli_provisions_via_shared_command_and_second_prepare_creates_nothing(phase, monkeypatch):
+    from projects.ag_praxis.orchestration import standalone_cli as cli
+
+    args = vars(phase.args)
+    args["stack"]["simulator"]["name"] = "alt-sim"
+    monkeypatch.setattr(cli, "selected_inputs", lambda *_: args)
+    monkeypatch.setattr(cli.config, "project", SimpleNamespace(get_config=lambda _: "provision"))
+    monkeypatch.setattr(
+        main,
+        "execute_tasks",
+        lambda values: main.prepare_application.__wrapped__(SimpleNamespace(**values), {}),
+    )
+    cli.prepare.callback.__wrapped__(None, None)
+    assert phase.writes.index(("Pod", "postgres")) < phase.writes.index(("Deployment", "alt-sim"))
+    assert phase.writes.index(("Service", "alt-sim")) < phase.writes.index(("Deployment", "praxis"))
+    phase.writes.clear()
+    cli.prepare.callback.__wrapped__(None, None)
+    assert phase.writes == []

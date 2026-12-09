@@ -22,6 +22,7 @@ def deployment(monkeypatch):
     stack["postgres"]["storage"]["class"] = "local-pg"
     stack["results"]["storage"]["class"] = "local-results"
     stack["simulator"] = {
+        "name": "alt-sim",
         "image": "example.org/sim@sha256:" + "a" * 64,
         "inter_token_latency": "30ms",
     }
@@ -38,7 +39,7 @@ def deployment(monkeypatch):
             name, kind = obj["metadata"]["name"], obj["kind"].lower()
             objects[kind, name] = obj
             mounts.update(obj.get("data", {}))
-    for service, container in [("postgres", "postgres"), ("praxis", "praxis"), ("sim-llm", "sim")]:
+    for service, container in [("postgres", "postgres"), ("praxis", "praxis"), ("alt-sim", "sim")]:
         name = service if service == "postgres" else service + "-pod"
         pod = (
             objects["pod", name]
@@ -46,7 +47,7 @@ def deployment(monkeypatch):
             else objects["deployment", service]["spec"]["template"]
         )
         pod["metadata"].update(name=name, uid="uid-" + name)
-        node = {"postgres": "worker-a", "praxis": "worker-b", "sim-llm": "worker-c"}[service]
+        node = {"postgres": "worker-a", "praxis": "worker-b", "alt-sim": "worker-c"}[service]
         pod["spec"]["nodeName"] = node
         spec = next(c for c in pod["spec"]["containers"] if c["name"] == container)
         pinned = spec["image"]
@@ -126,13 +127,13 @@ def test_ready_endpoints_allow_verified_runtime_digests(deployment):
 def test_readiness_rejects_drift_without_exposing_secrets(deployment, drift, caplog):
     run = deployment
     if drift == "unready":
-        run.objects["pod", "sim-llm-pod"]["status"]["containerStatuses"][0]["ready"] = False
+        run.objects["pod", "alt-sim-pod"]["status"]["containerStatuses"][0]["ready"] = False
     elif drift == "image":
-        run.objects["pod", "sim-llm-pod"]["status"]["containerStatuses"][0]["imageID"] = "stale"
+        run.objects["pod", "alt-sim-pod"]["status"]["containerStatuses"][0]["imageID"] = "stale"
     elif drift == "slice":
-        run.objects["endpointslices", "praxis"]["items"][0]["endpoints"][0]["targetRef"][
-            "uid"
-        ] = "stale"
+        run.objects["endpointslices", "praxis"]["items"][0]["endpoints"][0]["targetRef"]["uid"] = (
+            "stale"
+        )
     elif drift == "ca_field":
         run.objects["configmap", "custom-service-ca"]["data"] = {"ca.crt": "unit-test CA"}
     elif drift == "token_field":
@@ -194,11 +195,13 @@ def test_new_latency_is_rendered_and_reuse_reports_drift(deployment):
     assert "--inter-token-latency=15ms" in desired
     with pytest.raises(ValueError, match="15ms"):
         readiness.verify_stack(**inputs)
-    deployment.objects["pod", "sim-llm-pod"]["spec"]["containers"][0]["args"] = desired
+    deployment.objects["pod", "alt-sim-pod"]["spec"]["containers"][0]["args"] = desired
     readiness.verify_stack(**inputs)
 
 
-def test_prepare_cli_validates_fixture_and_keeps_credentials_out_of_artifacts(deployment, tmp_path):
+def test_cli_prepare_cleanup_prepare_retains_fixture_and_keeps_credentials_out_of_artifacts(
+    deployment, tmp_path
+):
     import json
     import os
     import sys
@@ -232,31 +235,44 @@ def test_prepare_cli_validates_fixture_and_keeps_credentials_out_of_artifacts(de
         yaml.safe_dump(
             {
                 "multiturn.stack.praxis.image": run.inputs["stack"]["praxis"]["image"],
+                "platform.sim.name": run.inputs["stack"]["simulator"]["name"],
                 "platform.sim.image": run.inputs["stack"]["simulator"]["image"],
                 "multiturn.namespace": run.inputs["namespace"],
                 "multiturn.connection.ca_configmap": run.inputs["connection"]["ca_configmap"],
             }
         )
     )
-    result = subprocess.run(
-        [sys.executable, "-m", "projects.ag_praxis.orchestration.standalone_cli", "prepare"],
-        cwd=Path(__file__).resolve().parents[3],
-        env={
-            "HOME": str(tmp_path),
-            "PATH": f"{tmp_path}:{os.defpath}",
-            "ARTIFACT_DIR": str(meta.parent),
-        },
-        capture_output=True,
-        check=True,
-    )
-    assert (
-        yaml.safe_load((meta / "exit_status.yaml").read_text())["records"][0]["category"]
-        == "success"
-    )
-    output = (
-        result.stdout
-        + result.stderr
-        + b"".join(p.read_bytes() for p in meta.parent.rglob("*") if p.is_file())
-    )
+    root = Path(__file__).resolve().parents[3]
+    # The oc fixture only implements reads. All three CLI phases use the same objects.
+    before = (tmp_path / "fixture").read_bytes()
+    output = b""
+    for index, action in enumerate(("prepare", "cleanup", "prepare")):
+        directory = tmp_path / f"phase-{index}"
+        metadata = directory / "000__ci_metadata"
+        metadata.mkdir(parents=True)
+        (metadata / "variable_overrides.yaml").write_bytes(
+            (meta / "variable_overrides.yaml").read_bytes()
+        )
+        result = subprocess.run(
+            [sys.executable, "-m", "projects.ag_praxis.orchestration.standalone_cli", action],
+            cwd=root,
+            env={
+                "HOME": str(tmp_path),
+                "PATH": f"{tmp_path}:{os.defpath}",
+                "ARTIFACT_DIR": str(directory),
+            },
+            capture_output=True,
+            check=True,
+        )
+        assert (
+            yaml.safe_load((metadata / "exit_status.yaml").read_text())["records"][0]["category"]
+            == "success"
+        )
+        assert (tmp_path / "fixture").read_bytes() == before
+        output += (
+            result.stdout
+            + result.stderr
+            + b"".join(p.read_bytes() for p in directory.rglob("*") if p.is_file())
+        )
     for value in (run.token.encode(), run.digest.encode(), base64.b64encode(run.token.encode())):
         assert value not in output

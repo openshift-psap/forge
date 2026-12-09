@@ -7,11 +7,12 @@ import re
 import secrets
 
 from projects.core.dsl import entrypoint, execute_tasks, task
-from projects.core.dsl.utils.k8s import oc, oc_get_json
+from projects.core.dsl.utils.k8s import matches_declared_fields, oc, oc_get_json
+from projects.kserve.toolbox.deploy_k8s_vllm_sim import main as deploy_sim_command
+from projects.kserve.toolbox.deploy_k8s_vllm_sim.retain import check_pair
 
 from .manifest_checks import (
     check_existing_claim,
-    matches_declared_fields,
     storage_bytes,
 )
 from .readiness import verify_stack
@@ -58,6 +59,11 @@ def validate_settings(stack):
         image = component_image(stack, component)
         if not isinstance(image, str) or not image.strip():
             raise ValueError(f"Set {setting} before prepare")
+    name = stack["simulator"]["name"]
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?", name):
+        raise ValueError("platform.sim.name must be a DNS Service name")
+    if name in ("postgres", PRAXIS_SERVICE):
+        raise ValueError("platform.sim.name conflicts with another benchmark Service")
     latency = stack["simulator"]["inter_token_latency"]
     # The simulator's --inter-token-latency flag accepts Go duration strings.
     duration = r"\+?(?:0|(?:(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:ns|us|µs|μs|ms|s|m|h))+)"
@@ -237,7 +243,7 @@ def _setup_secrets(namespace, connection, running):
             )
 
 
-def _provision(namespace, connection, stack):
+def _prepare_dependencies(namespace, connection, stack):
     objects = render_stack(namespace=namespace, connection=connection, stack=stack)
     # Inspect all names before the first application write. No apply, replace or delete.
     external_claims = [
@@ -259,6 +265,8 @@ def _provision(namespace, connection, stack):
             running[obj["kind"], obj["metadata"]["name"]] = existing
         else:
             missing.append(obj)
+    sim_name = stack["simulator"]["name"]
+    check_pair(running.get(("Deployment", sim_name)), running.get(("Service", sim_name)))
     # OpenShift's service-ca signs into named Secrets. Refuse to claim unrelated certificates.
     for service in ("postgres", PRAXIS_SERVICE):
         cert = _get_secret(namespace, service + "-serving-cert")
@@ -284,13 +292,13 @@ def _provision(namespace, connection, stack):
         _create(objects[0])
         missing.remove(objects[0])
     _setup_secrets(namespace, connection, running)
-    pending_gateway = None
     for obj in missing:
-        if (obj["kind"], obj["metadata"]["name"]) == ("Deployment", "praxis"):
-            pending_gateway = obj
-        else:
-            _create(obj)
-    # Wait for both dependencies before starting the gateway, including on a partial retry.
+        if obj["kind"] == "Deployment" or (obj["kind"], obj["metadata"]["name"]) == (
+            "Service",
+            sim_name,
+        ):
+            continue  # The simulator toolbox owns its pair. Start Praxis after both dependencies.
+        _create(obj)
     oc(
         "wait",
         "--for=condition=Ready",
@@ -300,17 +308,29 @@ def _provision(namespace, connection, stack):
         "--timeout=10m",
         timeout_seconds=620,
     )
+
+
+def _start_gateway(namespace, connection, stack):
     oc(
         "rollout",
         "status",
-        "deployment/sim-llm",
+        f"deployment/{stack['simulator']['name']}",
         "-n",
         namespace,
         "--timeout=10m",
         timeout_seconds=620,
     )
-    if pending_gateway:
-        _create(pending_gateway)
+    gateway = next(
+        obj
+        for obj in render_group("praxis", namespace, connection, stack)
+        if obj["kind"] == "Deployment"
+    )
+    gateway["metadata"].setdefault("labels", {}).update(OWNER)
+    existing = _lookup(gateway)
+    if existing:
+        _check_existing(gateway, existing)
+    else:
+        _create(gateway)
     oc(
         "rollout",
         "status",
@@ -323,7 +343,7 @@ def _provision(namespace, connection, stack):
 
 
 @entrypoint
-def prepare(*, namespace: str, connection: dict, stack: dict, lifecycle: str):
+def prepare(*, namespace: str, connection: dict, stack: dict, lifecycle: str, stage: str = "all"):
     """Provision the benchmark namespace/application, or run a read-only reuse check."""
     return execute_tasks(locals())
 
@@ -332,7 +352,21 @@ def prepare(*, namespace: str, connection: dict, stack: dict, lifecycle: str):
 def prepare_application(args, ctx):
     validate_settings(args.stack)
     if args.lifecycle == "provision":
-        _provision(args.namespace, args.connection, args.stack)
+        if args.stage not in ("all", "dependencies", "gateway"):
+            raise ValueError("Unknown standalone provision stage")
+        if args.stage in ("all", "dependencies"):
+            _prepare_dependencies(args.namespace, args.connection, args.stack)
+            if args.stage == "dependencies":
+                return "PostgreSQL and standalone dependencies prepared"
+            # Direct toolbox callers retain the complete prepare operation.
+            deploy_sim_command.run(
+                namespace=args.namespace,
+                model_name=args.connection["model"],
+                **args.stack["simulator"],
+                existing_policy="retain",
+                resource_labels=OWNER,
+            )
+        _start_gateway(args.namespace, args.connection, args.stack)
     elif args.lifecycle != "reuse":
         raise ValueError("multiturn.lifecycle must be reuse or provision")
     verify_stack(args.namespace, args.connection, args.stack)
