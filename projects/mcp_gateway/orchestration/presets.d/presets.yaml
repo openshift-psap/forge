@@ -64,6 +64,6 @@ large-scale:
   experiment.tools_per_server: 10
 
 nightly-status:
-  caliper.export.backend.mlflow.config.experiment: nightly-pipeline-experiment
+  caliper.export.backend.mlflow.config.experiment: nightly-status
   caliper.export.backend.mlflow.config.run_naming.prefix: mcp-gw-nightly
   caliper.export.backend.mlflow.config.run_naming.single_run: "{prefix}-{timestamp}-{outcome}"
