@@ -28,7 +28,7 @@ from projects.core.library.export import (
 )
 from projects.core.library.postprocess import run_postprocess_after_test
 from projects.core.orchestration.replot import caliper_replot_entrypoint
-from projects.llm_d.orchestration import dashboard_csv
+from projects.llm_d.orchestration import dashboard_csv, profiler_phase
 from projects.llm_d.orchestration.cleanup_phase import (
     cleanup_operators,
 )
@@ -171,6 +171,12 @@ def test(ctx) -> int:
         if status is None or not status.get("success", False):
             if max_exit_code == 0:
                 max_exit_code = 1  # Set exit code to 1 if post-processing failed but tests passed
+
+        # Export the profiler traces captured by the test phase (no-op when
+        # none were captured): the test phase captures data, the exports run
+        # here with the other post-test exports — regardless of the test
+        # outcome, the captured traces are valid data.
+        profiler_phase.upload_captured_traces(env.BASE_ARTIFACT_DIR)
 
         # Only results of fully successful test runs go to the dashboard
         if max_exit_code == 0 and dashboard_csv.is_enabled():
