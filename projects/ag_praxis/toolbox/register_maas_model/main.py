@@ -570,6 +570,50 @@ def capture_maas_resources(args, ctx):
         )
         captured.append("MaaSSubscription")
 
+    wide_resources = []
+    if ctx.created_model_ref:
+        wide_resources.append(("maasmodelref", ctx.model_ref_name, args.model_namespace))
+    if ctx.created_auth_policy:
+        wide_resources.append(
+            (
+                "maasauthpolicy",
+                f"{args.model_namespace}-{ctx.model_ref_name}-access",
+                args.tenant_namespace,
+            )
+        )
+    if ctx.created_subscription:
+        wide_resources.append(
+            (
+                "maassubscription",
+                f"{args.model_namespace}-{ctx.model_ref_name}-subscription",
+                args.tenant_namespace,
+            )
+        )
+
+    wide_sections = []
+    for kind, name, namespace in wide_resources:
+        result = oc(
+            "get",
+            kind,
+            name,
+            "-n",
+            namespace,
+            "-o",
+            "wide",
+            check=False,
+        )
+        if result.returncode != 0:
+            continue
+        wide_sections.append(
+            f"$ oc get {kind} {name} -n {namespace} -o wide\n{result.stdout.rstrip()}"
+        )
+
+    if wide_sections:
+        wide_dest = artifacts_dir / "maas-resources-wide.txt"
+        wide_dest.write_text("\n\n".join(wide_sections) + "\n")
+        logger.info("| <stdout saved into %s>", wide_dest)
+        captured.append("wide views")
+
     if not captured:
         return "No MaaS resources were created, nothing to capture"
 
