@@ -20,6 +20,9 @@ from projects.core.library import vault
 
 logger = logging.getLogger(__name__)
 
+FINISH_REASON_COMPLETED = "completed"
+FINISH_REASON_COMPLETED_WITH_CENSORING = "completed with censoring"
+
 
 @dataclass
 class NotificationContext:

@@ -68,17 +68,24 @@ def get_test_artifacts_root(context: NotificationContext) -> Path | None:
 
 
 def read_test_duration(context: NotificationContext) -> str:
-    """Read formatted duration from 000__ci_metadata/test_duration.yaml."""
+    """Read the test phase duration from its CI metadata file."""
     root = get_test_artifacts_root(context)
     if not root:
         return ""
 
     timing_file = root / "000__ci_metadata" / "test_duration.yaml"
     if not timing_file.exists():
-        candidates = list(root.glob("**/000__ci_metadata/test_duration.yaml"))
-        if not candidates:
+        candidates = sorted(root.glob("*/000__ci_metadata/test_duration.yaml"))
+        test_candidates = [
+            candidate
+            for candidate in candidates
+            if candidate.parents[1].name == "test" or candidate.parents[1].name.endswith("__test")
+        ]
+        if test_candidates:
+            timing_file = test_candidates[0]
+        else:
+            # Never report another pipeline phase's duration as test time.
             return ""
-        timing_file = candidates[0]
 
     try:
         with open(timing_file) as f:
