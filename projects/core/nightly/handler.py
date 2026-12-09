@@ -51,6 +51,25 @@ def _resolve_class(dotted_path: str):
     return getattr(mod, class_name)
 
 
+def _get_forge_job_env(
+    forge_pull_sha: str | None, forge_pull_number: int | str | None
+) -> dict[str, str]:
+    """Choose the Forge ref passed to the child FournosJob.
+
+    An explicit SHA takes precedence over an explicit PR number. If neither
+    is configured, inherit the resolved parent ref, then its PR number.
+    """
+    if forge_pull_sha:
+        return {"PULL_PULL_SHA": str(forge_pull_sha)}
+    if forge_pull_number:
+        return {"PULL_NUMBER": str(forge_pull_number)}
+    if inherited_pull_sha := os.environ.get("PULL_PULL_SHA"):
+        return {"PULL_PULL_SHA": inherited_pull_sha}
+    if inherited_pull_number := os.environ.get("PULL_NUMBER"):
+        return {"PULL_NUMBER": inherited_pull_number}
+    return {}
+
+
 def _receive_image(receiver_name: str, receiver_cfg: dict) -> str:
     """Resolve the latest available version using the selected receiver."""
     receiver_cls = _resolve_class(receiver_cfg["class"])
@@ -114,9 +133,12 @@ def _create_fournos_job(project: str, version: str, verifier_cfg: dict, _cfg) ->
     forge_pull_sha = config.project.get_config(
         "nightly.forge_pull_sha", None, print=False, warn=False
     )
-    if not forge_pull_sha:
-        forge_pull_sha = os.environ.get("PULL_PULL_SHA")
-    job_env = {"PULL_PULL_SHA": forge_pull_sha} if forge_pull_sha else {}
+    forge_pull_number = config.project.get_config(
+        "nightly.forge_pull_number", None, print=False, warn=False
+    )
+
+    # Fournos resolves PULL_NUMBER to its latest commit before this phase.
+    job_env = _get_forge_job_env(forge_pull_sha, forge_pull_number)
 
     overrides = {_cfg.version_key: version}
     if mlflow_experiment := verifier_cfg.get("experiment"):

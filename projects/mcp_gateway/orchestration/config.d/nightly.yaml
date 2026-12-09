@@ -19,9 +19,12 @@ sources:
   #     class: "projects.caliper.orchestration.mlflow_verifier.CaliperMLflowVerifier"
   #     experiment: "mcp-gw-cpt-quay"
   #     version_parameter: "mcp_gateway_version"
-cluster: "avis-cluster"
+cluster: "forge-smoke-testing"
 version_key: "infrastructure.mcp_gateway_version"
 pipeline: "forge-full"
 preset: "demo"
 owner: "ashtakb"
+# Child Forge ref selection: SHA wins if both are set; when both are null,
+# inherit the parent job's resolved ref, or use the image's Forge commit.
 forge_pull_sha: null
+forge_pull_number: null
