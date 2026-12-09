@@ -8,23 +8,19 @@ import secrets
 
 from projects.cluster.toolbox import deploy_postgres
 from projects.core.dsl import entrypoint, execute_tasks, task
-from projects.core.dsl.utils.k8s import matches_declared_fields, oc, oc_get_json
+from projects.core.dsl.utils.k8s import matches_declared_fields, oc
 from projects.kserve.toolbox.deploy_k8s_vllm_sim import main as deploy_sim_command
 from projects.kserve.toolbox.deploy_k8s_vllm_sim.retain import check_pair
 
-from .manifest_checks import (
-    check_existing_claim,
-    storage_bytes,
-)
-from .readiness import verify_stack
+from .manifest_checks import storage_bytes
+from .resources import check_existing, create, lookup
 from .templates import (
     CLIENT_TOKEN_KEY,
     OWNER,
     PRAXIS_SERVICE,
-    component_image,
     postgres_settings,
-    praxis_endpoint,
     render_group,
+    validate_settings,
 )
 
 DIRECTORY = "praxis-file-directory"
@@ -50,29 +46,6 @@ def _claims(namespace, connection, stack):
                 "resources": {"requests": {"storage": size}},
             },
         }
-
-
-def validate_settings(stack):
-    for component, setting in (
-        ("praxis", "multiturn.stack.praxis.image"),
-        ("postgres", "multiturn.stack.postgres.image"),
-        ("simulator", "platform.sim.image"),
-    ):
-        image = component_image(stack, component)
-        if not isinstance(image, str) or not image.strip():
-            raise ValueError(f"Set {setting} before prepare")
-    name = stack["simulator"]["name"]
-    if not isinstance(name, str) or not re.fullmatch(r"[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?", name):
-        raise ValueError("platform.sim.name must be a DNS Service name")
-    if name in ("postgres", PRAXIS_SERVICE):
-        raise ValueError("platform.sim.name conflicts with another benchmark Service")
-    latency = stack["simulator"]["inter_token_latency"]
-    # The simulator's --inter-token-latency flag accepts Go duration strings.
-    duration = r"\+?(?:0|(?:(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:ns|us|µs|μs|ms|s|m|h))+)"
-    if not isinstance(latency, str) or not re.fullmatch(duration, latency):
-        raise ValueError(
-            "platform.sim.inter_token_latency must be a nonnegative duration, e.g. 15ms"
-        )
 
 
 def render_stack(*, namespace, connection, stack):
@@ -104,67 +77,8 @@ def render_stack(*, namespace, connection, stack):
     return objects
 
 
-def _lookup(obj):
-    meta = obj["metadata"]
-    return oc_get_json(
-        obj["kind"],
-        name=meta["name"],
-        namespace=meta.get("namespace"),
-        ignore_not_found=True,
-        handled_secretly=obj["kind"] == "Secret",
-    )
-
-
-def _create(obj):
-    # Build single-file ConfigMaps from the exact payload shown by offline render.
-    if obj["kind"] == "ConfigMap" and len(obj.get("data", {})) == 1:
-        filename, contents = next(iter(obj["data"].items()))
-        metadata = obj["metadata"]
-        result = oc(
-            "create",
-            "configmap",
-            metadata["name"],
-            "-n",
-            metadata["namespace"],
-            f"--from-file={filename}=/dev/stdin",
-            "--dry-run=client",
-            "-o",
-            "json",
-            input_text=contents,
-            log_stdout=False,
-        )
-        obj = json.loads(result.stdout)
-        obj["metadata"].update(metadata)
-    oc(
-        "create",
-        "-f",
-        "-",
-        "-o",
-        "name",
-        input_text=json.dumps(obj),
-        handled_secretly=obj["kind"] == "Secret",
-    )
-
-
-def _check_existing(wanted, actual):
-    kind, name = wanted["kind"], wanted["metadata"]["name"]
-    if actual["metadata"].get("deletionTimestamp"):
-        raise ValueError(f"{kind}/{name} is terminating")
-    if kind == "Namespace":
-        return
-    if kind == "PersistentVolumeClaim":
-        check_existing_claim(wanted, actual)
-        return
-    if not matches_declared_fields(OWNER, actual["metadata"].get("labels", {})):
-        raise ValueError(
-            f"Existing {kind}/{name} is not owned by this provisioner; use reuse for the live stack"
-        )
-    if not matches_declared_fields(wanted, actual):
-        raise ValueError(f"Existing {kind}/{name} differs from its reviewed manifest")
-
-
 def _get_secret(namespace, name):
-    return _lookup({"kind": "Secret", "metadata": {"name": name, "namespace": namespace}})
+    return lookup({"kind": "Secret", "metadata": {"name": name, "namespace": namespace}})
 
 
 def _validate_secret(obj, keys):
@@ -179,7 +93,7 @@ def _validate_secret(obj, keys):
     return {k: base64.b64decode(obj["data"][k], validate=True) for k in keys}
 
 
-def _setup_secrets(namespace, connection, running):
+def _setup_secrets(namespace, connection, existing_deployments):
     client = connection["client_secret"]
     required = {
         "praxis-db": ("password", "instance"),
@@ -191,11 +105,11 @@ def _setup_secrets(namespace, connection, running):
         existing = _get_secret(namespace, name)
         if existing:
             data[name] = _validate_secret(existing, keys)
-    if ("Deployment", "postgres") in running and "praxis-db" not in data:
+    if "postgres" in existing_deployments and "praxis-db" not in data:
         raise ValueError(
             "Recover the missing PostgreSQL Secret for the existing database Deployment"
         )
-    if ("Deployment", "praxis") in running and data.keys() != required.keys():
+    if "praxis" in existing_deployments and data.keys() != required.keys():
         raise ValueError("Recover the missing credentials for the existing Praxis Deployment")
     if DIRECTORY in data and client not in data:
         raise ValueError(
@@ -235,7 +149,7 @@ def _setup_secrets(namespace, connection, running):
     }
     for name, values in new.items():
         if name not in data:
-            _create(
+            create(
                 {
                     "apiVersion": "v1",
                     "kind": "Secret",
@@ -247,25 +161,34 @@ def _setup_secrets(namespace, connection, running):
             )
 
 
-def _prepare_dependencies(namespace, connection, stack):
+@entrypoint
+def run(*, namespace: str, connection: dict, stack: dict):
+    """Prepare the namespace, credentials and configuration for the standalone stack."""
+    return execute_tasks(locals())
+
+
+@task
+def inspect_existing_resources(args, ctx):
+    """Check ownership, serving certificates, storage and the simulator before the first write."""
+    namespace, connection, stack = args.namespace, args.connection, args.stack
     objects = render_stack(namespace=namespace, connection=connection, stack=stack)
     # Inspect all names before the first application write. No apply, replace or delete.
     external_claims = [
         p for p in _claims(namespace, connection, stack) if p["spec"]["storageClassName"] is None
     ]
     for claim in external_claims:
-        existing = _lookup(claim)
+        existing = lookup(claim)
         if not existing:
             raise ValueError(
                 f"Operator-provided PVC/{claim['metadata']['name']} is missing in {namespace}"
             )
-        _check_existing(claim, existing)
+        check_existing(claim, existing)
     missing = []
     running = {}
     for obj in objects:
-        existing = _lookup(obj)
+        existing = lookup(obj)
         if existing:
-            _check_existing(obj, existing)
+            check_existing(obj, existing)
             running[obj["kind"], obj["metadata"]["name"]] = existing
         else:
             missing.append(obj)
@@ -296,10 +219,8 @@ def _prepare_dependencies(namespace, connection, stack):
         o["spec"]["storageClassName"] for o in missing if o["kind"] == "PersistentVolumeClaim"
     }:
         oc("get", "storageclass", storage_class, "-o", "name")
-    if objects[0] in missing:
-        _create(objects[0])
-        missing.remove(objects[0])
-    _setup_secrets(namespace, connection, running)
+    ctx.namespace_to_create = objects[0] if objects[0] in missing else None
+    ctx.existing_deployments = [name for kind, name in running if kind == "Deployment"]
     delegated = {
         ("Deployment", "postgres"),
         ("Service", "postgres"),
@@ -308,70 +229,56 @@ def _prepare_dependencies(namespace, connection, stack):
         ("Service", sim_name),
         ("Deployment", "praxis"),
     }
-    for obj in missing:
-        if (obj["kind"], obj["metadata"]["name"]) not in delegated:
-            _create(obj)
-
-
-def _start_gateway(namespace, connection, stack):
-    oc(
-        "rollout",
-        "status",
-        f"deployment/{stack['simulator']['name']}",
-        "-n",
-        namespace,
-        "--timeout=10m",
-        timeout_seconds=620,
-    )
-    gateway = next(
+    ctx.to_create = [
         obj
-        for obj in render_group("praxis", namespace, connection, stack)
-        if obj["kind"] == "Deployment"
-    )
-    gateway["metadata"].setdefault("labels", {}).update(OWNER)
-    existing = _lookup(gateway)
-    if existing:
-        _check_existing(gateway, existing)
-    else:
-        _create(gateway)
-    oc(
-        "rollout",
-        "status",
-        "deployment/praxis",
-        "-n",
-        namespace,
-        "--timeout=10m",
-        timeout_seconds=620,
-    )
+        for obj in missing
+        if obj["kind"] != "Namespace" and (obj["kind"], obj["metadata"]["name"]) not in delegated
+    ]
+
+
+@task
+def ensure_namespace(args, ctx):
+    """Create the benchmark namespace if missing."""
+    if ctx.namespace_to_create:
+        create(ctx.namespace_to_create)
+
+
+@task
+def ensure_credentials(args, ctx):
+    """Verify existing credentials and create missing Secrets without recording their contents."""
+    _setup_secrets(args.namespace, args.connection, ctx.existing_deployments)
+
+
+@task
+def ensure_claims_and_configuration(args, ctx):
+    """Create missing application claims, ConfigMaps and the Praxis Service."""
+    for obj in ctx.to_create:
+        create(obj)
 
 
 @entrypoint
 def prepare(*, namespace: str, connection: dict, stack: dict, lifecycle: str, stage: str = "all"):
-    """Provision the benchmark namespace/application, or run a read-only reuse check."""
-    return execute_tasks(locals())
+    """Compatibility entrypoint for previous standalone lifecycle callers."""
+    from projects.ag_praxis.toolbox import prepare_praxis, verify_praxis
 
-
-@task
-def prepare_application(args, ctx):
-    validate_settings(args.stack)
-    if args.lifecycle == "provision":
-        if args.stage not in ("all", "dependencies", "gateway"):
-            raise ValueError("Unknown standalone provision stage")
-        if args.stage in ("all", "dependencies"):
-            _prepare_dependencies(args.namespace, args.connection, args.stack)
-            if args.stage == "dependencies":
-                return "Standalone namespace, claims, credentials and configuration prepared"
-            # Direct toolbox callers retain the complete prepare operation.
-            deploy_postgres.run(**postgres_settings(args.namespace, args.connection, args.stack))
-            deploy_sim_command.run(
-                namespace=args.namespace,
-                model_name=args.connection["model"],
-                **args.stack["simulator"],
-                existing_policy="retain",
-                resource_labels=OWNER,
-            )
-        _start_gateway(args.namespace, args.connection, args.stack)
-    elif args.lifecycle != "reuse":
+    inputs = dict(namespace=namespace, connection=connection, stack=stack)
+    if lifecycle == "reuse":
+        return verify_praxis.run(**inputs)
+    if lifecycle != "provision":
         raise ValueError("multiturn.lifecycle must be reuse or provision")
-    verify_stack(args.namespace, args.connection, args.stack)
-    return f"Verified standalone Praxis at {praxis_endpoint(args.namespace)}"
+    if stage not in ("all", "dependencies", "gateway"):
+        raise ValueError("Unknown standalone provision stage")
+    if stage != "gateway":
+        dependencies = run(**inputs)
+        if stage == "dependencies":
+            return dependencies
+        deploy_postgres.run(**postgres_settings(**inputs))
+        deploy_sim_command.run(
+            namespace=namespace,
+            model_name=connection["model"],
+            **stack["simulator"],
+            existing_policy="retain",
+            resource_labels=OWNER,
+        )
+    prepare_praxis.run(**inputs)
+    return verify_praxis.run(**inputs)

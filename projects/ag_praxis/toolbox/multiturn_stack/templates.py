@@ -1,5 +1,6 @@
 """Render a trusted set of public application templates for the standalone lifecycle."""
 
+import re
 from pathlib import Path
 
 import yaml
@@ -28,6 +29,29 @@ def component_image(stack, component):
     if component == "postgres" and image is None:
         return DEFAULT_POSTGRES_IMAGE
     return image
+
+
+def validate_settings(stack):
+    for component, setting in (
+        ("praxis", "multiturn.stack.praxis.image"),
+        ("postgres", "multiturn.stack.postgres.image"),
+        ("simulator", "platform.sim.image"),
+    ):
+        image = component_image(stack, component)
+        if not isinstance(image, str) or not image.strip():
+            raise ValueError(f"Set {setting} before prepare")
+    name = stack["simulator"]["name"]
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?", name):
+        raise ValueError("platform.sim.name must be a DNS Service name")
+    if name in ("postgres", PRAXIS_SERVICE):
+        raise ValueError("platform.sim.name conflicts with another benchmark Service")
+    latency = stack["simulator"]["inter_token_latency"]
+    # The simulator's --inter-token-latency flag accepts Go duration strings.
+    duration = r"\+?(?:0|(?:(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:ns|us|µs|μs|ms|s|m|h))+)"
+    if not isinstance(latency, str) or not re.fullmatch(duration, latency):
+        raise ValueError(
+            "platform.sim.inter_token_latency must be a nonnegative duration, e.g. 15ms"
+        )
 
 
 def praxis_configmaps(namespace, simulator_name):

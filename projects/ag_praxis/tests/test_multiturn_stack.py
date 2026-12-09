@@ -10,7 +10,9 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
-from projects.ag_praxis.toolbox.multiturn_stack import main
+from projects.ag_praxis.toolbox import verify_praxis
+from projects.ag_praxis.toolbox.multiturn_stack import main, resources
+from projects.ag_praxis.toolbox.prepare_praxis import main as gateway
 from projects.cluster.toolbox.deploy_postgres import main as pg
 from projects.kserve.toolbox.deploy_k8s_vllm_sim import main as sim
 from projects.kserve.toolbox.deploy_k8s_vllm_sim import retain
@@ -149,28 +151,40 @@ def phase(monkeypatch, tmp_path):
     for module in (sim, retain, pg):
         monkeypatch.setattr(module, "oc", oc)
         monkeypatch.setattr(module, "oc_get_json", get)
-    monkeypatch.setattr(main, "verify_stack", Mock())
+    for module in (main, gateway):
+
+        def execute(values, module=module):
+            args, ctx = SimpleNamespace(**values), SimpleNamespace()
+            for task in vars(module).values():
+                if getattr(task, "is_dsl_task", False) is True:
+                    task.__wrapped__(args, ctx)
+            return ctx
+
+        monkeypatch.setattr(module, "execute_tasks", execute)
+    monkeypatch.setattr(verify_praxis, "run", Mock())
+    monkeypatch.setattr(resources, "oc", oc)
+    monkeypatch.setattr(gateway, "oc", oc)
     monkeypatch.setattr(main, "oc", oc)
-    monkeypatch.setattr(main, "oc_get_json", get)
+    monkeypatch.setattr(resources, "oc_get_json", get)
     return SimpleNamespace(
         args=args, objects=objects, writes=writes, classes=classes, from_files=from_files
     )
 
 
 def provision(**settings):
-    args = SimpleNamespace(**settings, lifecycle="provision", stage="all")
-    main.prepare_application.__wrapped__(args, {})
+    main.prepare(**settings, lifecycle="provision")
 
 
 def test_reuse_only_invokes_readiness(phase, monkeypatch):
     args = phase.args
     args.lifecycle = "reuse"
     verify = Mock()
-    monkeypatch.setattr(main, "verify_stack", verify)
+    monkeypatch.setattr(verify_praxis, "run", verify)
     args.namespace = "another-benchmark"
-    message = main.prepare_application.__wrapped__(args, {})
-    assert message == "Verified standalone Praxis at https://praxis.another-benchmark.svc:8080"
-    verify.assert_called_once_with(args.namespace, args.connection, args.stack)
+    main.prepare(**vars(args))
+    verify.assert_called_once_with(
+        namespace=args.namespace, connection=args.connection, stack=args.stack
+    )
     assert not phase.writes and not phase.classes
 
 
@@ -228,7 +242,7 @@ def test_external_postgres_and_class_backed_results(phase, storage_class):
 
 
 def test_incomplete_secret_stage_retries_with_same_token(phase, monkeypatch):
-    create = main._create
+    create = main.create
 
     def interrupted(obj):
         if obj["metadata"]["name"] == main.DIRECTORY:
@@ -236,7 +250,7 @@ def test_incomplete_secret_stage_retries_with_same_token(phase, monkeypatch):
         create(obj)
 
     with monkeypatch.context() as temporary:
-        temporary.setattr(main, "_create", interrupted)
+        temporary.setattr(main, "create", interrupted)
         with pytest.raises(RuntimeError, match="interrupted"):
             provision(**vars(phase.args))
     client = phase.objects["Secret", "praxis-file-client"]
@@ -259,7 +273,7 @@ def test_invalid_latency_fails_before_writes(phase, latency):
     phase.args.lifecycle = "provision"
     phase.args.stack["simulator"]["inter_token_latency"] = latency
     with pytest.raises(ValueError, match="nonnegative duration"):
-        main.prepare_application.__wrapped__(phase.args, {})
+        main.prepare(**vars(phase.args))
     assert not phase.writes
 
 
@@ -353,11 +367,6 @@ def test_cli_provisions_via_shared_command_and_second_prepare_creates_nothing(ph
     args["stack"]["simulator"]["name"] = "alt-sim"
     monkeypatch.setattr(cli, "selected_inputs", lambda *_: args)
     monkeypatch.setattr(cli.config, "project", SimpleNamespace(get_config=lambda _: "provision"))
-    monkeypatch.setattr(
-        main,
-        "execute_tasks",
-        lambda values: main.prepare_application.__wrapped__(SimpleNamespace(**values), {}),
-    )
     cli.prepare.callback.__wrapped__(None, None)
     assert phase.writes.index(("Deployment", "postgres")) < phase.writes.index(
         ("Deployment", "alt-sim")
@@ -381,3 +390,92 @@ def test_existing_pvc_consumer_stops_provision_before_writes(phase, pod_name):
     with pytest.raises(ValueError, match="use reuse"):
         provision(**vars(phase.args))
     assert not phase.writes
+
+
+def test_prepare_toolbox_creates_gateway_once_and_waits_in_order(phase, tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    script = tmp_path / "oc"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "from pathlib import Path\n"
+        "import json, sys\n"
+        "root = Path(__file__).parent\n"
+        "obj = root / 'gateway.json'\n"
+        "args = sys.argv[1:]\n"
+        "with (root / 'calls').open('a') as f: print(' '.join(args), file=f)\n"
+        "if args[:2] == ['rollout', 'status']: pass\n"
+        "elif args[:3] == ['get', 'Deployment', 'praxis']:\n"
+        "    if not obj.exists():\n"
+        "        print('Error from server (NotFound): deployments.apps praxis not found', file=sys.stderr)\n"
+        "        sys.exit(1)\n"
+        "    print(obj.read_text())\n"
+        "elif args[0] == 'create' and not obj.exists():\n"
+        "    obj.write_text(json.dumps(json.load(sys.stdin)))\n"
+        "else: sys.exit(2)\n"
+    )
+    script.chmod(0o700)
+    args = phase.args
+    for _ in range(2):
+        result = subprocess.run(
+            [
+                sys.executable,
+                "bin/run_toolbox",
+                "ag_praxis",
+                "prepare-praxis",
+                "--namespace",
+                args.namespace,
+                "--connection",
+                json.dumps(args.connection),
+                "--stack",
+                json.dumps(args.stack),
+            ],
+            cwd=Path(__file__).resolve().parents[3],
+            env={
+                "HOME": str(tmp_path),
+                "PATH": f"{tmp_path}:{os.defpath}",
+                "PYTHONPATH": str(Path(__file__).resolve().parents[3]),
+                "ARTIFACT_DIR": str(tmp_path / "artifacts"),
+            },
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+    commands = [line.split()[:3] for line in (tmp_path / "calls").read_text().splitlines()]
+    wait_sim = ["rollout", "status", "deployment/sim-llm"]
+    wait_gateway = ["rollout", "status", "deployment/praxis"]
+    get_gateway = ["get", "Deployment", "praxis"]
+    assert commands == [
+        wait_sim,
+        get_gateway,
+        ["create", "-f", "-"],
+        wait_gateway,
+        wait_sim,
+        get_gateway,
+        wait_gateway,
+    ]
+
+
+def test_dependency_tasks_create_once_and_keep_credentials_out_of_artifacts(
+    phase, monkeypatch, tmp_path
+):
+    from projects.core.dsl import execute_tasks
+    from projects.core.library import env
+
+    monkeypatch.setattr(main, "execute_tasks", execute_tasks)
+    # Forge records the environment. Isolate this run from the developer's session.
+    monkeypatch.setattr("os.environ", {"ARTIFACT_DIR": str(tmp_path)})
+    with env.TempArtifactDir(tmp_path):
+        main.run(**vars(phase.args))
+        assert ("Secret", "praxis-file-client") in phase.writes
+        phase.writes.clear()
+        main.run(**vars(phase.args))
+    assert not phase.writes
+    artifacts = b"".join(p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
+    for (kind, _), obj in phase.objects.items():
+        if kind == "Secret":
+            for encoded in obj["data"].values():
+                assert encoded.encode() not in artifacts
+                assert base64.b64decode(encoded) not in artifacts
