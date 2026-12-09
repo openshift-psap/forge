@@ -484,7 +484,7 @@ def capture_kserve_controller_logs(args, context):
         controller_logs_dir,
         namespace=namespace,
         selector=selector,
-        description="KServe controller current logs",
+        component="kserve-controller",
     )
 
     # Create previous logs subdirectory
@@ -496,9 +496,9 @@ def capture_kserve_controller_logs(args, context):
         previous_logs_dir,
         namespace=namespace,
         selector=selector,
+        component="kserve-controller",
         file_suffix=".previous",
         oc_flags="--previous",
-        description="KServe controller previous logs",
     )
 
     if captured_count == 0:
@@ -517,9 +517,9 @@ def _capture_pod_container_logs(
     *,
     namespace,
     selector,
+    component,
     file_suffix="",
     oc_flags="",
-    description="logs",
 ):
     """
     Capture logs from pods matching a label selector - one file per container.
@@ -530,9 +530,10 @@ def _capture_pod_container_logs(
         output_dir: Directory to save log files
         namespace: Namespace of the pods
         selector: Label selector of the pods
+        component: Component the pods belong to, for the artifact sitemap
+            (e.g. "llmisvc", "kserve-controller")
         file_suffix: Suffix for log files (e.g., ".previous")
         oc_flags: Additional flags for oc logs command (e.g., "--previous")
-        description: Description of the log files, for the artifact sitemap
 
     Returns:
         Tuple of (captured_pod_count, total_non_empty_files)
@@ -577,10 +578,14 @@ def _capture_pod_container_logs(
                 log_file.unlink()
             else:
                 total_files += 1
+                previous = oc_flags == "--previous"
                 sitemap.register(
                     log_file,
-                    type=sitemap.LogFile(),
-                    description=f"{description} of pod {pod_name}, container {container_name}",
+                    type=sitemap.LogFile(component=component, previous=previous or None),
+                    description=(
+                        f"{'previous' if previous else 'current'} logs "
+                        f"of pod {pod_name}, container {container_name}"
+                    ),
                 )
 
         captured_count += 1
@@ -599,7 +604,7 @@ def capture_pod_logs(args, context):
         logs_dir,
         namespace=context.target_namespace,
         selector=f"app.kubernetes.io/name={args.llmisvc_name}",
-        description="current logs",
+        component="llmisvc",
     )
 
     if captured_count == 0:
@@ -623,9 +628,9 @@ def capture_pod_previous_logs(args, context):
         previous_logs_dir,
         namespace=context.target_namespace,
         selector=f"app.kubernetes.io/name={args.llmisvc_name}",
+        component="llmisvc",
         file_suffix=".previous",
         oc_flags="--previous",
-        description="previous logs",
     )
 
     if captured_count == 0:

@@ -22,12 +22,20 @@ types:
     default_level: info
     default_category: result
   log_file:
-    metadata_fields: {}
+    metadata_fields:
+      component:
+        required: true
+      previous:
+        required: false
     default_format: text
     default_level: info
     default_category: diagnostic
   manifest_bundle:
-    metadata_fields: {}
+    metadata_fields:
+      resource:
+        required: true
+      origin:
+        required: true
     default_format: yaml
     default_level: debug
     default_category: record

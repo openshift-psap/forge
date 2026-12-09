@@ -40,6 +40,12 @@ from projects.core.sitemap.types import (
     metadata_of,
 )
 
+# One logger per surface — the sitemap has two entrypoints:
+# - the task surface: register() and flush() run inside toolbox commands, where the
+#   "DSL" logger is the one captured in the command task log (see dsl/runtime.py);
+# - the orchestration surface: write() runs outside any command, under the module
+#   logger so its records follow the caller's logging configuration.
+task_logger = logging.getLogger("DSL")
 logger = logging.getLogger(__name__)
 
 SITEMAP_RELPATH = "_meta/sitemap.yaml"
@@ -107,6 +113,16 @@ class Entry:
             )
 
 
+def _log_entry(log, rel, entry):
+    """One info line per declared entry, on the logger of the calling surface."""
+    log.info(
+        "Sitemap entry %s: %s — %s",
+        rel,
+        entry.type.type_name,
+        entry.description or "(no description)",
+    )
+
+
 def register(
     path,
     *,
@@ -172,6 +188,8 @@ def register(
             )
         entries[rel] = (entry, producer)
 
+    _log_entry(task_logger, rel, entry)
+
     return resolved
 
 
@@ -210,6 +228,8 @@ def write(target_dir, entries) -> Path:
         raise ValueError("Cannot write an empty sitemap")
 
     _validate_entries(target_dir, resolved)
+    for rel, (entry, _) in resolved.items():
+        _log_entry(logger, rel, entry)
     return _dump(target_dir, resolved)
 
 
@@ -254,7 +274,7 @@ def flush(artifact_dir=None, *, task_failed: bool = False) -> Path | None:
     if missing:
         if not task_failed:
             raise ValueError(_missing_entries_error(missing))
-        logger.warning(
+        task_logger.warning(
             "The task failed before these sitemap entries were written; "
             "omitting them from the sitemap: %s",
             ", ".join(missing),
@@ -286,12 +306,15 @@ def _framework_entries(artifact_dir: Path) -> dict[str, tuple[Entry, str]]:
     candidates = [
         (
             "task.log",
-            Entry(type=LogFile(), description="Execution log of the toolbox command"),
+            Entry(
+                type=LogFile(component="command"),
+                description="Execution log of the toolbox command",
+            ),
         ),
         (
             "task-always.log",
             Entry(
-                type=LogFile(),
+                type=LogFile(component="command"),
                 description="Log of the @always tasks executed after a failure",
                 optional=True,
             ),

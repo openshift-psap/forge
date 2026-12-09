@@ -48,6 +48,7 @@ def test_pod_log_capture_registers_the_log_files(monkeypatch, artifact_dir):
         artifact_dir / "artifacts/logs",
         namespace="test-namespace",
         selector="app.kubernetes.io/name=test-llmisvc",
+        component="llmisvc",
     )
     assert (captured, files) == (1, 1)
 
@@ -57,9 +58,9 @@ def test_pod_log_capture_registers_the_log_files(monkeypatch, artifact_dir):
         artifact_dir / "artifacts/logs/previous",
         namespace="test-namespace",
         selector="app.kubernetes.io/name=test-llmisvc",
+        component="llmisvc",
         file_suffix=".previous",
         oc_flags="--previous",
-        description="previous logs",
     )
     assert (captured, files) == (1, 1)
 
@@ -69,9 +70,11 @@ def test_pod_log_capture_registers_the_log_files(monkeypatch, artifact_dir):
     assert entry["type"] == "log_file"
     assert entry["level"] == "info"
     assert entry["category"] == "diagnostic"
-    assert entry["description"] == "logs of pod pod-a, container llmisvc-container"
+    assert entry["metadata"] == {"component": "llmisvc"}
+    assert entry["description"] == "current logs of pod pod-a, container llmisvc-container"
     assert entry["producer"].startswith("projects/kserve/toolbox/capture_llmisvc_state/main.py:")
 
     previous = document["entries"]["artifacts/logs/previous/pod-a-llmisvc-container.previous.log"]
     assert previous["type"] == "log_file"
+    assert previous["metadata"] == {"component": "llmisvc", "previous": True}
     assert previous["description"] == ("previous logs of pod pod-a, container llmisvc-container")

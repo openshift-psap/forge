@@ -118,7 +118,10 @@ def copy_manifest_to_src(args, ctx):
 
     sitemap.register(
         src_path,
-        type=sitemap.ManifestBundle(),
+        type=sitemap.ManifestBundle(
+            resource="llminferenceservice",
+            origin="source",
+        ),
         description=f"LLMInferenceService manifest of {ctx.inference_service_name}, as deployed",
     )
 

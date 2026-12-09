@@ -13,57 +13,20 @@ Decisions" and forge-internal#6.
 - Consumers that cannot import Forge Python code (caliper engine, the Control
   Center) use ``sitemap_types.yaml`` (regenerate: ``python -m projects.core.sitemap``)
   and ignore unknown types.
+
+Every sitemap type and type helper is re-exported from ``types`` in one statement:
+its ``__all__`` is derived from the registry, so a type added there is exported
+here without any per-type listing.
 """
 
-from projects.core.sitemap.types import (
-    CATEGORIES,
-    SCHEMA_VERSION,
-    BenchmarkResults,
-    ConfigFile,
-    FailureReport,
-    KpiTable,
-    Level,
-    LogFile,
-    ManifestBundle,
-    NotificationDirectory,
-    NotificationFile,
-    OtelTrace,
-    PlotImage,
-    PrometheusDatabase,
-    ReportHtml,
-    Script,
-    TestMetadata,
-    VersionMarker,
-    get_registry,
-    registry_data,
-    sitemap_type,
-)
+from projects.core.sitemap import types
+from projects.core.sitemap.types import *  # noqa: F403 -- the sitemap types, see types.__all__
 from projects.core.sitemap.writer import Entry, flush, register, write
 
 __all__ = [
-    "CATEGORIES",
-    "SCHEMA_VERSION",
-    "BenchmarkResults",
-    "ConfigFile",
+    *types.__all__,
     "Entry",
-    "FailureReport",
     "flush",
-    "KpiTable",
-    "Level",
-    "LogFile",
-    "ManifestBundle",
-    "NotificationDirectory",
-    "NotificationFile",
-    "OtelTrace",
-    "PlotImage",
-    "PrometheusDatabase",
-    "ReportHtml",
-    "Script",
-    "TestMetadata",
-    "VersionMarker",
-    "get_registry",
     "register",
-    "registry_data",
-    "sitemap_type",
     "write",
 ]

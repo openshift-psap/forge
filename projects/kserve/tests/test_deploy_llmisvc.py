@@ -39,5 +39,6 @@ def test_copy_manifest_registers_the_source_manifest(tmp_path, monkeypatch, arti
     assert entry["format"] == "yaml"
     assert entry["level"] == "debug"
     assert entry["category"] == "record"
+    assert entry["metadata"] == {"resource": "llminferenceservice", "origin": "source"}
     assert entry["description"] == "LLMInferenceService manifest of test-llmisvc, as deployed"
     assert entry["producer"].startswith("projects/kserve/toolbox/deploy_llmisvc/main.py:")
