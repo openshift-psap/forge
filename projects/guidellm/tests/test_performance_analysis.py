@@ -27,6 +27,30 @@ def _record(auth_timeout: str):
                 "request_concurrency": [240.0, 480.0],
                 "output_tokens_per_second": [100.0, 200.0],
                 "tokens_per_second": [150.0, 300.0],
+                "request_rate_p10": [5.0, 8.0],
+                "request_rate_p25": [7.0, 11.0],
+                "request_rate_p50": [10.0, 16.0],
+                "request_rate_p75": [13.0, 19.0],
+                "request_rate_p90": [16.0, 23.0],
+                "request_rate_max": [30.0, 55.0],
+                "request_latency_p10": [1.0, 1.2],
+                "request_latency_p25": [1.1, 1.4],
+                "request_latency_p50": [1.3, 1.7],
+                "request_latency_p75": [1.6, 2.1],
+                "request_latency_p90": [2.0, 2.8],
+                "request_latency_max": [4.0, 6.0],
+                "ttft_p10": [0.1, 0.2],
+                "ttft_p25": [0.12, 0.24],
+                "ttft_p50": [0.15, 0.3],
+                "ttft_p75": [0.2, 0.4],
+                "ttft_p90": [0.3, 0.6],
+                "ttft_max": [0.8, 1.2],
+                "output_tokens_per_second_p10": [40.0, 80.0],
+                "output_tokens_per_second_p25": [60.0, 120.0],
+                "output_tokens_per_second_p50": [90.0, 180.0],
+                "output_tokens_per_second_p75": [130.0, 260.0],
+                "output_tokens_per_second_p90": [180.0, 360.0],
+                "output_tokens_per_second_max": [400.0, 800.0],
             },
         },
         run_identity={"guidellm": True},
@@ -77,6 +101,61 @@ def test_requested_vs_effective_x_sorted_numerically() -> None:
 
 
 @needs_pandas
+def test_rps_scaling_plot_is_line_without_size_encoding() -> None:
+    from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
+        create_dataframe_from_records,
+        create_throughput_scaling_plot,
+    )
+
+    df = create_dataframe_from_records([_record("1s")])
+    fig = create_throughput_scaling_plot(df)
+
+    assert fig is not None
+    trace = fig.data[0]
+    assert "lines" in trace.mode
+    assert "markers" in trace.mode
+    # no proportional dot size: marker size must be a fixed scalar, not per-point
+    assert not isinstance(trace.marker.size, (list, tuple))
+    assert list(trace.x) == [256, 512]
+    assert list(trace.y) == [10.0, 20.0]
+    assert fig.layout.yaxis.title.text == "Request Rate (req/s)"
+
+
+@needs_pandas
+def test_percentile_plots_include_max_series() -> None:
+    from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
+        create_dataframe_from_records,
+        create_request_latency_percentiles_plot,
+        create_rps_percentiles_plot,
+        create_token_throughput_percentiles_plot,
+        create_ttft_percentiles_plot,
+    )
+
+    df = create_dataframe_from_records([_record("1s")])
+
+    for build in (
+        create_rps_percentiles_plot,
+        create_request_latency_percentiles_plot,
+        create_ttft_percentiles_plot,
+        create_token_throughput_percentiles_plot,
+    ):
+        fig = build(df)
+        assert fig is not None, build.__name__
+        labels = [t.name.split(" - ")[-1] for t in fig.data]
+        for expected in ("P10", "P25", "P50", "P75", "P90", "Max"):
+            assert expected in labels, (build.__name__, labels)
+
+    rps_fig = create_rps_percentiles_plot(df)
+    max_trace = next(t for t in rps_fig.data if t.name.endswith(" - Max"))
+    assert list(max_trace.y) == [30.0, 55.0]
+    # rate percentiles span orders of magnitude (per-update Max) — log y-axis
+    assert rps_fig.layout.yaxis.type == "log"
+    assert create_token_throughput_percentiles_plot(df).layout.yaxis.type == "log"
+    # latency percentiles stay linear
+    assert create_request_latency_percentiles_plot(df).layout.yaxis.type is None
+
+
+@needs_pandas
 def test_error_ratio_computed_from_request_totals() -> None:
     from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
         create_dataframe_from_records,
@@ -101,3 +180,30 @@ def test_error_ratio_stays_missing_without_request_totals() -> None:
     df = create_dataframe_from_records([_record("1s")])
 
     assert df["error_ratio"].isna().all()
+
+
+@needs_pandas
+def test_percentile_plots_disclose_replica_averaged_percentiles() -> None:
+    """Merged replica levels must be labeled as averages of per-replica percentiles."""
+    from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
+        create_dataframe_from_records,
+        create_rps_percentiles_plot,
+        create_ttft_percentiles_plot,
+    )
+
+    plain_df = create_dataframe_from_records([_record("1s")])
+    assert not plain_df.attrs.get("percentiles_averaged_across_replicas")
+
+    record = _record("1s")
+    record.metrics["performance_curves_replica_merged"] = True
+    df = create_dataframe_from_records([record])
+    assert df.attrs["percentiles_averaged_across_replicas"]
+
+    for build in (create_rps_percentiles_plot, create_ttft_percentiles_plot):
+        fig = build(df)
+        assert fig is not None, build.__name__
+        assert "averages" in fig.layout.title.text, build.__name__
+
+    # unmerged data keeps the plain title
+    plain_fig = create_rps_percentiles_plot(plain_df)
+    assert "averages" not in plain_fig.layout.title.text

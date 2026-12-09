@@ -373,6 +373,7 @@ class GuideLLMParser:
 
         # Extract latency metrics (request_latency is already in seconds from guidellm)
         request_latency_median = get_metric_value("request_latency", "median")
+        request_latency_max = get_metric_value("request_latency", "max")
         request_latency_p95 = get_metric_value("request_latency", "p95")
         request_latency_p10 = get_metric_value("request_latency", "p10")
         request_latency_p25 = get_metric_value("request_latency", "p25")
@@ -381,6 +382,7 @@ class GuideLLMParser:
         request_latency_p90 = get_metric_value("request_latency", "p90")
 
         # Extract TTFT percentiles
+        ttft_max = get_metric_value("time_to_first_token_ms", "max") / 1000.0
         ttft_median = get_metric_value("time_to_first_token_ms", "median") / 1000.0
         ttft_p10 = get_metric_value("time_to_first_token_ms", "p10") / 1000.0
         ttft_p25 = get_metric_value("time_to_first_token_ms", "p25") / 1000.0
@@ -404,6 +406,14 @@ class GuideLLMParser:
 
         # Extract throughput metrics
         request_rate = get_metric_value("requests_per_second", "mean")
+        # Percentiles and max of requests_per_second are per-update rates, not
+        # window aggregates — they diverge from the mean on bursty paths.
+        request_rate_max = get_metric_value("requests_per_second", "max")
+        request_rate_p10 = get_metric_value("requests_per_second", "p10")
+        request_rate_p25 = get_metric_value("requests_per_second", "p25")
+        request_rate_p50 = get_metric_value("requests_per_second", "p50")
+        request_rate_p75 = get_metric_value("requests_per_second", "p75")
+        request_rate_p90 = get_metric_value("requests_per_second", "p90")
         # guidellm v0.8+ emits prompt_tokens_per_second; older releases used
         # input_tokens_per_second for the same metric
         prompt_metric = (
@@ -416,6 +426,7 @@ class GuideLLMParser:
         total_tokens_per_second = input_tokens_per_second + output_tokens_per_second
 
         # Extract output token percentiles
+        output_tokens_per_second_max = get_metric_value("output_tokens_per_second", "max")
         output_tokens_per_second_p10 = get_metric_value("output_tokens_per_second", "p10")
         output_tokens_per_second_p25 = get_metric_value("output_tokens_per_second", "p25")
         output_tokens_per_second_p50 = get_metric_value("output_tokens_per_second", "p50")
@@ -455,6 +466,12 @@ class GuideLLMParser:
             cooldown_time=cooldown_duration,
             # Request metrics
             request_rate=request_rate,
+            request_rate_max=request_rate_max,
+            request_rate_p10=request_rate_p10,
+            request_rate_p25=request_rate_p25,
+            request_rate_p50=request_rate_p50,
+            request_rate_p75=request_rate_p75,
+            request_rate_p90=request_rate_p90,
             request_concurrency=intended_concurrency,
             intended_concurrency=int(intended_concurrency),
             successful_requests=successful_requests,
@@ -465,6 +482,7 @@ class GuideLLMParser:
             total_tokens_per_request=total_tokens_per_request,
             # Latency metrics (already in seconds)
             request_latency_median=request_latency_median,
+            request_latency_max=request_latency_max,
             request_latency_p95=request_latency_p95,
             request_latency_p10=request_latency_p10,
             request_latency_p25=request_latency_p25,
@@ -472,6 +490,7 @@ class GuideLLMParser:
             request_latency_p75=request_latency_p75,
             request_latency_p90=request_latency_p90,
             ttft_median=ttft_median,
+            ttft_max=ttft_max,
             ttft_p10=ttft_p10,
             ttft_p25=ttft_p25,
             ttft_p50=ttft_p50,
@@ -495,6 +514,7 @@ class GuideLLMParser:
             input_tokens_per_second=input_tokens_per_second,
             output_tokens_per_second=output_tokens_per_second,
             # Output token percentiles
+            output_tokens_per_second_max=output_tokens_per_second_max,
             output_tokens_per_second_p10=output_tokens_per_second_p10,
             output_tokens_per_second_p25=output_tokens_per_second_p25,
             output_tokens_per_second_p50=output_tokens_per_second_p50,
@@ -591,6 +611,7 @@ class GuideLLMParser:
             "input_tokens_per_second": [],
             "output_tokens_per_second": [],
             "ttft_median": [],
+            "ttft_max": [],
             "ttft_p10": [],
             "ttft_p25": [],
             "ttft_p50": [],
@@ -610,6 +631,7 @@ class GuideLLMParser:
             "tpot_p95": [],
             "tpot_p99": [],
             "request_latency_median": [],
+            "request_latency_max": [],
             "request_latency_p95": [],
             "request_latency_p10": [],
             "request_latency_p25": [],
@@ -620,11 +642,18 @@ class GuideLLMParser:
             "errored_requests": [],
             "request_concurrency": [],  # Effective concurrency to curves
             "intended_concurrency": [],  # Intended concurrency to curves
+            "output_tokens_per_second_max": [],
             "output_tokens_per_second_p10": [],
             "output_tokens_per_second_p25": [],
             "output_tokens_per_second_p50": [],
             "output_tokens_per_second_p75": [],
             "output_tokens_per_second_p90": [],
+            "request_rate_max": [],
+            "request_rate_p10": [],
+            "request_rate_p25": [],
+            "request_rate_p50": [],
+            "request_rate_p75": [],
+            "request_rate_p90": [],
         }
 
         for benchmark in sorted_benchmarks:
@@ -633,6 +662,7 @@ class GuideLLMParser:
             curves["input_tokens_per_second"].append(benchmark.input_tokens_per_second)
             curves["output_tokens_per_second"].append(benchmark.output_tokens_per_second)
             curves["ttft_median"].append(benchmark.ttft_median)
+            curves["ttft_max"].append(benchmark.ttft_max)
             curves["ttft_p10"].append(benchmark.ttft_p10)
             curves["ttft_p25"].append(benchmark.ttft_p25)
             curves["ttft_p50"].append(benchmark.ttft_p50)
@@ -652,6 +682,7 @@ class GuideLLMParser:
             curves["tpot_p95"].append(benchmark.tpot_p95)
             curves["tpot_p99"].append(benchmark.tpot_p99)
             curves["request_latency_median"].append(benchmark.request_latency_median)
+            curves["request_latency_max"].append(benchmark.request_latency_max)
             curves["request_latency_p95"].append(benchmark.request_latency_p95)
             curves["request_latency_p10"].append(benchmark.request_latency_p10)
             curves["request_latency_p25"].append(benchmark.request_latency_p25)
@@ -666,11 +697,18 @@ class GuideLLMParser:
             curves["intended_concurrency"].append(
                 benchmark.intended_concurrency
             )  # Add intended concurrency per rate point
+            curves["output_tokens_per_second_max"].append(benchmark.output_tokens_per_second_max)
             curves["output_tokens_per_second_p10"].append(benchmark.output_tokens_per_second_p10)
             curves["output_tokens_per_second_p25"].append(benchmark.output_tokens_per_second_p25)
             curves["output_tokens_per_second_p50"].append(benchmark.output_tokens_per_second_p50)
             curves["output_tokens_per_second_p75"].append(benchmark.output_tokens_per_second_p75)
             curves["output_tokens_per_second_p90"].append(benchmark.output_tokens_per_second_p90)
+            curves["request_rate_max"].append(benchmark.request_rate_max)
+            curves["request_rate_p10"].append(benchmark.request_rate_p10)
+            curves["request_rate_p25"].append(benchmark.request_rate_p25)
+            curves["request_rate_p50"].append(benchmark.request_rate_p50)
+            curves["request_rate_p75"].append(benchmark.request_rate_p75)
+            curves["request_rate_p90"].append(benchmark.request_rate_p90)
 
         # Add request_rate and performance curves to metrics
         metrics["request_rate"] = request_rates

@@ -205,6 +205,13 @@ def enrich_guidellm_parse_result(
             metrics.get("request_scatter"),
         )
         metrics["performance_curves"] = merged_curves
+        merged_concurrencies = merged_curves.get("intended_concurrency", [])
+        if merged_concurrencies and len(merged_concurrencies) != len(original_concurrencies):
+            # Replica points were collapsed by _merge_replica_performance_curves:
+            # percentile curve values are averages of per-replica percentiles, not
+            # percentiles of combined observations. Reports read this flag to
+            # disclose that.
+            metrics["performance_curves_replica_merged"] = True
         if merged_breakdown is not None:
             metrics["error_breakdown"] = merged_breakdown
         if merged_scatter is not None:
@@ -621,6 +628,18 @@ _SUM_CURVE_KEYS = frozenset(
     }
 )
 
+# Curves reporting the highest observed value: merging replicas must keep the
+# highest replica observation. Averaging per-replica maxima would understate
+# the true maximum.
+_MAX_CURVE_KEYS = frozenset(
+    {
+        "ttft_max",
+        "request_latency_max",
+        "request_rate_max",
+        "output_tokens_per_second_max",
+    }
+)
+
 
 def _compute_x_scale(intended_concurrency: list) -> dict[float, float]:
     """Map each unique intended_concurrency value to its cumulated x based on replica count."""
@@ -638,6 +657,7 @@ def _aggregate_replica_curve(
     """Aggregate duplicate x-values from multi-replica curves.
 
     For throughput/count metrics (in _SUM_CURVE_KEYS): sum across replicas.
+    For max metrics (in _MAX_CURVE_KEYS): the highest replica observation.
     For latency/per-request metrics: mean across replicas.
     The x-axis (intended_concurrency) is always summed to represent total concurrency.
     Colliding cumulated x-values are resolved with the same aggregation rule.
@@ -655,17 +675,23 @@ def _aggregate_replica_curve(
         return curve_data
 
     use_sum = curve_key in _SUM_CURVE_KEYS
+    use_max = curve_key in _MAX_CURVE_KEYS
+
+    def _aggregate(ys: list[float]) -> float:
+        if use_max:
+            return max(ys)
+        if use_sum:
+            return sum(ys)
+        return sum(ys) / len(ys)
 
     cumulated: OrderedDict[float, list[float]] = OrderedDict()
     for x, ys in groups.items():
         cumulated_x = x_scale[x] if x_scale and x in x_scale else x * len(ys)
-        agg_y = sum(ys) if use_sum else sum(ys) / len(ys)
-        cumulated.setdefault(cumulated_x, []).append(agg_y)
+        cumulated.setdefault(cumulated_x, []).append(_aggregate(ys))
 
     result = []
     for cx, agg_ys in cumulated.items():
-        final_y = sum(agg_ys) if use_sum else sum(agg_ys) / len(agg_ys)
-        result.append([cx, final_y])
+        result.append([cx, _aggregate(agg_ys)])
 
     result.sort(key=lambda p: p[0])
     return result
@@ -692,9 +718,11 @@ def _merge_replica_performance_curves(
     """Merge duplicate intended_concurrency entries from replicas in performance_curves.
 
     Concurrency is multiplied by replica count. Throughput/count metrics are summed;
-    latency metrics are averaged. error_breakdown dicts at the same concurrency
-    are merged (counts summed). request_scatter lists at the same concurrency
-    are concatenated.
+    max metrics keep the highest replica observation; latency and percentile metrics
+    are averaged — the raw observations are not stored, so merged percentile values
+    are averages of per-replica percentiles, not percentiles of combined observations.
+    error_breakdown dicts at the same concurrency are merged (counts summed).
+    request_scatter lists at the same concurrency are concatenated.
     """
     concurrencies = curves.get("intended_concurrency", [])
     if not concurrencies:
@@ -719,6 +747,7 @@ def _merge_replica_performance_curves(
 
         merged_list = []
         use_sum = key in _PARSER_SUM_CURVE_KEYS or key in _SUM_CURVE_KEYS
+        use_max = key in _MAX_CURVE_KEYS
         for conc, indices in groups.items():
             replica_count = len(indices)
             vals = [values[i] for i in indices if i < len(values) and values[i] is not None]
@@ -727,6 +756,8 @@ def _merge_replica_performance_curves(
                 continue
             if key == "intended_concurrency":
                 merged_list.append(conc * replica_count)
+            elif use_max:
+                merged_list.append(max(vals))
             elif use_sum:
                 merged_list.append(sum(vals))
             else:

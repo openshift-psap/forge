@@ -318,6 +318,7 @@ def create_dataframe_from_records(
     """
     logger.info(f"📊 Converting {len(records)} records to analysis dataframe...")
     data = []
+    replica_merged_percentiles = False
 
     logger.info("🔍 Analyzing parameter variations for meaningful legend names...")
     varying_params = get_varying_parameters(records, priority_keys=legend_keys)
@@ -335,6 +336,7 @@ def create_dataframe_from_records(
 
         # Extract performance curves data
         request_rates = record.metrics.get("request_rate", [])
+        replica_merged_percentiles |= bool(record.metrics.get("performance_curves_replica_merged"))
 
         if not (
             isinstance(request_rates, list)
@@ -394,6 +396,9 @@ def create_dataframe_from_records(
                 "request_latency_median_s": _safe_get_curve_value(
                     curves, "request_latency_median", i, 0.0
                 ),
+                "request_latency_max_s": _safe_get_curve_value(
+                    curves, "request_latency_max", i, 0.0
+                ),
                 "request_latency_p95_s": _safe_get_curve_value(
                     curves, "request_latency_p95", i, 0.0
                 ),
@@ -413,6 +418,7 @@ def create_dataframe_from_records(
                     curves, "request_latency_p90", i, 0.0
                 ),
                 "ttft_median_s": _safe_get_curve_value(curves, "ttft_median", i, 0.0),
+                "ttft_max_s": _safe_get_curve_value(curves, "ttft_max", i, 0.0),
                 "ttft_p10_s": _safe_get_curve_value(curves, "ttft_p10", i, 0.0),
                 "ttft_p25_s": _safe_get_curve_value(curves, "ttft_p25", i, 0.0),
                 "ttft_p50_s": _safe_get_curve_value(curves, "ttft_p50", i, 0.0),
@@ -428,6 +434,9 @@ def create_dataframe_from_records(
                 "itl_p95_s": _safe_get_curve_value(curves, "itl_p95", i, 0.0),
                 "tpot_median_s": _safe_get_curve_value(curves, "tpot_median", i, 0.0),
                 "tpot_p95_s": _safe_get_curve_value(curves, "tpot_p95", i, 0.0),
+                "output_tokens_per_second_max": _safe_get_curve_value(
+                    curves, "output_tokens_per_second_max", i, 0.0
+                ),
                 "output_tokens_per_second_p10": _safe_get_curve_value(
                     curves, "output_tokens_per_second_p10", i, 0.0
                 ),
@@ -443,6 +452,12 @@ def create_dataframe_from_records(
                 "output_tokens_per_second_p90": _safe_get_curve_value(
                     curves, "output_tokens_per_second_p90", i, 0.0
                 ),
+                "request_rate_max": _safe_get_curve_value(curves, "request_rate_max", i, 0.0),
+                "request_rate_p10": _safe_get_curve_value(curves, "request_rate_p10", i, 0.0),
+                "request_rate_p25": _safe_get_curve_value(curves, "request_rate_p25", i, 0.0),
+                "request_rate_p50": _safe_get_curve_value(curves, "request_rate_p50", i, 0.0),
+                "request_rate_p75": _safe_get_curve_value(curves, "request_rate_p75", i, 0.0),
+                "request_rate_p90": _safe_get_curve_value(curves, "request_rate_p90", i, 0.0),
             }
             data.append(row)
 
@@ -453,6 +468,10 @@ def create_dataframe_from_records(
     logger.info(f"✅ Successfully processed {len(data)} data points from {len(records)} records")
     df = pd.DataFrame(data)
     df.attrs["legend_title"] = create_legend_title(varying_params)
+    # Set when a record collapsed multiple replicas per concurrency level:
+    # its percentile values are averages of per-replica percentiles, and plots
+    # must disclose that instead of presenting them as combined percentiles.
+    df.attrs["percentiles_averaged_across_replicas"] = replica_merged_percentiles
 
     # Sort for consistent ordering
     logger.info("📋 Organizing data by configuration, concurrency, and request rate...")
@@ -521,61 +540,44 @@ def create_dataframe_from_records(
 
 # Core plotting functions that return figures
 def create_throughput_scaling_plot(df: pd.DataFrame, title_context: str = ""):
-    """Create throughput scaling scatter plot."""
+    """Create RPS scaling plot: measured request rate vs requested concurrency."""
     try:
-        logger.info("📈 Creating throughput scaling scatter plot...")
-        import plotly.express as px
+        logger.info("📈 Creating RPS scaling plot...")
 
         if df.empty:
-            logger.info("⚠️  No data available for throughput scaling plot")
+            logger.info("⚠️  No data available for RPS scaling plot")
             return None
 
-        title = f"Request Throughput vs Concurrency by Configuration{title_context}"
+        has_replicas = "replica_index" in df.columns and (df["replica_index"] > 0).any()
+        x_label = (
+            "Cumulated Concurrency Level (Requested)"
+            if has_replicas
+            else "Concurrency Level (Requested)"
+        )
 
-        # Get ordered configuration list to maintain consistent legend order
-        config_names = df["test_configuration"].drop_duplicates().tolist()
-        config_order = sorted_config_names(config_names)
-
-        fig = px.scatter(
+        fig = _build_line_with_replica_scatter(
             df,
-            x="intended_concurrency",
-            y="request_rate",
-            color="test_configuration",
-            color_discrete_map=config_color_map(config_names),
-            size="tokens_per_second",
-            text=_marker_text(df),
-            hover_data={
-                "strategy": True,
+            x_col="intended_concurrency",
+            y_col="request_rate",
+            title=f"RPS Scaling by Configuration{title_context}",
+            x_label=x_label,
+            y_label="Request Rate (req/s)",
+            extra_hover_cols={
                 "request_latency_median_s": ":.3f",
                 "ttft_median_s": ":.3f",
                 "tokens_per_second": ":.0f",
                 "request_concurrency": ":.1f",
                 "error_ratio": ":.1%",
-                "replica_index": True,
             },
-            title=title,
-            labels={
-                "intended_concurrency": "Concurrency Level (Requested)",
-                "request_rate": "Request Rate (req/s)",
-                "test_configuration": "Configuration",
-                "request_concurrency": "Achieved Concurrency",
-            },
-            category_orders={"test_configuration": config_order},
         )
 
-        fig.update_traces(textposition="top center", textfont={"size": 10})
-        fig.update_layout(
-            showlegend=True,
-            legend_title_text=df.attrs.get("legend_title"),
-            **PLOT_CONFIG,
-        )
         fig.update_yaxes(rangemode="tozero")
 
-        logger.info("✅ Throughput scaling plot created successfully")
+        logger.info("✅ RPS scaling plot created successfully")
         return fig
 
     except Exception as e:
-        logger.info(f"❌ Failed to create throughput scaling plot: {e}")
+        logger.info(f"❌ Failed to create RPS scaling plot: {e}")
         return None
 
 
@@ -628,75 +630,123 @@ def create_latency_vs_concurrency_plot(
         return None
 
 
-def create_request_latency_percentiles_plot(df: pd.DataFrame, title_context: str = ""):
-    """Create request latency percentiles plot showing P10-P90 per concurrency level."""
+# Line style and opacity per series label in the percentile plots.
+# "Max" uses a distinct dash so it reads apart from the P50 solid line.
+_PERCENTILE_STYLES: dict[str, tuple[dict, float]] = {
+    "P10": ({"width": 2, "dash": "longdash"}, 0.6),
+    "P25": ({"width": 2, "dash": "dot"}, 0.7),
+    "P50": ({"width": 4, "dash": "solid"}, 1.0),
+    "P75": ({"width": 3, "dash": "dash"}, 0.9),
+    "P90": ({"width": 2, "dash": "dashdot"}, 0.8),
+    "Max": ({"width": 2, "dash": "longdashdot"}, 0.55),
+}
+
+
+def _create_percentiles_plot(
+    df: pd.DataFrame,
+    *,
+    columns: dict[str, str],
+    title: str,
+    yaxis_title: str,
+    log_y: bool = False,
+):
+    """Build a percentile line plot: one line per series label per configuration.
+
+    Args:
+        df: dataframe from create_dataframe_from_records, one row per rate point
+        columns: series label -> dataframe column (e.g. "P50" -> "ttft_p50_s")
+        title: full plot title, including the higher/lower-is-better subtitle
+        yaxis_title: y-axis label
+        log_y: use a logarithmic y-axis. Needed when the Max series is orders of
+            magnitude above the percentiles (per-update rate metrics). Zero
+            values cannot appear on a log axis and are dropped by plotly.
+    """
     try:
         import plotly.graph_objects as go
 
         if df.empty:
             return None
 
-        percentile_cols = [
-            "request_latency_p10_s",
-            "request_latency_p25_s",
-            "request_latency_p50_s",
-            "request_latency_p75_s",
-            "request_latency_p90_s",
-        ]
-        available_cols = [col for col in percentile_cols if col in df.columns]
-        if not available_cols:
+        if df.attrs.get("percentiles_averaged_across_replicas"):
+            # Multi-replica levels were merged; their percentile values are
+            # averages of per-replica percentiles (see
+            # _merge_replica_performance_curves), not combined percentiles.
+            title += (
+                "<br><sup>Levels merged across replicas show averages "
+                "of per-replica percentiles</sup>"
+            )
+
+        available = {label: col for label, col in columns.items() if col in df.columns}
+        if not available:
+            logger.warning(f"⚠️  None of the percentile columns {sorted(columns.values())} found")
             return None
 
-        has_data = any((df[col] > 0).any() for col in available_cols)
-        if not has_data:
+        if not any((df[col] > 0).any() for col in available.values()):
             return None
-
-        title = f"Request Latency Percentiles vs Concurrency{title_context}<br><sub>Lower is better</sub>"
 
         fig = go.Figure()
 
-        configurations = sorted_config_names(df["test_configuration"].drop_duplicates().tolist())
-        color_map = config_color_map(df["test_configuration"].drop_duplicates().tolist())
-
-        percentiles = [
-            ("P10", "request_latency_p10_s", {"width": 2, "dash": "longdash"}, 0.6),
-            ("P25", "request_latency_p25_s", {"width": 2, "dash": "dot"}, 0.7),
-            ("P50", "request_latency_p50_s", {"width": 4, "dash": "solid"}, 1.0),
-            ("P75", "request_latency_p75_s", {"width": 3, "dash": "dash"}, 0.9),
-            ("P90", "request_latency_p90_s", {"width": 2, "dash": "dashdot"}, 0.8),
-        ]
+        config_names = df["test_configuration"].drop_duplicates().tolist()
+        configurations = sorted_config_names(config_names)
+        color_map = config_color_map(config_names)
 
         for config in configurations:
             config_df = df[df["test_configuration"] == config].sort_values("intended_concurrency")
 
-            for perc_name, perc_col, line_style, opacity in percentiles:
-                if perc_col in config_df.columns and not config_df[perc_col].isna().all():
-                    fig.add_trace(
-                        go.Scatter(
-                            x=config_df["intended_concurrency"],
-                            y=config_df[perc_col],
-                            mode="lines+markers",
-                            name=f"{config} - {perc_name}",
-                            line=dict(color=color_map[config], **line_style),
-                            opacity=opacity,
-                        )
+            for label, col in available.items():
+                if col not in config_df.columns or config_df[col].isna().all():
+                    continue
+
+                line_style, opacity = _PERCENTILE_STYLES.get(
+                    label, ({"width": 2, "dash": "solid"}, 0.8)
+                )
+                fig.add_trace(
+                    go.Scatter(
+                        x=config_df["intended_concurrency"],
+                        y=config_df[col],
+                        mode="lines+markers",
+                        name=f"{config} - {label}",
+                        line=dict(color=color_map[config], **line_style),
+                        opacity=opacity,
                     )
+                )
 
         fig.update_layout(
             title=title,
             xaxis_title="Concurrency Level (Requested)",
-            yaxis_title="Request Latency (s)",
+            yaxis_title=yaxis_title,
             showlegend=True,
             legend_title_text=df.attrs.get("legend_title"),
             **PLOT_CONFIG_LARGE,
         )
-        fig.update_yaxes(rangemode="tozero")
+        if log_y:
+            fig.update_yaxes(type="log")
+        else:
+            fig.update_yaxes(rangemode="tozero")
 
         return fig
 
     except Exception as e:
-        logger.info(f"Failed to create request latency percentiles plot: {e}")
+        logger.info(f"Failed to create percentiles plot '{title}': {e}")
         return None
+
+
+def create_request_latency_percentiles_plot(df: pd.DataFrame, title_context: str = ""):
+    """Create request latency percentiles plot showing P10-P90 and max per concurrency level."""
+    return _create_percentiles_plot(
+        df,
+        columns={
+            "P10": "request_latency_p10_s",
+            "P25": "request_latency_p25_s",
+            "P50": "request_latency_p50_s",
+            "P75": "request_latency_p75_s",
+            "P90": "request_latency_p90_s",
+            "Max": "request_latency_max_s",
+        },
+        title=f"Request Latency Percentiles vs Concurrency{title_context}"
+        "<br><sub>Lower is better</sub>",
+        yaxis_title="Request Latency (s)",
+    )
 
 
 def _build_line_with_replica_scatter(
@@ -1071,171 +1121,58 @@ def create_ttft_analysis_plot(df: pd.DataFrame, title_context: str = ""):
 
 
 def create_ttft_percentiles_plot(df: pd.DataFrame, title_context: str = ""):
-    """Create TTFT percentiles plot showing P10-P90 distribution per concurrency level."""
-    try:
-        import plotly.graph_objects as go
-
-        if df.empty:
-            return None
-
-        percentile_cols = [
-            "ttft_p10_s",
-            "ttft_p25_s",
-            "ttft_p50_s",
-            "ttft_p75_s",
-            "ttft_p90_s",
-        ]
-        available_cols = [col for col in percentile_cols if col in df.columns]
-        if not available_cols:
-            return None
-
-        has_data = any((df[col] > 0).any() for col in available_cols if col in df.columns)
-        if not has_data:
-            return None
-
-        title = f"TTFT Percentiles vs Concurrency{title_context}<br><sub>Lower is better</sub>"
-
-        fig = go.Figure()
-
-        configurations = sorted_config_names(df["test_configuration"].drop_duplicates().tolist())
-        color_map = config_color_map(df["test_configuration"].drop_duplicates().tolist())
-
-        percentiles = [
-            ("P10", "ttft_p10_s", {"width": 2, "dash": "longdash"}, 0.6),
-            ("P25", "ttft_p25_s", {"width": 2, "dash": "dot"}, 0.7),
-            ("P50", "ttft_p50_s", {"width": 4, "dash": "solid"}, 1.0),
-            ("P75", "ttft_p75_s", {"width": 3, "dash": "dash"}, 0.9),
-            ("P90", "ttft_p90_s", {"width": 2, "dash": "dashdot"}, 0.8),
-        ]
-
-        for config in configurations:
-            config_df = df[df["test_configuration"] == config].sort_values("intended_concurrency")
-
-            for perc_name, perc_col, line_style, opacity in percentiles:
-                if perc_col in config_df.columns and not config_df[perc_col].isna().all():
-                    fig.add_trace(
-                        go.Scatter(
-                            x=config_df["intended_concurrency"],
-                            y=config_df[perc_col],
-                            mode="lines+markers",
-                            name=f"{config} - {perc_name}",
-                            line=dict(color=color_map[config], **line_style),
-                            opacity=opacity,
-                        )
-                    )
-
-        fig.update_layout(
-            title=title,
-            xaxis_title="Concurrency Level (Requested)",
-            yaxis_title="TTFT (s)",
-            showlegend=True,
-            legend_title_text=df.attrs.get("legend_title"),
-            **PLOT_CONFIG_LARGE,
-        )
-        fig.update_yaxes(rangemode="tozero")
-
-        return fig
-
-    except Exception as e:
-        logger.info(f"Failed to create TTFT percentiles plot: {e}")
-        return None
+    """Create TTFT percentiles plot showing P10-P90 and max per concurrency level."""
+    return _create_percentiles_plot(
+        df,
+        columns={
+            "P10": "ttft_p10_s",
+            "P25": "ttft_p25_s",
+            "P50": "ttft_p50_s",
+            "P75": "ttft_p75_s",
+            "P90": "ttft_p90_s",
+            "Max": "ttft_max_s",
+        },
+        title=f"TTFT Percentiles vs Concurrency{title_context}<br><sub>Lower is better</sub>",
+        yaxis_title="TTFT (s)",
+    )
 
 
 def create_token_throughput_percentiles_plot(df: pd.DataFrame, title_context: str = ""):
-    """Create token throughput percentiles plot."""
-    try:
-        logger.debug("📈 Creating token throughput percentiles distribution plot...")
-        import plotly.graph_objects as go
+    """Create token throughput percentiles plot showing P10-P90 and max per concurrency level."""
+    return _create_percentiles_plot(
+        df,
+        columns={
+            "P10": "output_tokens_per_second_p10",
+            "P25": "output_tokens_per_second_p25",
+            "P50": "output_tokens_per_second_p50",
+            "P75": "output_tokens_per_second_p75",
+            "P90": "output_tokens_per_second_p90",
+            "Max": "output_tokens_per_second_max",
+        },
+        title=f"Output Token Throughput Percentiles{title_context}"
+        "<br><sub>Per-update rates — higher is better</sub>",
+        yaxis_title="Output Tokens per Second",
+        log_y=True,
+    )
 
-        if df.empty:
-            logger.info("⚠️  No data available for token throughput percentiles plot")
-            return None
 
-        # Debug: Check percentile data availability
-        percentile_cols = [
-            "output_tokens_per_second_p10",
-            "output_tokens_per_second_p25",
-            "output_tokens_per_second_p50",
-            "output_tokens_per_second_p75",
-            "output_tokens_per_second_p90",
-        ]
-        missing_cols = [col for col in percentile_cols if col not in df.columns]
-        if missing_cols:
-            logger.warning(f"⚠️  Missing percentile columns: {missing_cols}")
-
-        available_cols = [col for col in percentile_cols if col in df.columns]
-        if not available_cols:
-            logger.warning("⚠️  No percentile columns found - cannot create percentiles plot")
-            return None
-
-        logger.info(
-            f"   Available percentile columns: {len(available_cols)}/{len(percentile_cols)}"
-        )
-
-        # Check if any percentile data is non-zero
-        has_data = False
-        for col in available_cols:
-            if col in df.columns and (df[col] > 0).any():
-                has_data = True
-                break
-
-        if not has_data:
-            logger.warning("⚠️  All percentile values are zero - plot may appear empty")
-
-        title = f"Output Token Throughput Percentiles{title_context}<br><sub>Higher is better</sub>"
-
-        fig = go.Figure()
-
-        # Get unique configurations and colors - maintain custom sort order
-        config_names = df["test_configuration"].drop_duplicates().tolist()
-        configurations = sorted_config_names(config_names)
-        logger.debug(
-            f"   Plotting {len(configurations)} configurations with percentile distributions..."
-        )
-        color_map = config_color_map(config_names)
-
-        # Percentiles to plot
-        percentiles = [
-            ("P10", "output_tokens_per_second_p10", {"width": 2, "dash": "longdash"}, 0.6),
-            ("P25", "output_tokens_per_second_p25", {"width": 2, "dash": "dot"}, 0.7),
-            ("P50", "output_tokens_per_second_p50", {"width": 4, "dash": "solid"}, 1.0),
-            ("P75", "output_tokens_per_second_p75", {"width": 3, "dash": "dash"}, 0.9),
-            ("P90", "output_tokens_per_second_p90", {"width": 2, "dash": "dashdot"}, 0.8),
-        ]
-        logger.debug(f"   Adding {len(percentiles)} percentile lines per configuration...")
-
-        for config in configurations:
-            config_df = df[df["test_configuration"] == config].sort_values("intended_concurrency")
-
-            for perc_name, perc_col, line_style, opacity in percentiles:
-                if perc_col in config_df.columns and not config_df[perc_col].isna().all():
-                    fig.add_trace(
-                        go.Scatter(
-                            x=config_df["intended_concurrency"],
-                            y=config_df[perc_col],
-                            mode="lines+markers",
-                            name=f"{config} - {perc_name}",
-                            line=dict(color=color_map[config], **line_style),
-                            opacity=opacity,
-                        )
-                    )
-
-        fig.update_layout(
-            title=title,
-            xaxis_title="Concurrency Level (Requested)",
-            yaxis_title="Output Tokens per Second",
-            showlegend=True,
-            legend_title_text=df.attrs.get("legend_title"),
-            **PLOT_CONFIG_LARGE,
-        )
-        fig.update_yaxes(rangemode="tozero")
-
-        logger.debug("✅ Token throughput percentiles plot created successfully")
-        return fig
-
-    except Exception as e:
-        logger.info(f"❌ Failed to create token throughput percentiles plot: {e}")
-        return None
+def create_rps_percentiles_plot(df: pd.DataFrame, title_context: str = ""):
+    """Create RPS percentiles plot showing P10-P90 and max per concurrency level."""
+    return _create_percentiles_plot(
+        df,
+        columns={
+            "P10": "request_rate_p10",
+            "P25": "request_rate_p25",
+            "P50": "request_rate_p50",
+            "P75": "request_rate_p75",
+            "P90": "request_rate_p90",
+            "Max": "request_rate_max",
+        },
+        title=f"RPS Percentiles vs Concurrency{title_context}"
+        "<br><sub>Per-update rates — higher is better</sub>",
+        yaxis_title="Request Rate (req/s)",
+        log_y=True,
+    )
 
 
 # Wrapper functions for backward compatibility
@@ -1402,7 +1339,11 @@ def _generate_shared_performance_report(
                 create_ttft_analysis_plot,
                 [("TTFT Percentiles", create_ttft_percentiles_plot)],
             ),
-            ("Throughput Scaling", create_throughput_scaling_plot, []),
+            (
+                "RPS Scaling",
+                create_throughput_scaling_plot,
+                [("RPS Percentiles", create_rps_percentiles_plot)],
+            ),
             (
                 "Latency vs Concurrency",
                 create_latency_vs_concurrency_plot,
@@ -1646,9 +1587,8 @@ def _generate_shared_performance_report(
             f.write("-" * 30 + "\n")
             f.write("000__token_throughput_vs_concurrency.png/html\n")
             f.write("001__ttft_analysis.png/html\n")
-            f.write("002__token_throughput_percentiles.png/html\n")
-            f.write("003__throughput_scaling.png/html\n")
-            f.write("004__latency_vs_concurrency.png/html\n")
+            f.write("002__rps_scaling.png/html\n")
+            f.write("003__latency_vs_concurrency.png/html\n")
 
         logger.info(f"📋 Group mapping saved to: {mapping_file.name}")
 
