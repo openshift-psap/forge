@@ -13,8 +13,8 @@ from projects.ag_praxis.toolbox.multiturn_stack import readiness
 from projects.ag_praxis.toolbox.multiturn_stack.templates import render_group
 
 
-@pytest.fixture
-def deployment(monkeypatch):
+@pytest.fixture(params=["postgres", "postgres-847bd9c-abcde"])
+def deployment(monkeypatch, request):
     project = Path(__file__).parents[1]
     defaults = yaml.safe_load((project / "orchestration/config.d/multiturn.yaml").read_text())
     stack = defaults["stack"]
@@ -40,12 +40,11 @@ def deployment(monkeypatch):
             objects[kind, name] = obj
             mounts.update(obj.get("data", {}))
     for service, container in [("postgres", "postgres"), ("praxis", "praxis"), ("alt-sim", "sim")]:
-        name = service if service == "postgres" else service + "-pod"
-        pod = (
-            objects["pod", name]
-            if service == "postgres"
-            else objects["deployment", service]["spec"]["template"]
-        )
+        name = request.param if service == "postgres" else service + "-pod"
+        pod = objects["deployment", service]["spec"]["template"]
+        if service == "postgres" and name == "postgres":
+            del objects["deployment", service]
+        pod["kind"] = "Pod"
         pod["metadata"].update(name=name, uid="uid-" + name)
         node = {"postgres": "worker-a", "praxis": "worker-b", "alt-sim": "worker-c"}[service]
         pod["spec"]["nodeName"] = node
@@ -87,7 +86,10 @@ def deployment(monkeypatch):
         "data": {"token": base64.b64encode(token.encode()).decode()}
     }
     objects["configmap", "custom-service-ca"]["data"] = {"service-ca.crt": "unit-test CA"}
-    objects["pvc", "postgres-data"] = {"status": {"phase": "Bound"}}
+    objects["pvc", "postgres-data"] = {
+        "metadata": {"name": "postgres-data"},
+        "status": {"phase": "Bound"},
+    }
     objects["pvc", "benchmark-results"] = {"status": {"phase": "Pending"}}
 
     def get(kind, *, name=None, namespace, selector=None, handled_secretly=False):
@@ -103,7 +105,7 @@ def deployment(monkeypatch):
         assert handled_secretly
         if "cat" in args:
             return SimpleNamespace(stdout=mounts[Path(args[-1]).name])
-        assert "pod/postgres" in args and args[-1] == f"postgres.{namespace}.svc"
+        assert "pod/" + request.param in args and args[-1] == f"postgres.{namespace}.svc"
         assert input_text.lstrip().startswith("SELECT")
         assert any(
             "default_transaction_read_only=on" in a and "PGSSLMODE=verify-full" in a for a in args
@@ -113,7 +115,12 @@ def deployment(monkeypatch):
     monkeypatch.setattr(readiness, "oc", exec_read)
     monkeypatch.setattr(readiness, "oc_get_json", get)
     return SimpleNamespace(
-        inputs=inputs, objects=objects, mounts=mounts, token=token, digest=digest
+        inputs=inputs,
+        objects=objects,
+        mounts=mounts,
+        token=token,
+        digest=digest,
+        pg_name=request.param,
     )
 
 
@@ -152,7 +159,7 @@ def test_readiness_rejects_drift_without_exposing_secrets(deployment, drift, cap
 
 
 def test_fresh_postgres_volume_rejects_foreign_data_and_allows_own_restart(deployment, tmp_path):
-    init = deployment.objects["pod", "postgres"]["spec"]["initContainers"][0]
+    init = deployment.objects["pod", deployment.pg_name]["spec"]["initContainers"][0]
     assert init["env"][0]["valueFrom"]["secretKeyRef"] == {"name": "praxis-db", "key": "instance"}
     assert {"name": "data", "mountPath": "/data"} in init["volumeMounts"]
     data, signed, private = (tmp_path / p for p in ("data", "signed", "private"))
@@ -220,7 +227,7 @@ def test_cli_prepare_cleanup_prepare_retains_fixture_and_keeps_credentials_out_o
         "    print(json.dumps(objects[kind + '/' + name]))\n"
         "elif a[0] == 'exec' and 'cat' in a:\n"
         "    print(mounts[Path(a[-1]).name])\n"
-        "elif a[0] == 'exec' and 'pod/postgres' in a and sys.stdin.read().startswith('SELECT'):\n"
+        f"elif a[0] == 'exec' and 'pod/{run.pg_name}' in a and sys.stdin.read().startswith('SELECT'):\n"
         "    print('t')\n"
         "else:\n"
         "    sys.exit(2)\n"
@@ -276,3 +283,11 @@ def test_cli_prepare_cleanup_prepare_retains_fixture_and_keeps_credentials_out_o
         )
     for value in (run.token.encode(), run.digest.encode(), base64.b64encode(run.token.encode())):
         assert value not in output
+
+
+def test_reuse_rejects_claim_mounted_outside_data_path(deployment):
+    pod = deployment.objects["pod", deployment.pg_name]
+    server = next(c for c in pod["spec"]["containers"] if c["name"] == "postgres")
+    next(m for m in server["volumeMounts"] if m["name"] == "data")["mountPath"] = "/unrelated"
+    with pytest.raises(ValueError, match="must mount PVC/postgres-data"):
+        readiness.verify_stack(**deployment.inputs)

@@ -44,7 +44,11 @@ def _backend(namespace, service, port, container, image):
     name, uid = endpoints.pop()
     pod = oc_get_json("pod", name=name, namespace=namespace)
     status = next(c for c in pod["status"]["containerStatuses"] if c["name"] == container)
-    if pod["metadata"]["uid"] != uid or not status["ready"]:
+    if (
+        pod["metadata"]["uid"] != uid
+        or pod["metadata"].get("deletionTimestamp")
+        or not status["ready"]
+    ):
         raise ValueError(
             f"Expected ready {container} container on endpoint Pod/{name} with UID {uid}"
         )
@@ -70,13 +74,20 @@ def verify_stack(namespace: str, connection: dict, stack: dict):
     gateway = _backend(
         namespace, PRAXIS_SERVICE, PRAXIS_PORT, "praxis", component_image(stack, "praxis")
     )
-    if pg["metadata"]["name"] != "postgres" or not any(
-        v.get("persistentVolumeClaim", {}).get("claimName") == "postgres-data"
+    volumes = {
+        v["name"]
         for v in pg["spec"]["volumes"]
+        if v.get("persistentVolumeClaim", {}).get("claimName") == "postgres-data"
+    }
+    server = next(c for c in pg["spec"]["containers"] if c["name"] == "postgres")
+    if not any(
+        mount["name"] in volumes and mount["mountPath"] == "/var/lib/pgsql/data"
+        for mount in server.get("volumeMounts", [])
     ):
-        raise ValueError("PostgreSQL must use Pod/postgres and its postgres-data PVC")
-    if oc_get_json("pvc", name="postgres-data", namespace=namespace)["status"]["phase"] != "Bound":
-        raise ValueError("postgres-data must be Bound")
+        raise ValueError("PostgreSQL must mount PVC/postgres-data at /var/lib/pgsql/data")
+    claim = oc_get_json("pvc", name="postgres-data", namespace=namespace)
+    if claim["metadata"].get("deletionTimestamp") or claim["status"]["phase"] != "Bound":
+        raise ValueError("postgres-data must be Bound and available")
     results = oc_get_json("pvc", name=connection["results_pvc"], namespace=namespace)
     if results["status"]["phase"] not in ("Bound", "Pending"):
         raise ValueError("Results claim is unavailable")
@@ -128,7 +139,7 @@ exec psql -XAtqw -v ON_ERROR_STOP=1 -h "$1" -p 5432 -U praxis -d praxis"""
         "-i",
         "-n",
         namespace,
-        "pod/postgres",
+        "pod/" + pg["metadata"]["name"],
         "-c",
         "postgres",
         "--",

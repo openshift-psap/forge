@@ -93,7 +93,7 @@ def test_render_uses_registry_port_literal_tag_and_packaged_templates(tmp_path):
             spec = resources["PersistentVolumeClaim", name]["spec"]
             assert spec["storageClassName"] == storage_class
             assert spec["resources"]["requests"]["storage"] == size
-        pg_spec = resources["Pod", "postgres"]["spec"]
+        pg_spec = resources["Deployment", "postgres"]["spec"]["template"]["spec"]
         assert pg_spec["containers"][0]["image"].startswith(
             "quay.io/sclorg/postgresql-18-c10s@sha256:"
         )
@@ -101,7 +101,11 @@ def test_render_uses_registry_port_literal_tag_and_packaged_templates(tmp_path):
         ca_name = "custom-service-ca"
         assert ("ConfigMap", ca_name) in resources
         for pod, volume_name, ca_path in (
-            (resources["Pod", "postgres"], "service-ca", "service-ca.crt"),
+            (
+                resources["Deployment", "postgres"]["spec"]["template"],
+                "service-ca",
+                "service-ca.crt",
+            ),
             (resources["Deployment", "praxis"]["spec"]["template"], "ca", "ca.crt"),
         ):
             volume = next(v for v in pod["spec"]["volumes"] if v["name"] == volume_name)

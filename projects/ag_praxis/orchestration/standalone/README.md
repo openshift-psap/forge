@@ -37,6 +37,23 @@ Image pulls use the cluster’s normal configuration. Provision creates the name
 
 Provision checks existing objects, creates missing resources, waits for PostgreSQL and the simulator, starts Praxis and verifies readiness. A repeated prepare refuses conflicting objects or changes to an existing declared deployment. Use reuse for an application deployed outside this provisioner.
 
+## PostgreSQL lifecycle
+
+For the running Phase 1 database use `multiturn.lifecycle: reuse`. Forge resolves the single
+ready Pod through the EndpointSlice for `Service/postgres:5432`, checks its UID and image,
+and checks that the database container mounts the bound `postgres-data` PVC at
+`/var/lib/pgsql/data`. It then runs the read-only PostgreSQL 18 login check over verified
+TLS. A bare Pod and a Pod with a Deployment-generated name use the same checks. Placement
+is determined by the cluster and its bound PV.
+
+On a fresh install, provision calls the shared [OpenShift PostgreSQL toolbox](../../../cluster/toolbox/deploy_postgres/README.md).
+It creates a single-replica `Deployment/postgres` with a `Recreate` strategy.
+The named startup tasks allow about one minute to start and five minutes to become Ready.
+A restart of the init or database container aborts provisioning, including when rechecking
+a retained Deployment. Reuse verifies current health and allows historical restarts.
+Provision stops on an existing bare server or a foreign consumer of the PVC. The change
+does not migrate the live database. Cleanup retains the Service, workload, credentials and storage.
+
 ## Select a build and inspect the deployment
 
 Both `prepare` and the offline `render` command accept the same options. With the site settings and artifact directory above, use either `--praxis-version TAG` to replace the tag or digest in the configured Praxis repository, or `--praxis-image REGISTRY/REPOSITORY:TAG` (also accepts `@sha256:…`) to select a full image reference. A command-line selection takes precedence for that invocation. A tag is the literal tag pushed to the registry. For a source build, use its published build tag or digest. The operator must supply registry access and a build compatible with the selected configuration, file-auth filter, Responses API and PostgreSQL history.
