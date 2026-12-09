@@ -9,6 +9,8 @@ sources:
       class: "projects.caliper.orchestration.mlflow_verifier.CaliperMLflowVerifier"
       experiment: "mcp-gw-cpt-ghcr"
       version_parameter: "mcp_gateway_version"
+      strip_prefix: "sha-"
+      missing_experiment_is_empty: true
   # Example bundle for another source. Keep commented until its receiver exists.
   # quay:
   #   receiver:

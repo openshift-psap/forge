@@ -52,6 +52,12 @@ class CaliperMLflowVerifier(NightlyVerifier):
         self.version_parameter = verifier_config["version_parameter"]
         if not isinstance(self.version_parameter, str) or not self.version_parameter.strip():
             raise ValueError("The selected verifier's version_parameter must be a non-empty string")
+        self.strip_prefix = verifier_config.get("strip_prefix", "")
+        if not isinstance(self.strip_prefix, str):
+            raise ValueError("The selected verifier's strip_prefix must be a string")
+        self.missing_experiment_is_empty = verifier_config.get("missing_experiment_is_empty", False)
+        if not isinstance(self.missing_experiment_is_empty, bool):
+            raise ValueError("The selected verifier's missing_experiment_is_empty must be boolean")
 
     def get_last_tested_version(self) -> str | None:
         connection = self._load_connection()
@@ -84,6 +90,12 @@ class CaliperMLflowVerifier(NightlyVerifier):
 
         experiment = client.get_experiment_by_name(self.experiment)
         if experiment is None:
+            if self.missing_experiment_is_empty:
+                logger.info(
+                    "MLflow experiment '%s' does not exist yet; treating history as empty.",
+                    self.experiment,
+                )
+                return None
             raise ValueError(
                 f"MLflow experiment '{self.experiment}' not found. "
                 "Create the experiment first or check the configuration."
@@ -110,6 +122,9 @@ class CaliperMLflowVerifier(NightlyVerifier):
                 self.version_parameter,
             )
             return None
+
+        if self.strip_prefix and version.startswith(self.strip_prefix):
+            version = version[len(self.strip_prefix) :]
 
         logger.info(
             "Latest MLflow run: %s; version from parameter '%s': %s",
