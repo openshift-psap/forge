@@ -13,15 +13,14 @@ from projects.kserve.toolbox.deploy_k8s_vllm_sim import main as deploy_sim_comma
 from projects.kserve.toolbox.deploy_k8s_vllm_sim.retain import check_pair
 
 from .manifest_checks import storage_bytes
-from .resources import check_existing, create, lookup
-from .templates import (
+from .resources import check_existing, check_serving_certificate, create, lookup
+from .settings import (
     CLIENT_TOKEN_KEY,
     OWNER,
     PRAXIS_SERVICE,
-    postgres_settings,
-    render_group,
     validate_settings,
 )
+from .templates import postgres_settings, render_group
 
 DIRECTORY = "praxis-file-directory"
 
@@ -200,21 +199,7 @@ def inspect_existing_resources(args, ctx):
     check_pair(running.get(("Deployment", sim_name)), running.get(("Service", sim_name)))
     # OpenShift's service-ca signs into named Secrets. Refuse to claim unrelated certificates.
     for service in ("postgres", PRAXIS_SERVICE):
-        cert = _get_secret(namespace, service + "-serving-cert")
-        if cert:
-            uid = running.get(("Service", service), {}).get("metadata", {}).get("uid")
-            meta = cert["metadata"]
-            if not uid or not (
-                any(
-                    o.get("uid") == uid and o.get("kind") == "Service"
-                    for o in meta.get("ownerReferences", [])
-                )
-                or meta.get("annotations", {}).get(
-                    "service.beta.openshift.io/originating-service-uid"
-                )
-                == uid
-            ):
-                raise ValueError(f"Existing serving Secret does not belong to Service/{service}")
+        check_serving_certificate(namespace, service, running.get(("Service", service)))
     for storage_class in {
         o["spec"]["storageClassName"] for o in missing if o["kind"] == "PersistentVolumeClaim"
     }:
@@ -227,6 +212,7 @@ def inspect_existing_resources(args, ctx):
         ("ConfigMap", connection["ca_configmap"]),
         ("Deployment", sim_name),
         ("Service", sim_name),
+        ("Service", PRAXIS_SERVICE),
         ("Deployment", "praxis"),
     }
     ctx.to_create = [
@@ -251,7 +237,7 @@ def ensure_credentials(args, ctx):
 
 @task
 def ensure_claims_and_configuration(args, ctx):
-    """Create missing application claims, ConfigMaps and the Praxis Service."""
+    """Create missing application claims and ConfigMaps."""
     for obj in ctx.to_create:
         create(obj)
 

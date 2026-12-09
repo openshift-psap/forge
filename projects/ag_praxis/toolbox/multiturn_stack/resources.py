@@ -5,7 +5,7 @@ import json
 from projects.core.dsl.utils.k8s import matches_declared_fields, oc, oc_get_json
 
 from .manifest_checks import check_existing_claim
-from .templates import OWNER
+from .settings import OWNER
 
 
 def lookup(obj):
@@ -65,3 +65,26 @@ def check_existing(wanted, actual):
         )
     if not matches_declared_fields(wanted, actual):
         raise ValueError(f"Existing {kind}/{name} differs from its reviewed manifest")
+
+
+def check_serving_certificate(namespace, service_name, live_service):
+    """An existing serving Secret must belong to the current Service UID."""
+    cert = lookup(
+        {
+            "kind": "Secret",
+            "metadata": {"name": service_name + "-serving-cert", "namespace": namespace},
+        }
+    )
+    if cert is None:
+        return
+    uid = (live_service or {}).get("metadata", {}).get("uid")
+    meta = cert["metadata"]
+    if not uid or not (
+        any(
+            owner.get("uid") == uid and owner.get("kind") == "Service"
+            for owner in meta.get("ownerReferences", [])
+        )
+        or meta.get("annotations", {}).get("service.beta.openshift.io/originating-service-uid")
+        == uid
+    ):
+        raise ValueError(f"Existing serving Secret does not belong to Service/{service_name}")

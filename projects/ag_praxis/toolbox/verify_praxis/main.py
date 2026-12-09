@@ -5,16 +5,16 @@ import hashlib
 
 import yaml
 
-from projects.ag_praxis.toolbox.multiturn_stack.templates import (
+from projects.ag_praxis.toolbox.multiturn_stack.settings import (
     CLIENT_TOKEN_KEY,
     PRAXIS_PORT,
     PRAXIS_SERVICE,
     SERVICE_CA_KEY,
     component_image,
-    praxis_configmaps,
     praxis_endpoint,
     validate_settings,
 )
+from projects.ag_praxis.toolbox.multiturn_stack.templates import praxis_configmaps
 from projects.core.dsl import entrypoint, execute_tasks, task
 from projects.core.dsl.utils.k8s import oc, oc_get_json
 
