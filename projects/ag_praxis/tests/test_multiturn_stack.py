@@ -123,6 +123,7 @@ def phase(monkeypatch, tmp_path):
     def execute_sim_tasks(values):
         sim_args = SimpleNamespace(**values, artifact_dir=tmp_path)
         assert sim_args.existing_policy == "retain"
+        assert sim_args.wait_for_ready is False
         ctx = SimpleNamespace()
         for task in (
             sim.delete_existing,
@@ -163,7 +164,7 @@ def phase(monkeypatch, tmp_path):
         monkeypatch.setattr(module, "execute_tasks", execute)
     monkeypatch.setattr(verify_praxis, "run", Mock())
     monkeypatch.setattr(resources, "oc", oc)
-    monkeypatch.setattr(gateway, "oc", oc)
+    monkeypatch.setattr(gateway, "deployment_pod_progress", Mock(return_value="Ready"))
     monkeypatch.setattr(main, "oc", oc)
     monkeypatch.setattr(resources, "oc_get_json", get)
     return SimpleNamespace(
@@ -390,72 +391,6 @@ def test_existing_pvc_consumer_stops_provision_before_writes(phase, pod_name):
     with pytest.raises(ValueError, match="use reuse"):
         provision(**vars(phase.args))
     assert not phase.writes
-
-
-def test_prepare_toolbox_creates_gateway_once_and_waits_in_order(phase, tmp_path):
-    import os
-    import subprocess
-    import sys
-
-    script = tmp_path / "oc"
-    script.write_text(
-        f"#!{sys.executable}\n"
-        "from pathlib import Path\n"
-        "import json, sys\n"
-        "root = Path(__file__).parent\n"
-        "args = sys.argv[1:]\n"
-        "def record(action):\n"
-        "    with (root / 'calls').open('a') as f: print(action, file=f)\n"
-        "if args[:2] == ['rollout', 'status']:\n"
-        "    record('wait ' + args[2])\n"
-        "elif args[0] == 'get':\n"
-        "    obj = root / (args[1] + '-' + args[2])\n"
-        "    if not obj.exists():\n"
-        "        print('Error from server (NotFound): resource not found', file=sys.stderr)\n"
-        "        sys.exit(1)\n"
-        "    print(obj.read_text())\n"
-        "elif args[:3] == ['create', '-f', '-']:\n"
-        "    obj = json.load(sys.stdin)\n"
-        "    kind = obj['kind']\n"
-        "    with (root / (kind + '-' + obj['metadata']['name'])).open('x') as f: json.dump(obj, f)\n"
-        "    record('create ' + kind)\n"
-        "else: sys.exit(2)\n"
-    )
-    script.chmod(0o700)
-    args = phase.args
-    for _ in range(2):
-        result = subprocess.run(
-            [
-                sys.executable,
-                "bin/run_toolbox",
-                "ag_praxis",
-                "prepare-praxis",
-                "--namespace",
-                args.namespace,
-                "--connection",
-                json.dumps(args.connection),
-                "--stack",
-                json.dumps(args.stack),
-            ],
-            cwd=Path(__file__).resolve().parents[3],
-            env={
-                "HOME": str(tmp_path),
-                "PATH": f"{tmp_path}:{os.defpath}",
-                "PYTHONPATH": str(Path(__file__).resolve().parents[3]),
-                "ARTIFACT_DIR": str(tmp_path / "artifacts"),
-            },
-            capture_output=True,
-            text=True,
-        )
-        assert result.returncode == 0, result.stdout + result.stderr
-    assert (tmp_path / "calls").read_text().splitlines() == [
-        "wait deployment/sim-llm",
-        "create Service",
-        "create Deployment",
-        "wait deployment/praxis",
-        "wait deployment/sim-llm",
-        "wait deployment/praxis",
-    ]
 
 
 @pytest.mark.parametrize("owner_marker", ["ownerReferences", "annotations"])

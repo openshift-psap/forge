@@ -76,6 +76,7 @@ def prepare(praxis_image, praxis_version):
             model_name=inputs["connection"]["model"],
             **inputs["stack"]["simulator"],
             existing_policy="retain",
+            wait_for_ready=False,
             resource_labels=multiturn_stack.OWNER,
         )
         prepare_praxis.run(**inputs)

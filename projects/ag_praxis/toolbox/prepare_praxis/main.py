@@ -7,10 +7,10 @@ from projects.ag_praxis.toolbox.multiturn_stack.resources import (
     lookup,
 )
 from projects.ag_praxis.toolbox.multiturn_stack.settings import PRAXIS_SERVICE, validate_settings
-from projects.core.dsl import entrypoint, execute_tasks, task
-from projects.core.dsl.utils.k8s import oc
+from projects.core.dsl import entrypoint, execute_tasks, retry, task
 
 from .manifests import render
+from .pod_readiness import deployment_pod_progress
 
 
 @entrypoint
@@ -20,17 +20,21 @@ def run(*, namespace: str, connection: dict, stack: dict):
     return execute_tasks(locals())
 
 
+@retry(attempts=13, delay=5, backoff=1)
 @task
-def wait_simulator_rollout(args, ctx):
-    """Wait for the selected simulator before starting Praxis."""
-    oc(
-        "rollout",
-        "status",
-        f"deployment/{args.stack['simulator']['name']}",
-        "-n",
-        args.namespace,
-        "--timeout=10m",
-        timeout_seconds=620,
+def wait_simulator_running(args, ctx):
+    """Wait for the selected simulator Pod to be Running."""
+    return deployment_pod_progress(
+        args.namespace, args.stack["simulator"]["name"], "sim", ctx, ready=False
+    )
+
+
+@retry(attempts=121, delay=5, backoff=1)
+@task
+def wait_simulator_ready(args, ctx):
+    """Wait for the selected simulator Pod to be Ready."""
+    return deployment_pod_progress(
+        args.namespace, args.stack["simulator"]["name"], "sim", ctx, ready=True
     )
 
 
@@ -73,15 +77,15 @@ def create_or_verify_gateway_deployment(args, ctx):
     _ensure(ctx.deployment)
 
 
+@retry(attempts=13, delay=5, backoff=1)
 @task
-def wait_praxis_rollout(args, ctx):
-    """Wait for Deployment/praxis to complete its rollout."""
-    oc(
-        "rollout",
-        "status",
-        "deployment/praxis",
-        "-n",
-        args.namespace,
-        "--timeout=10m",
-        timeout_seconds=620,
-    )
+def wait_praxis_running(args, ctx):
+    """Wait for the selected Praxis Pod to be Running."""
+    return deployment_pod_progress(args.namespace, PRAXIS_SERVICE, "praxis", ctx, ready=False)
+
+
+@retry(attempts=61, delay=5, backoff=1)
+@task
+def wait_praxis_ready(args, ctx):
+    """Wait for the selected Praxis Pod to be Ready."""
+    return deployment_pod_progress(args.namespace, PRAXIS_SERVICE, "praxis", ctx, ready=True)
