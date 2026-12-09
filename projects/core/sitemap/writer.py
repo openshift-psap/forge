@@ -40,7 +40,8 @@ from projects.core.sitemap.types import (
     metadata_of,
 )
 
-logger = logging.getLogger(__name__)
+# the "DSL" logger is the one captured in the command task log (see dsl/runtime.py)
+logger = logging.getLogger("DSL")
 
 SITEMAP_RELPATH = "_meta/sitemap.yaml"
 
@@ -172,6 +173,13 @@ def register(
             )
         entries[rel] = (entry, producer)
 
+    logger.info(
+        "Sitemap entry %s: %s — %s",
+        rel,
+        entry.type.type_name,
+        entry.description or "(no description)",
+    )
+
     return resolved
 
 
@@ -286,12 +294,15 @@ def _framework_entries(artifact_dir: Path) -> dict[str, tuple[Entry, str]]:
     candidates = [
         (
             "task.log",
-            Entry(type=LogFile(), description="Execution log of the toolbox command"),
+            Entry(
+                type=LogFile(component="command"),
+                description="Execution log of the toolbox command",
+            ),
         ),
         (
             "task-always.log",
             Entry(
-                type=LogFile(),
+                type=LogFile(component="command"),
                 description="Log of the @always tasks executed after a failure",
                 optional=True,
             ),

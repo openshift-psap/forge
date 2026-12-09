@@ -1,0 +1,68 @@
+# Force Envoy to cycle connections on the auth cluster so kube-proxy can
+# rebalance across authorino replicas, instead of pinning all auth traffic
+# to whichever pod(s) the initial long-lived HTTP/2 connections landed on.
+# See maas-praxis-500-ext-proc-overflow.md (Finding 4).
+#
+# Why max_requests_per_connection (not max_concurrent_streams):
+#   STRICT_DNS + ClusterIP leaves load balancing to kube-proxy, which balances
+#   per *connection*, not per request.  HTTP/2 multiplexes everything over a
+#   handful of long-lived connections (cx_total=4 observed).
+#   max_concurrent_streams merely caps streams per connection — Envoy opens
+#   more connections, but they still go through the same ClusterIP and can
+#   land on the same pod.  max_requests_per_connection forces connections to
+#   close and reopen after N requests, giving kube-proxy repeated chances to
+#   route to a different pod.  Watch cx_total climb to confirm it is working.
+#
+# Upstream fix (RHCL 1.5+):
+#   Making the Authorino service headless (clusterIP: None) so STRICT_DNS
+#   returns one record per pod IP and Envoy gets one upstream host per replica.
+#   kuadrant-operator PR #2281.  Known regression in MaaS: reconciling the
+#   service on upgrades by deleting and recreating it breaks custom annotations.
+#
+#     oc apply -f auth-connection-spread.yaml
+#     oc delete envoyfilter kuadrant-auth-service-stream-spread -n openshift-ingress   # to undo
+#
+# NB: the resource name must sort AFTER `kuadrant-auth-maas-default-gateway` —
+# istiod applies EnvoyFilters in name order within a namespace, and this MERGE
+# must run after that filter ADDs the kuadrant-auth-service cluster. A filter
+# sorting before it is a silent no-op (the cluster does not exist yet). The
+# first attempt (kuadrant-auth-connection-spread) failed exactly this way.
+#
+# Known limitation: an EnvoyFilter MERGE may not reach a cluster ADDed by a
+# different EnvoyFilter.  If this patch does not appear in config_dump after
+# applying, the upstream headless service fix is required.
+#
+# Verify it landed, from inside the gateway pod:
+#     pilot-agent request GET 'config_dump?resource=dynamic_active_clusters' \
+#         | grep -A8 '"name": "kuadrant-auth-service"'
+#     # expect max_requests_per_connection: 100
+# Then during a run: `pilot-agent request GET clusters | grep -A15 kuadrant-auth-service`
+# — cx_total should climb steadily, and authorino replicas should share CPU
+# instead of one pod burning alone.
+apiVersion: networking.istio.io/v1alpha3
+kind: EnvoyFilter
+metadata:
+  name: kuadrant-auth-service-stream-spread
+  namespace: openshift-ingress
+spec:
+  workloadSelector:
+    labels:
+      gateway.networking.k8s.io/gateway-name: maas-default-gateway
+  configPatches:
+    - applyTo: CLUSTER
+      match:
+        # Mirror the operator's own ADD patch (kuadrant-auth-maas-default-gateway),
+        # which defines this cluster with a service match, not a name match.
+        # A name-only match does not reach clusters ADDed by another EnvoyFilter.
+        cluster:
+          service: authorino-authorino-authorization.kuadrant-system.svc.cluster.local
+      patch:
+        operation: MERGE
+        value:
+          # Force connection cycling so kube-proxy can rebalance across pods.
+          # A top-level cluster field — avoids the http2_protocol_options vs
+          # typed_extension_protocol_options field mismatch that made earlier
+          # attempts silently fail (the operator ADDs with the legacy
+          # http2_protocol_options: {}, but Envoy may store it under
+          # typed_extension_protocol_options internally).
+          max_requests_per_connection: 100

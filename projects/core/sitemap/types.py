@@ -133,7 +133,16 @@ def registry_data() -> dict:
 @sitemap_type
 @dataclasses.dataclass(frozen=True)
 class LogFile:
-    """Execution log of a component."""
+    """Execution log of a component.
+
+    component: what wrote the log — "command" (the toolbox command itself),
+        "llmisvc", "kserve-controller", "guidellm", ...
+    previous: True for the logs of the previous (crashed) container instance;
+        omitted for current logs.
+    """
+
+    component: str
+    previous: bool | None = None
 
     default_format = "text"
     default_level = Level.INFO
@@ -269,7 +278,16 @@ class FailureReport:
 @sitemap_type
 @dataclasses.dataclass(frozen=True)
 class ManifestBundle:
-    """Applied Kubernetes manifests, kept for record."""
+    """Kubernetes manifests, kept for record.
+
+    resource: the Kubernetes kind the bundle describes — "llminferenceservice",
+        "deployment", ... (lowercase singular).
+    origin: "source" — the manifest as sent to the cluster; "cluster" — the
+        object state captured back from the live cluster.
+    """
+
+    resource: str
+    origin: str
 
     default_format = "yaml"
     default_level = Level.DEBUG
@@ -284,3 +302,23 @@ class Script:
     default_format = "text"
     default_level = Level.DEBUG
     default_category = "record"
+
+
+# --------------------------------------------------------------------------------------
+# Public surface
+#
+# The seed types above are the bulk of it. Their names are derived from the
+# registry, so a type added anywhere in this module is exported automatically —
+# no hand-maintained list to drift out of sync. ``metadata_of`` stays unexported:
+# a writer-internal helper, not part of the producer vocabulary.
+# --------------------------------------------------------------------------------------
+
+__all__ = [
+    "CATEGORIES",
+    "Level",
+    "SCHEMA_VERSION",
+    "get_registry",
+    "registry_data",
+    "sitemap_type",
+    *(cls.__name__ for cls in sorted(_REGISTRY.values(), key=lambda cls: cls.__name__)),
+]

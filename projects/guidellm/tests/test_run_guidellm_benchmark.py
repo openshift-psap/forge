@@ -942,6 +942,7 @@ def test_capture_guidellm_state_registers_pod_logs(monkeypatch, _artifact_dir):
     assert entry["type"] == "log_file"
     assert entry["level"] == "info"
     assert entry["category"] == "diagnostic"
+    assert entry["metadata"] == {"component": "guidellm"}
     assert entry["optional"] is True
     assert entry["producer"].startswith("projects/guidellm/toolbox/run_guidellm_benchmark/main.py:")
 

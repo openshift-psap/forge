@@ -97,10 +97,13 @@ def test_mandatory_metadata_enforced_at_construction():
 
 
 def test_entry_level_coercion():
-    assert sitemap.Entry(type=sitemap.LogFile(), level="warning").level is sitemap.Level.WARNING
+    assert (
+        sitemap.Entry(type=sitemap.LogFile(component="test"), level="warning").level
+        is sitemap.Level.WARNING
+    )
 
     try:
-        sitemap.Entry(type=sitemap.LogFile(), level="loud")
+        sitemap.Entry(type=sitemap.LogFile(component="test"), level="loud")
         raise AssertionError("expected a ValueError for the unknown level")
     except ValueError:
         pass
@@ -109,12 +112,15 @@ def test_entry_level_coercion():
 def test_entry_category_lint():
     for bad in ("Result", "re sult", "1result", "", "result\n"):  # \n: $-anchor trap
         try:
-            sitemap.Entry(type=sitemap.LogFile(), category=bad)
+            sitemap.Entry(type=sitemap.LogFile(component="test"), category=bad)
             raise AssertionError(f"expected a ValueError for the category {bad!r}")
         except ValueError:
             pass
 
-    assert sitemap.Entry(type=sitemap.LogFile(), category="result").category == "result"
+    assert (
+        sitemap.Entry(type=sitemap.LogFile(component="test"), category="result").category
+        == "result"
+    )
 
 
 def test_entry_rejects_unregistered_type_instance():
@@ -122,7 +128,7 @@ def test_entry_rejects_unregistered_type_instance():
         pass
 
     try:
-        sitemap.Entry(type=RogueLogFile())
+        sitemap.Entry(type=RogueLogFile(component="test"))
         raise AssertionError("expected a TypeError for the unregistered subclass")
     except TypeError:
         pass
@@ -151,15 +157,23 @@ def test_entry_requires_sitemap_type_instance():
 
 
 def test_register_resolves_relative_and_absolute():
-    relative = sitemap.register("rules.yaml", type=sitemap.ManifestBundle())
-    absolute = sitemap.register(_artifact_dir() / "rules.yaml", type=sitemap.ManifestBundle())
+    relative = sitemap.register(
+        "rules.yaml", type=sitemap.ManifestBundle(resource="prometheusrule", origin="source")
+    )
+    absolute = sitemap.register(
+        _artifact_dir() / "rules.yaml",
+        type=sitemap.ManifestBundle(resource="prometheusrule", origin="source"),
+    )
 
     assert relative == absolute == _artifact_dir() / "rules.yaml"
 
 
 def test_register_rejects_escape_from_artifact_dir():
     try:
-        sitemap.register("../../outside.yaml", type=sitemap.ManifestBundle())
+        sitemap.register(
+            "../../outside.yaml",
+            type=sitemap.ManifestBundle(resource="prometheusrule", origin="source"),
+        )
         raise AssertionError("expected a ValueError")
     except ValueError as e:
         assert "outside the artifact dir" in str(e)
@@ -231,6 +245,7 @@ def test_flush_seeds_framework_entries():
     assert task_log["format"] == "text"
     assert task_log["level"] == "info"
     assert task_log["category"] == "diagnostic"
+    assert task_log["metadata"] == {"component": "command"}
 
     assert _entry(document, "_meta/metadata.yaml")["level"] == "debug"
     assert _entry(document, "_meta/restart.sh.txt")["type"] == "script"

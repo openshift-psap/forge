@@ -1324,7 +1324,7 @@ def capture_guidellm_state(*, artifact_dir: Path, namespace: str, benchmark_name
         )
         sitemap.register(
             log_path,
-            type=sitemap.LogFile(),
+            type=sitemap.LogFile(component="guidellm"),
             description=f"GuideLLM benchmark logs of pod {pod_name}",
             optional=True,  # a pod that never started leaves no logs behind
         )
