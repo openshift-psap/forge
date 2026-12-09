@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import logging
 
-import yaml
-
 from projects.core.dsl import (
     always,
     entrypoint,
@@ -11,8 +9,8 @@ from projects.core.dsl import (
     retry,
     task,
 )
-from projects.core.dsl.template import render_template
-from projects.core.dsl.utils.k8s import oc, oc_apply
+from projects.core.dsl.utils.k8s import oc, oc_apply, oc_get_json
+from projects.kserve.toolbox.deploy_k8s_vllm_sim import manifests, retain
 
 logger = logging.getLogger("TOOLBOX")
 
@@ -27,13 +25,15 @@ def run(
     model_name: str = "simulated-model",
     served_model_names: list[str] | None = None,
     image: str = SIM_IMAGE,
-    port: int = 8000,
-    replicas: int = 1,
-    max_num_seqs: int = 2048,
-    max_model_len: int = 8192,
-    time_to_first_token: str = "800ms",
+    port: int = manifests.PORT,
+    replicas: int = manifests.REPLICAS,
+    max_num_seqs: int = manifests.MAX_NUM_SEQS,
+    max_model_len: int = manifests.MAX_MODEL_LEN,
+    time_to_first_token: str = manifests.TTFT,
     inter_token_latency: str = "30ms",
-    mode: str = "random",
+    mode: str = manifests.MODE,
+    existing_policy: str = "replace",
+    resource_labels: dict[str, str] | None = None,
 ) -> str:
     """Deploy an llm-d simulator as a Deployment + Service.
 
@@ -50,7 +50,13 @@ def run(
         time_to_first_token: Simulated time to first token.
         inter_token_latency: Simulated inter-token latency.
         mode: Simulator response mode.
+        existing_policy: Replace resources (default) or retain and verify them.
+        resource_labels: Additional ownership labels required in retain mode.
     """
+    if existing_policy not in ("replace", "retain"):
+        raise ValueError("existing_policy must be replace or retain")
+    if resource_labels and existing_policy != "retain":
+        raise ValueError("resource_labels requires retain mode")
     ctx = execute_tasks(locals())
 
     return ctx.endpoint_url
@@ -59,6 +65,13 @@ def run(
 @task
 def delete_existing(args, ctx):
     """Delete existing Deployment and Service before redeploying."""
+    if args.existing_policy == "retain":
+        deploy, svc = (
+            oc_get_json(kind, name=args.name, namespace=args.namespace, ignore_not_found=True)
+            for kind in ("Deployment", "Service")
+        )
+        retain.check_pair(deploy, svc)
+        return "Retaining existing simulator resources"
     oc("delete", "deployment", args.name, "-n", args.namespace, "--ignore-not-found=true")
     oc("delete", "service", args.name, "-n", args.namespace, "--ignore-not-found=true")
     return f"Deleted existing deployment/service {args.name}"
@@ -68,6 +81,8 @@ def delete_existing(args, ctx):
 @task
 def wait_old_resources_gone(args, ctx):
     """Wait for existing Deployment and Service to be fully removed."""
+    if args.existing_policy == "retain":
+        return "No deletion requested"
     for kind in ("deployment", "service"):
         result = oc(
             "get",
@@ -95,26 +110,23 @@ def create_deployment(args, ctx):
     src_dir = args.artifact_dir / "src"
     src_dir.mkdir(parents=True, exist_ok=True)
 
-    manifest = yaml.safe_load(
-        render_template(
-            "deployment.yaml.j2",
-            context={
-                "name": args.name,
-                "namespace": args.namespace,
-                "model_name": args.model_name,
-                "served_model_names": args.served_model_names or [],
-                "image": args.image,
-                "port": args.port,
-                "replicas": args.replicas,
-                "max_num_seqs": args.max_num_seqs,
-                "max_model_len": args.max_model_len,
-                "time_to_first_token": args.time_to_first_token,
-                "inter_token_latency": args.inter_token_latency,
-                "mode": args.mode,
-            },
-        )
+    manifest = manifests.deployment(
+        name=args.name,
+        namespace=args.namespace,
+        model_name=args.model_name,
+        served_model_names=args.served_model_names,
+        image=args.image,
+        port=args.port,
+        replicas=args.replicas,
+        max_num_seqs=args.max_num_seqs,
+        max_model_len=args.max_model_len,
+        time_to_first_token=args.time_to_first_token,
+        inter_token_latency=args.inter_token_latency,
+        mode=args.mode,
     )
-
+    if args.existing_policy == "retain":
+        ctx.simulator_uid = retain.create_or_verify(manifest, args.resource_labels)
+        return f"Deployment {args.name} created or verified"
     oc_apply(src_dir / "deployment.yaml", manifest)
     return f"Deployment {args.name} applied"
 
@@ -136,21 +148,17 @@ def create_service(args, ctx):
         log_stdout=True,
     ).stdout.strip()
 
-    manifest = yaml.safe_load(
-        render_template(
-            "service.yaml.j2",
-            context={
-                "name": args.name,
-                "namespace": args.namespace,
-                "port": args.port,
-                "deployment_uid": deployment_uid,
-            },
-        )
+    if args.existing_policy == "retain" and deployment_uid != ctx.simulator_uid:
+        raise ValueError(f"Deployment/{args.name} changed while preparing its Service")
+    manifest = manifests.service(
+        name=args.name, namespace=args.namespace, port=args.port, deployment_uid=deployment_uid
     )
-
-    oc_apply(src_dir / "service.yaml", manifest)
+    if args.existing_policy == "retain":
+        retain.create_or_verify(manifest, args.resource_labels)
+    else:
+        oc_apply(src_dir / "service.yaml", manifest)
     ctx.endpoint_url = f"http://{args.name}.{args.namespace}.svc:{args.port}"
-    return f"Service {args.name} applied, endpoint: {ctx.endpoint_url}"
+    return f"Service {args.name}, endpoint: {ctx.endpoint_url}"
 
 
 @retry(attempts=120, delay=15, backoff=1.0)

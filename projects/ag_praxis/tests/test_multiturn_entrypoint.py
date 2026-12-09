@@ -46,6 +46,7 @@ def test_render_uses_registry_port_literal_tag_and_packaged_templates(tmp_path):
         "multiturn.stack.postgres.storage.size: 24Gi\n"
         "multiturn.stack.results.storage.class: local-results\n"
         "multiturn.stack.results.storage.size: 32Gi\n"
+        "platform.sim.name: alt-sim\n"
         "platform.sim.image: example.org/simulator:shared\n"
         "platform.sim.inter_token_latency: 15ms\n"
         "multiturn.stack.praxis.image: registry.example:5000/team/ai:old@sha256:" + "a" * 64 + "\n"
@@ -108,11 +109,15 @@ def test_render_uses_registry_port_literal_tag_and_packaged_templates(tmp_path):
                 "name": ca_name,
                 "items": [{"key": "service-ca.crt", "path": ca_path}],
             }
+        gateway = resources["ConfigMap", "praxis-file-config"]["data"]["praxis.yaml"]
+        assert 'endpoints: ["alt-sim.custom-praxis.svc:8000"]' in gateway
+        assert 'trusted_private_endpoints: ["alt-sim.custom-praxis.svc"]' in gateway
+        assert resources["Service", "alt-sim"]["spec"]["selector"] == {"app": "alt-sim"}
         assert containers["praxis"]["image"] == expected
-        assert containers["sim-llm"]["image"] == "example.org/simulator:shared"
-        assert "--inter-token-latency=15ms" in containers["sim-llm"]["args"]
-        assert "--time-to-first-token=800ms" in containers["sim-llm"]["args"]
-        assert "--max-num-seqs=2048" in containers["sim-llm"]["args"]
+        assert containers["alt-sim"]["image"] == "example.org/simulator:shared"
+        assert "--inter-token-latency=15ms" in containers["alt-sim"]["args"]
+        assert "--time-to-first-token=800ms" in containers["alt-sim"]["args"]
+        assert "--max-num-seqs=2048" in containers["alt-sim"]["args"]
         for obj in objects:
             assert obj["kind"] != "Secret"
             if obj["kind"] in ("Pod", "Deployment"):

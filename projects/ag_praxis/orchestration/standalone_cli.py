@@ -8,6 +8,7 @@ import yaml
 
 from projects.ag_praxis.toolbox import multiturn_stack
 from projects.core.library import ci, config, env, run
+from projects.kserve.toolbox.deploy_k8s_vllm_sim import main as deploy_sim_command
 
 
 @click.group()
@@ -50,6 +51,7 @@ def selected_inputs(praxis_image, praxis_version):
     if praxis_image is not None:
         stack["praxis"] = {**stack["praxis"], "image": praxis_image}
     stack["simulator"] = {
+        "name": get("platform.sim.name"),
         "image": get("platform.sim.image"),
         "inter_token_latency": get("platform.sim.inter_token_latency"),
     }
@@ -63,10 +65,20 @@ def selected_inputs(praxis_image, praxis_version):
 @ci.safe_ci_entrypoint
 def prepare(praxis_image, praxis_version):
     """Verify the existing stack, or provision missing application resources."""
-    multiturn_stack.prepare(
-        **selected_inputs(praxis_image, praxis_version),
-        lifecycle=config.project.get_config("multiturn.lifecycle"),
-    )
+    inputs = selected_inputs(praxis_image, praxis_version)
+    lifecycle = config.project.get_config("multiturn.lifecycle")
+    if lifecycle == "provision":
+        multiturn_stack.prepare(**inputs, lifecycle=lifecycle, stage="dependencies")
+        deploy_sim_command.run(
+            namespace=inputs["namespace"],
+            model_name=inputs["connection"]["model"],
+            **inputs["stack"]["simulator"],
+            existing_policy="retain",
+            resource_labels=multiturn_stack.OWNER,
+        )
+        multiturn_stack.prepare(**inputs, lifecycle=lifecycle, stage="gateway")
+    else:
+        multiturn_stack.prepare(**inputs, lifecycle=lifecycle)
 
 
 @main.command()

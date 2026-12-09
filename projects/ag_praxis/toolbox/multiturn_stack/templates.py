@@ -5,6 +5,7 @@ from pathlib import Path
 import yaml
 
 from projects.core.dsl.template import render_template
+from projects.kserve.toolbox.deploy_k8s_vllm_sim import manifests as sim_manifests
 
 PRAXIS_SERVICE = "praxis"
 PRAXIS_PORT = 8080
@@ -27,12 +28,16 @@ def component_image(stack, component):
     return image
 
 
-def praxis_configmaps(namespace):
+def praxis_configmaps(namespace, simulator_name):
     directory = Path(__file__).with_name("config")
     policy = (directory / "api-key-policy.yaml").read_text(encoding="utf-8")
     gateway = render_template(
         "praxis.yaml.j2",
-        {"namespace": namespace, "praxis_port": PRAXIS_PORT},
+        {
+            "namespace": namespace,
+            "praxis_port": PRAXIS_PORT,
+            "simulator_host": f"{simulator_name}.{namespace}.svc",
+        },
         templates_dir=directory,
     )
     return [
@@ -51,7 +56,13 @@ def praxis_configmaps(namespace):
 
 def render_group(group, namespace, connection, stack):
     if group == "file-auth":
-        return praxis_configmaps(namespace)
+        return praxis_configmaps(namespace, stack["simulator"]["name"])
+    if group == "simulator":
+        sim = stack["simulator"]
+        return [
+            sim_manifests.deployment(namespace=namespace, model_name=connection["model"], **sim),
+            sim_manifests.service(namespace=namespace, name=sim["name"]),
+        ]
     directory = Path(__file__).with_name("templates")
     template = f"{group}.yaml.j2"
     context = {
@@ -71,7 +82,6 @@ def render_group(group, namespace, connection, stack):
             ("ConfigMap", connection["ca_configmap"]),
             ("Pod", "postgres"),
         },
-        "simulator": {("Deployment", "sim-llm"), ("Service", "sim-llm")},
         "praxis": {("Deployment", "praxis"), ("Service", PRAXIS_SERVICE)},
     }[group]
     seen = set()
@@ -93,7 +103,7 @@ def render_group(group, namespace, connection, stack):
             raise ValueError(f"Service/{PRAXIS_SERVICE} must expose port {PRAXIS_PORT}")
         if kind in ("Deployment", "Pod"):
             pod = obj["spec"] if kind == "Pod" else obj["spec"]["template"]["spec"]
-            name = {"postgres": "postgres", "simulator": "sim", "praxis": "praxis"}[group]
+            name = {"postgres": "postgres", "praxis": "praxis"}[group]
             images = [c.get("image") for c in pod["containers"] if c["name"] == name]
             if images != [context["image"]]:
                 raise ValueError(f"{template} must use the configured image for container {name}")

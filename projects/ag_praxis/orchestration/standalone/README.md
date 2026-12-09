@@ -62,6 +62,18 @@ Offline `render` shows both payloads. Provision feeds the same contents to `oc c
 
 ## Simulator settings
 
+Set `platform.sim.name` to the Deployment and Service name (default `sim-llm`). Praxis uses
+`<name>.<namespace>.svc:8000` as its upstream and the same hostname in its trusted endpoint list.
+The model sent by GuideLLM is configured separately under `multiturn.connection.model`.
+
+Standalone provisioning calls the shared [simulator toolbox](../../../kserve/toolbox/deploy_k8s_vllm_sim/main.py)
+in retain mode. It creates a missing Deployment and Service, or just the missing Service for a
+matching Deployment. An existing matching pair stays in place. An orphan Service, an ownership
+conflict or a different declared configuration stops provisioning. Use `reuse` to verify the
+existing lab simulator without writing to the cluster. The toolbox defaults to replacement for
+its existing callers. A newly created Service references the live Deployment UID, which is
+only available during provisioning.
+
 Set `platform.sim.inter_token_latency: "15ms"` to render `--inter-token-latency=15ms` on a new simulator. Standalone and one-turn use the same simulator image and ITL settings. The default ITL is `30ms`. Reuse checks the live container argument and reports a mismatch. To change a retained deployment, update that single argument via its owner, wait for the simulator rollout and then run prepare with the matching override. The requested simulator delay and the client's observed streaming interval are separate measurements.
 
 ## Cleanup

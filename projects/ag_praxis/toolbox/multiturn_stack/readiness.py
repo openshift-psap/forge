@@ -57,7 +57,9 @@ def _backend(namespace, service, port, container, image):
 
 def verify_stack(namespace: str, connection: dict, stack: dict):
     pg = _backend(namespace, "postgres", 5432, "postgres", component_image(stack, "postgres"))
-    simulator = _backend(namespace, "sim-llm", 8000, "sim", component_image(stack, "simulator"))
+    simulator = _backend(
+        namespace, stack["simulator"]["name"], 8000, "sim", component_image(stack, "simulator")
+    )
     args = next(c for c in simulator["spec"]["containers"] if c["name"] == "sim")["args"]
     if f"--model={connection['model']}" not in args:
         raise ValueError("The selected simulator does not serve the requested benchmark model")
@@ -89,7 +91,7 @@ def verify_stack(namespace: str, connection: dict, stack: dict):
         "--",
         "cat",
     )
-    for manifest in praxis_configmaps(namespace):
+    for manifest in praxis_configmaps(namespace, stack["simulator"]["name"]):
         key, expected = next(iter(manifest["data"].items()))
         folder = "/etc/praxis/config/" if key == "praxis.yaml" else "/etc/praxis/"
         if _mounted_yaml(args, folder + key) != yaml.safe_load(expected):

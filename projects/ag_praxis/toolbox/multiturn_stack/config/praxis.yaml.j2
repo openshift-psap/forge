@@ -83,8 +83,8 @@ filter_chains:
               - filter: load_balancer
                 clusters:
                   - name: inference-backend
-                    endpoints: ["sim-llm.{{ namespace }}.svc:8000"]
-                    trusted_private_endpoints: ["sim-llm.{{ namespace }}.svc"]
+                    endpoints: ["{{ simulator_host }}:8000"]
+                    trusted_private_endpoints: ["{{ simulator_host }}"]
                     connection_timeout_ms: 5000
                     read_timeout_ms: 120000
                     write_timeout_ms: 30000
