@@ -83,8 +83,8 @@ class CaliperMLflowVerifier(NightlyVerifier):
     def _load_connection(self) -> dict:
         return load_mlflow_connection(self.secret_name, self.secret_file)
 
-    def get_job_run_url(self, job_name: str) -> str | None:
-        """Find the MLflow parent run for a completed Fournos job."""
+    def get_job_run_metadata(self, job_name: str) -> dict[str, str] | None:
+        """Find the MLflow parent run and experiment for a completed Fournos job."""
         from urllib.parse import quote
 
         import mlflow
@@ -125,10 +125,13 @@ class CaliperMLflowVerifier(NightlyVerifier):
         assert_tracking_uri_has_no_userinfo(tracking_uri)
 
         workspace_query = f"?workspace={quote(self.workspace, safe='')}" if self.workspace else ""
-        return (
-            f"{tracking_uri}#/experiments/{run.info.experiment_id}/runs/"
-            f"{run.info.run_id}/artifacts{workspace_query}"
-        )
+        return {
+            "run_url": (
+                f"{tracking_uri}#/experiments/{run.info.experiment_id}/runs/"
+                f"{run.info.run_id}/artifacts{workspace_query}"
+            ),
+            "test_experiment": experiment.name,
+        }
 
     def _query_latest_run(self) -> str | None:
         import mlflow

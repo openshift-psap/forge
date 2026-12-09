@@ -47,7 +47,10 @@ def test_nightly_status_parameters_include_child_mlflow_parent_url(monkeypatch, 
     nightly_handler._create_test_metadata(
         "0123456789abcdef",
         "mcp_gateway_version",
-        "https://mlflow.example/#/experiments/17/runs/parent-run/artifacts",
+        {
+            "run_url": "https://mlflow.example/#/experiments/17/runs/parent-run/artifacts",
+            "test_experiment": "mcp-gw-cpt-ghcr",
+        },
     )
 
     parameters = json.loads((tmp_path / "parameters.json").read_text())
@@ -57,3 +60,4 @@ def test_nightly_status_parameters_include_child_mlflow_parent_url(monkeypatch, 
         parameters["child_mlflow_run_url"]
         == "https://mlflow.example/#/experiments/17/runs/parent-run/artifacts"
     )
+    assert parameters["test_experiment"] == "mcp-gw-cpt-ghcr"

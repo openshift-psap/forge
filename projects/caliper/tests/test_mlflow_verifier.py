@@ -72,7 +72,7 @@ def test_mlflow_connection_errors_remain_fatal(monkeypatch):
         _verifier(missing_experiment_is_empty=True)._query_latest_run()
 
 
-def test_get_job_run_url_returns_parent_for_nested_runs(monkeypatch):
+def test_get_job_run_metadata_returns_parent_for_nested_runs(monkeypatch):
     parent = SimpleNamespace(
         info=SimpleNamespace(run_id="parent-run", experiment_id="17", run_name="child-job"),
         data=SimpleNamespace(tags={}),
@@ -87,7 +87,9 @@ def test_get_job_run_url_returns_parent_for_nested_runs(monkeypatch):
         return [nested_child, parent]
 
     client = SimpleNamespace(
-        get_experiment_by_name=lambda _name: SimpleNamespace(experiment_id="17"),
+        get_experiment_by_name=lambda _name: SimpleNamespace(
+            experiment_id="17", name="mcp-gw-cpt-ghcr"
+        ),
         search_runs=search_runs,
     )
     _patch_client(monkeypatch, client)
@@ -98,8 +100,8 @@ def test_get_job_run_url_returns_parent_for_nested_runs(monkeypatch):
     verifier = _verifier()
     verifier._load_connection = lambda: {"tracking_uri": "https://mlflow.example"}
 
-    assert (
-        verifier.get_job_run_url("child-job")
-        == "https://mlflow.example#/experiments/17/runs/parent-run/artifacts"
-        "?workspace=test%20workspace"
-    )
+    assert verifier.get_job_run_metadata("child-job") == {
+        "run_url": "https://mlflow.example#/experiments/17/runs/parent-run/artifacts"
+        "?workspace=test%20workspace",
+        "test_experiment": "mcp-gw-cpt-ghcr",
+    }
