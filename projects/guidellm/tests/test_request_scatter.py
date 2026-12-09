@@ -229,6 +229,31 @@ def test_merge_replica_scatter_errors_default_empty() -> None:
     assert point["error_latencies"] == []
 
 
+def test_merge_replica_curves_keep_highest_max() -> None:
+    curves = {
+        "intended_concurrency": [4, 4],
+        "ttft_max": [1.0, 5.0],
+        "request_latency_max": [0.5, 2.0],
+        "request_rate_max": [2.0, 8.0],
+        "output_tokens_per_second_max": [10.0, 30.0],
+        "tokens_per_second": [100.0, 150.0],
+        "request_rate_p10": [3.0, 5.0],
+    }
+
+    merged, _breakdown, _scatter = _merge_replica_performance_curves(curves, None, None)
+
+    assert merged["intended_concurrency"] == [8]
+    # max curves preserve the highest replica observation, not their mean
+    assert merged["ttft_max"] == [5.0]
+    assert merged["request_latency_max"] == [2.0]
+    assert merged["request_rate_max"] == [8.0]
+    assert merged["output_tokens_per_second_max"] == [30.0]
+    # throughput is still summed across replicas
+    assert merged["tokens_per_second"] == [250.0]
+    # percentile curves remain averages of per-replica percentiles
+    assert merged["request_rate_p10"] == [4.0]
+
+
 @needs_plotly
 def test_token_scatter_plot_created() -> None:
     entry = {

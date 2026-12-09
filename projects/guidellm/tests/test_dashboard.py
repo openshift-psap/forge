@@ -142,3 +142,77 @@ def test_results_marked_skip_from_postprocessing_are_not_benchmark_artifacts(
 
     (results / SKIP_FROM_POSTPROCESSING_MARKER).write_text("", encoding="utf-8")
     assert not dashboard.is_benchmarks_artifact(benchmark_file)
+
+
+def test_aggregate_replica_curve_keeps_highest_max() -> None:
+    x_scale = dashboard._compute_x_scale([4.0, 4.0])
+
+    # two replicas at concurrency 4: the merged max keeps the highest observation
+    assert dashboard._aggregate_replica_curve(
+        [[4.0, 0.5], [4.0, 2.0]], "request_latency_max", x_scale
+    ) == [[8.0, 2.0]]
+
+    # colliding cumulated x-values resolve to the highest observation too
+    assert dashboard._aggregate_replica_curve(
+        [[2.0, 0.5], [4.0, 2.0], [2.0, 6.0]],
+        "request_rate_max",
+        {2.0: 4.0, 4.0: 4.0},
+    ) == [[4.0, 6.0]]
+
+
+def test_enrich_flags_replica_merged_percentiles(tmp_path: Path) -> None:
+    node = BaseTestNode(
+        directory=tmp_path,
+        test_labels={},
+        artifact_paths=[],
+        test_path=Path("benchmark"),
+    )
+    record = UnifiedResultRecord(
+        test_base_path="benchmark",
+        distinguishing_labels={},
+        metrics={
+            "request_rate": [10.0, 12.0],
+            "performance_curves": {
+                "intended_concurrency": [4, 4],
+                "ttft_max": [1.0, 5.0],
+                "request_rate_p10": [3.0, 5.0],
+            },
+        },
+        run_identity={"guidellm": True},
+    )
+
+    result = enrich_guidellm_parse_result(ParseResult(records=[record]), [node])
+
+    metrics = result.records[0].metrics
+    assert metrics["performance_curves_replica_merged"] is True
+    assert metrics["performance_curves"]["intended_concurrency"] == [8]
+    assert metrics["performance_curves"]["ttft_max"] == [5.0]
+    # request_rate means are summed into the merged level's aggregate rate
+    assert metrics["request_rate"] == [22.0]
+
+
+def test_enrich_leaves_single_replica_records_unflagged(tmp_path: Path) -> None:
+    node = BaseTestNode(
+        directory=tmp_path,
+        test_labels={},
+        artifact_paths=[],
+        test_path=Path("benchmark"),
+    )
+    record = UnifiedResultRecord(
+        test_base_path="benchmark",
+        distinguishing_labels={},
+        metrics={
+            "request_rate": [10.0, 12.0],
+            "performance_curves": {
+                "intended_concurrency": [4, 8],
+                "ttft_max": [1.0, 5.0],
+            },
+        },
+        run_identity={"guidellm": True},
+    )
+
+    result = enrich_guidellm_parse_result(ParseResult(records=[record]), [node])
+
+    metrics = result.records[0].metrics
+    assert "performance_curves_replica_merged" not in metrics
+    assert metrics["request_rate"] == [10.0, 12.0]
