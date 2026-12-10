@@ -21,8 +21,8 @@ _HEADER_PRESENCE_MARKER = r"(?!['\"]?(?:absent|present)\b)"
 # These are compiled regex patterns that match common sensitive data patterns
 KEYWORD_PATTERNS = [
     # Password patterns - exclude function calls, env lookups, already redacted content
-    r"password\s*[:=]\s*(?!get_|os\.|env\.|<|>|\[|''|\"\"|\$)['\"]?[^'\"\s<>\[\]()]{3,}",
-    r"passwd\s*[:=]\s*(?!get_|os\.|env\.|<|>|\[|''|\"\"|\$)['\"]?[^'\"\s<>\[\]()]{3,}",
+    r"password\s*[:=]\s*(?!get_|os\.|env\.|<|>|\[|''|\"\"|\$|\.\*|redacted)['\"]?[^'\"\s<>\[\]()]{3,}",
+    r"passwd\s*[:=]\s*(?!get_|os\.|env\.|<|>|\[|''|\"\"|\$|\.\*|redacted)['\"]?[^'\"\s<>\[\]()]{3,}",
     # API key patterns - improved to exclude function calls and already redacted content
     r"api[_-]?key\s*[:=]\s*(?!get_|os\.|env\.|<|>|\[|''|\"\"|\$)"
     + _HEADER_PRESENCE_MARKER
@@ -191,6 +191,18 @@ def matches_sensitive_filename(filename: str) -> bool:
     Returns:
         bool: True if the filename indicates a sensitive file
     """
+    path_parts = Path(filename).parts
+    safe_source_artifacts = (
+        ("00__ibmcloud-create", "001__create", "scripts", "credentials-commands.sh"),
+        ("00__ibmcloud-create", "001__create", "scripts", "credentials-ref.yaml"),
+    )
+    # These are pinned upstream source files copied into the IBM Cloud job's
+    # review artifacts. They contain references/templates, not credential values.
+    # Exempt only these exact paths from the filename heuristic; ArtifactCensor
+    # still scans their contents for secret patterns and vault values.
+    if any(path_parts[-len(suffix) :] == suffix for suffix in safe_source_artifacts):
+        return False
+
     basename = Path(filename).name
     if any(pattern.match(basename) for pattern in _COMPILED_BASENAME_PATTERNS):
         return True

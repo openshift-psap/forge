@@ -108,6 +108,18 @@ class TestMatchesSensitiveFilename:
     def test_credential_in_name(self):
         assert matches_sensitive_filename("credential_store.json")
 
+    def test_ibmcloud_credential_source_artifacts_use_content_scanning(self):
+        safe_source_artifacts = (
+            "00__ibmcloud-create/001__create/scripts/credentials-commands.sh",
+            "00__ibmcloud-create/001__create/scripts/credentials-ref.yaml",
+        )
+        for path in safe_source_artifacts:
+            assert not matches_sensitive_filename(f"/workspace/artifacts/{path}")
+
+        # The same names outside the narrowly scoped source-artifact paths remain protected.
+        assert matches_sensitive_filename("other/scripts/credentials-commands.sh")
+        assert matches_sensitive_filename("other/scripts/credentials-ref.yaml")
+
     def test_password_in_name(self):
         assert matches_sensitive_filename("password_file.txt")
 
@@ -155,6 +167,9 @@ class TestKeywordPatterns:
 
     def test_password_colon(self):
         assert self._matches_any_pattern("password: my_password")
+
+    def test_password_redaction_sed_expression_is_not_a_secret(self):
+        assert not self._matches_any_pattern("s/password: .*/password: REDACTED/;")
 
     def test_api_key_pattern(self):
         assert self._matches_any_pattern("api_key=abc123xyz")
