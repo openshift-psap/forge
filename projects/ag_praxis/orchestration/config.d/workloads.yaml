@@ -39,14 +39,17 @@ payloads:
   default:
     prompt_tokens: 256
     output_tokens: 128
-  XS:
+  1-XS:
     prompt_tokens: 128
     output_tokens: 50
-  L:
+  2-M:
+    prompt_tokens: 256
+    output_tokens: 128
+  3-L:
     prompt_tokens: 1000
     output_tokens: 500
     requests_per_stream: 12
-  XL:
+  4-XL:
     prompt_tokens: 4000
     output_tokens: 4000
     requests_per_stream: 3
