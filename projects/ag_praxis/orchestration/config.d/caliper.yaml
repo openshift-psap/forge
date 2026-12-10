@@ -47,40 +47,42 @@ postprocess:
       group_keys: [guidellm_loadshape]
       legend_keys: [endpoint]
       # Red-flag thresholds for the test status report (report_test_status).
-      # Values mirror DEFAULT_STATUS_THRESHOLDS in
-      # projects/caliper/postprocess/prometheus/status.py — only override what
-      # this test needs to tune.
+      # All values are null: null means "use the preferred value defined in
+      # the plugin" (PRAXIS_STATUS_THRESHOLDS in
+      # projects/ag_praxis/postprocess/ag_praxis/test_status.py).
+      # Set a key to a non-null value only to override the preferred value.
       test_status_thresholds:
-        error_rate_warn: 0.001 # guidellm: fraction of requests
-        error_rate_red: 0.01
-        ttft_p95_warn: null # seconds; null = informational only
+        # guidellm: fraction of requests
+        error_rate_warn: null
+        error_rate_red: null
+        ttft_p95_warn: null # seconds
         ttft_p95_red: null
         tpot_p95_warn: null
         tpot_p95_red: null
-        apiserver_5xx_rate_warn: 0.0 # req/s, mean over the capture window
-        apiserver_5xx_rate_red: 1.0
-        apiserver_inflight_warn: 200
-        apiserver_inflight_red: 500
-        control_plane_cpu_warn: 0.70 # fraction of capacity
-        control_plane_cpu_red: 0.90
-        node_cpu_warn: 0.80
-        node_cpu_red: 0.90
-        node_memory_warn: 0.85
-        node_memory_red: 0.95
-        pod_cpu_limit_warn: 0.80 # fraction of the pod limit
-        pod_cpu_limit_red: 0.90
-        pod_memory_limit_warn: 0.80
-        pod_memory_limit_red: 0.90
-        istio_5xx_ratio_warn: 0.001
-        istio_5xx_ratio_red: 0.01
+        apiserver_5xx_rate_warn: null # req/s, mean over the capture window
+        apiserver_5xx_rate_red: null
+        apiserver_inflight_warn: null
+        apiserver_inflight_red: null
+        control_plane_cpu_warn: null # fraction of capacity
+        control_plane_cpu_red: null
+        node_cpu_warn: null
+        node_cpu_red: null
+        node_memory_warn: null
+        node_memory_red: null
+        pod_cpu_limit_warn: null # fraction of the pod limit
+        pod_cpu_limit_red: null
+        pod_memory_limit_warn: null
+        pod_memory_limit_red: null
+        istio_5xx_ratio_warn: null
+        istio_5xx_ratio_red: null
         kuadrant_error_rate_warn: null
-        kuadrant_error_rate_red: 0.0
+        kuadrant_error_rate_red: null
         shim_reload_failure_warn: null
-        shim_reload_failure_red: 0.0
+        shim_reload_failure_red: null
         flowcontrol_rejected_warn: null
-        flowcontrol_rejected_red: 0.0
-        authorino_cpu_warn: 2.0 # cores per pod (no limits captured)
-        authorino_cpu_red: 4.0
+        flowcontrol_rejected_red: null
+        authorino_cpu_warn: null # cores per pod (no limits captured)
+        authorino_cpu_red: null
 
   kpi:
     enabled: true
