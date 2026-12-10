@@ -25,6 +25,10 @@ from projects.core.library import ci as ci_lib
 from projects.core.library import config, env, run, vault
 from projects.core.library.export import caliper_export_entrypoint
 from projects.core.orchestration.replot import caliper_replot_entrypoint
+from projects.ibmcloud_cluster.orchestration.ci import LIFECYCLE_PHASES as IBMCLOUD_PHASES
+from projects.ibmcloud_cluster.orchestration.ci import create as ibmcloud_create_entrypoint
+from projects.ibmcloud_cluster.orchestration.ci import destroy as ibmcloud_destroy_entrypoint
+from projects.ibmcloud_cluster.orchestration.ci import resolve_spec as resolve_ibmcloud_spec
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +102,16 @@ class CIApp:
         env.init()
         run.init()
         run.register_signal_callback(self._signal_callback)
-        config.init(self.config_dir)
+
+        if phase == "ibmcloud-destroy":
+            # Let teardown use saved installer state even if job overrides are invalid.
+            return
+
+        if phase == "ibmcloud-create":
+            # Load project settings before the target cluster exists.
+            config.init(self.config_dir, apply_cluster_config=False)
+        else:
+            config.init(self.config_dir)
 
     def _signal_callback(self, sig, frame, log_file):
         env.reset_artifact_dir()
@@ -149,8 +162,8 @@ class CIApp:
         return list(dict.fromkeys(all_vaults))
 
     def should_init_vaults(self, phase: str) -> bool:
-        """Return False to skip vault init for the resolve phase."""
-        return phase != "resolve-fournos-config"
+        """Skip vault init during resolution and IBM lifecycle phases."""
+        return phase != "resolve-fournos-config" and phase not in IBMCLOUD_PHASES
 
     def register_extra_commands(self, group: click.Group) -> None:
         """Hook to register additional click commands on the group.
@@ -241,10 +254,13 @@ class CIApp:
             create_fournos_resolve_entrypoint(
                 vault_list_func=self.list_vaults,
                 hardware_resolver_func=self.hardware_resolver_func,
+                spec_resolver_func=resolve_ibmcloud_spec,
             )
         )
         main.add_command(caliper_export_entrypoint)
         main.add_command(caliper_replot_entrypoint)
+        main.add_command(ibmcloud_create_entrypoint)
+        main.add_command(ibmcloud_destroy_entrypoint)
 
         self.register_extra_commands(main)
 

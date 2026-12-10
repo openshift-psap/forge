@@ -87,3 +87,32 @@ python -m projects.mcp_gateway.orchestration.ci prepare
 python -m projects.mcp_gateway.orchestration.ci test
 python -m projects.mcp_gateway.orchestration.ci post-cleanup
 ```
+
+## Run on a temporary IBM Cloud cluster
+
+Submit a FournosJob with `forge-cloud-cluster` to provision an OpenShift cluster,
+run the normal MCP Gateway prepare, preflight, and test phases, and tear down the cluster.
+The cluster kubeconfig is handed off through the private workspace, and Caliper exports
+from the public workspace. The resolver includes the `ibmcloud-ipi` vault for this pipeline.
+
+```yaml
+apiVersion: fournos.dev/v1
+kind: FournosJob
+metadata:
+  generateName: mcp-gateway-ibmcloud-
+spec:
+  pipeline: forge-cloud-cluster
+  clusterless: true
+  exclusive: false
+  executionEngine:
+    forge:
+      project: mcp_gateway
+      args: [smoke]
+      configOverrides:
+        ibmcloud.base_domain: clusters.example.com
+        ibmcloud.release.image: "quay.io/openshift-release-dev/ocp-release@sha256:REPLACE_ME"
+        infrastructure.mcp_gateway_version: "REPLACE_ME"
+```
+
+Set a domain configured in IBM CIS, a digest-pinned OpenShift payload, and the MCP Gateway
+version to test. The provisioning defaults are in `orchestration/config.d/ibmcloud.yaml`.

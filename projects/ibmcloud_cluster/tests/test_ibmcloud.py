@@ -769,7 +769,7 @@ class WrapperTests(unittest.TestCase):
         from projects.ibmcloud_cluster.orchestration import ci
 
         with patch.object(env, "FORGE_SHARED_DIR", None), patch.object(ci.vault, "init") as init:
-            ci.validate_spec({"pipeline": "forge-ibmcloud-create-destroy", "clusterless": True})
+            ci.validate_spec({"pipeline": "forge-cloud-cluster", "clusterless": True})
             with self.assertRaisesRegex(ValueError, "shared pipeline workspace"):
                 ci.create_cluster()
         init.assert_not_called()

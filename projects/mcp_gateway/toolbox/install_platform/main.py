@@ -27,7 +27,6 @@ from projects.core.dsl.utils.k8s import oc, oc_apply, oc_get_json
 from projects.core.library import env
 from projects.core.orchestration.utils.k8s import ensure_namespace
 from projects.mcp_gateway.toolbox.platform_helpers import (
-    detect_highest_supported_istio_version,
     detect_mcp_gateway_extension_crd_spec,
     find_step,
     ingress_operator_owns_servicemesh_subscription,
@@ -75,28 +74,20 @@ def validate_config(args, ctx):
     ctx.ctrl = config.get("mcp_gateway_controller", {})
     ctx.inst = config.get("mcp_gateway_instance", {})
     ctx.steps = config.get("steps", [])
-    # Override upstream EOL pin (v1.26-latest) so Sail/OSSM 3 will install.
-    # "auto" detects the highest version supported by the cluster's Sail CRD.
+    # Leave the version unset for Sail to select its supported default. This
+    # matters on clean clusters, where the Sail CRD is not installed yet.
     istio_version = config.get("istio_version", "auto")
-    if istio_version == "auto":
-        detected = detect_highest_supported_istio_version()
-        if detected:
-            istio_version = detected
-            logger.info("Auto-detected Istio version from CRD: %s", istio_version)
-        else:
-            istio_version = "v1.27-latest"
-            logger.warning(
-                "Could not auto-detect Istio version, falling back to %s",
-                istio_version,
-            )
-    ctx.istio_version = istio_version
+    ctx.istio_version = None if istio_version in (None, "", "auto") else str(istio_version)
 
     wait_for_namespace_termination([ctx.mcp_gateway_namespace, ctx.gateway_namespace])
 
     logger.info("Kustomize base: %s", ctx.kustomize_base)
     logger.info("MCP Gateway namespace: %s", ctx.mcp_gateway_namespace)
     logger.info("Gateway namespace: %s", ctx.gateway_namespace)
-    logger.info("Istio version override: %s", ctx.istio_version)
+    if ctx.istio_version:
+        logger.info("Istio version override: %s", ctx.istio_version)
+    else:
+        logger.info("Istio version: using the Service Mesh operator default")
 
     ctx.node_selector = args.scheduling_node_selector or {}
 
@@ -204,11 +195,18 @@ def install_service_mesh_instance(args, ctx):
 
     patched = patch_service_mesh_istio_version(kustomize_path, ctx.istio_version)
     if patched:
-        logger.info(
-            "Patched %d service-mesh manifest(s) to Istio %s before apply",
-            len(patched),
-            ctx.istio_version,
-        )
+        if ctx.istio_version:
+            logger.info(
+                "Patched %d service-mesh manifest(s) to Istio %s before apply",
+                len(patched),
+                ctx.istio_version,
+            )
+        else:
+            logger.info(
+                "Removed Istio version pin from %d service-mesh manifest(s); "
+                "the Service Mesh operator will choose its default",
+                len(patched),
+            )
 
     oc("apply", "-k", str(kustomize_path))
 

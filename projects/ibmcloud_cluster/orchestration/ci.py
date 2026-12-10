@@ -4,6 +4,7 @@
 import json
 import logging
 import os
+import shutil
 from pathlib import Path
 
 import click
@@ -27,14 +28,21 @@ from projects.ibmcloud_cluster.toolbox.public import ClusterConfig, validate_vau
 logger = logging.getLogger(__name__)
 
 IBM_CLOUD_VAULT = "ibmcloud-ipi"
+PIPELINE = "forge-cloud-cluster"
+LIFECYCLE_PHASES = frozenset({"ibmcloud-create", "ibmcloud-destroy"})
 
 
 def validate_spec(spec: dict) -> None:
-    if (
-        spec.get("pipeline") != "forge-ibmcloud-create-destroy"
-        or spec.get("clusterless") is not True
-    ):
-        raise ValueError("Use pipeline forge-ibmcloud-create-destroy with clusterless: true")
+    if spec.get("pipeline") != PIPELINE or spec.get("clusterless") is not True:
+        raise ValueError(f"Use pipeline {PIPELINE} with clusterless: true")
+
+
+def resolve_spec(spec: dict) -> None:
+    if spec.get("pipeline") != PIPELINE:
+        return
+    validate_spec(spec)
+    if IBM_CLOUD_VAULT not in spec["secretRefs"]:
+        spec["secretRefs"].append(IBM_CLOUD_VAULT)
 
 
 def shared_state_directory() -> Path:
@@ -49,6 +57,9 @@ def write_status_artifact(result: dict) -> None:
 
 def create_cluster() -> int:
     state = shared_state_directory()
+    public_dir = Path(os.environ.get("ARTIFACT_BASE_DIR") or env.ARTIFACT_DIR).resolve()
+    if state.resolve().is_relative_to(public_dir):
+        raise ValueError("IBM Cloud installer state must be outside the public artifact directory")
     vault.init(mandatory_vaults=[IBM_CLOUD_VAULT])
     vault_dir = str(vault.get_vault_content_path(IBM_CLOUD_VAULT, "ibmcloud-api-key").parent)
     settings = ClusterConfig.model_validate(config.project.get_config("ibmcloud"))
@@ -78,6 +89,14 @@ def create_cluster() -> int:
             os.environ.pop("KUBECONFIG", None)
         else:
             os.environ["KUBECONFIG"] = previous_kubeconfig
+
+    # Workload tasks mount only this directory.
+    target = state / "target"
+    target.mkdir(mode=0o700)
+    with kubeconfig.open("rb") as source, (target / "kubeconfig").open("xb") as destination:
+        os.fchmod(destination.fileno(), 0o600)
+        shutil.copyfileobj(source, destination)
+
     write_status_artifact(result)
     return 0
 
