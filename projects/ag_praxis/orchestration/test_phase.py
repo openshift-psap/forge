@@ -3,7 +3,7 @@ import logging
 import sys
 from datetime import UTC, datetime
 
-from projects.core.library import config, env
+from projects.core.library import ci, config, env
 from projects.core.library.ci import ExitCategory
 from projects.core.library.postprocess import (
     create_test_metadata,
@@ -477,6 +477,34 @@ def _prepare_endpoint_state(ep_name, test_namespace, maas_cfg, model_name):
         _reensure_auth_caching(maas_cfg)
 
 
+def _capture_prom_metrics(benchmark_start, benchmark_end, ep_name):
+    """Capture the Prometheus metrics of the benchmark window for an endpoint.
+
+    A capture failure raises a visible notification and the test continues,
+    unless prom.capture.fail_on_error is set to fail the test instead.
+    """
+    from projects.cluster.library.prom.collection import capture_prometheus
+
+    try:
+        with env.NextArtifactDir("prometheus_metrics"):
+            capture_prometheus(benchmark_start, benchmark_end)
+    except Exception:
+        if config.project.get_config("prom.capture.fail_on_error"):
+            raise
+
+        logger.exception(
+            "Prometheus metrics capture failed for endpoint %s, continuing "
+            "(prom.capture.fail_on_error is false)",
+            ep_name,
+        )
+        ci.add_notification_file(
+            "prom-capture-failed",
+            f"Prometheus metrics capture failed for endpoint '{ep_name}'. "
+            "The test continues because prom.capture.fail_on_error is false. "
+            "See the 'prometheus_metrics' artifact section for the failure details.",
+        )
+
+
 def _test_endpoint(
     ep_name,
     ep_url,
@@ -489,7 +517,6 @@ def _test_endpoint(
     matrix_labels=None,
 ):
     from projects.ag_praxis.toolbox.capture_maas_praxis import main as capture_maas_praxis_command
-    from projects.cluster.library.prom.collection import capture_prometheus
     from projects.cluster.toolbox.capture_cluster_state import main as capture_cluster_state_command
     from projects.kserve.toolbox.capture_llmisvc_state import main as capture_llmisvc_state_command
 
@@ -558,8 +585,7 @@ def _test_endpoint(
         else:
 
             def _capture_prom():
-                with env.NextArtifactDir("prometheus_metrics"):
-                    capture_prometheus(benchmark_start, benchmark_end)
+                _capture_prom_metrics(benchmark_start, benchmark_end, ep_name)
 
             _run_finalizer("capturing Prometheus metrics", _capture_prom)
 

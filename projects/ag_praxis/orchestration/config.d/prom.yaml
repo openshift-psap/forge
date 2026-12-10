@@ -5,6 +5,8 @@ prepare:
 
 capture:
   enabled: true
+  # when false, a capture failure publishes a notification file and the test continues
+  fail_on_error: false
   db:
     enabled: true
     system_metrics:
