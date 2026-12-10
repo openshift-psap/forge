@@ -39,7 +39,7 @@ cpt-vllm-release:
   tests.rhaiis.run_benchmark: true
   caliper.postprocess.csv_dashboard.enabled: true
   tests.rhaiis.slack_notify_always: true
-  rhaiis.agent_analysis.enabled: false
+  rhaiis.agent_analysis.enabled: true
 
 # ──────────────────────────────────────────────
 # SGLang Release — Tier 1 models
@@ -125,7 +125,7 @@ cpt-vllm-competitive:
   tests.rhaiis.run_benchmark: true
   caliper.postprocess.csv_dashboard.enabled: true
   tests.rhaiis.slack_notify_always: true
-  rhaiis.agent_analysis.enabled: false
+  rhaiis.agent_analysis.enabled: true
 
 # ──────────────────────────────────────────────
 # RHAIIS 3.6 release regression — H200
@@ -237,7 +237,7 @@ cpt-rhaiis-3.6-h200:
   tests.rhaiis.run_benchmark: true
   caliper.postprocess.csv_dashboard.enabled: true
   tests.rhaiis.slack_notify_always: true
-  rhaiis.agent_analysis.enabled: false
+  rhaiis.agent_analysis.enabled: true
 
 # ──────────────────────────────────────────────
 # RHAIIS 3.6 release regression — H200 (no reasoning parser)
@@ -309,7 +309,7 @@ cpt-rhaiis-3.6-h200-no-reasoning-parser:
   tests.rhaiis.run_benchmark: true
   caliper.postprocess.csv_dashboard.enabled: true
   tests.rhaiis.slack_notify_always: true
-  rhaiis.agent_analysis.enabled: false
+  rhaiis.agent_analysis.enabled: true
 
 # ──────────────────────────────────────────────
 # RHAIIS 3.6 release regression — B200
@@ -381,7 +381,7 @@ cpt-rhaiis-3.6-b200:
   tests.rhaiis.run_benchmark: true
   caliper.postprocess.csv_dashboard.enabled: true
   tests.rhaiis.slack_notify_always: true
-  rhaiis.agent_analysis.enabled: false
+  rhaiis.agent_analysis.enabled: true
 
 # ──────────────────────────────────────────────
 # RHAIIS 3.6 release regression — B200 (no reasoning parser)
@@ -446,7 +446,7 @@ cpt-rhaiis-3.6-b200-no-reasoning-parser:
   tests.rhaiis.run_benchmark: true
   caliper.postprocess.csv_dashboard.enabled: true
   tests.rhaiis.slack_notify_always: true
-  rhaiis.agent_analysis.enabled: false
+  rhaiis.agent_analysis.enabled: true
 
 # ──────────────────────────────────────────────
 # RHAIIS 3.6 release regression — MI355X
@@ -540,7 +540,7 @@ cpt-rhaiis-3.6-mi355x:
   tests.rhaiis.run_benchmark: true
   caliper.postprocess.csv_dashboard.enabled: true
   tests.rhaiis.slack_notify_always: true
-  rhaiis.agent_analysis.enabled: false
+  rhaiis.agent_analysis.enabled: true
 
 # ──────────────────────────────────────────────
 # RHAIIS 3.6 release regression — MI355X (no reasoning parser)
@@ -626,4 +626,4 @@ cpt-rhaiis-3.6-mi355x-no-reasoning-parser:
   tests.rhaiis.run_benchmark: true
   caliper.postprocess.csv_dashboard.enabled: true
   tests.rhaiis.slack_notify_always: true
-  rhaiis.agent_analysis.enabled: false
+  rhaiis.agent_analysis.enabled: true
