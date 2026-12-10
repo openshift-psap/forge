@@ -1,0 +1,90 @@
+"""Create-only resource operations shared by the standalone prerequisites and gateway."""
+
+import json
+
+from projects.core.dsl.utils.k8s import matches_declared_fields, oc, oc_get_json
+
+from .manifest_checks import check_existing_claim
+from .settings import OWNER
+
+
+def lookup(obj):
+    meta = obj["metadata"]
+    return oc_get_json(
+        obj["kind"],
+        name=meta["name"],
+        namespace=meta.get("namespace"),
+        ignore_not_found=True,
+        handled_secretly=obj["kind"] == "Secret",
+    )
+
+
+def create(obj):
+    # Build single-file ConfigMaps from the exact payload shown by offline render.
+    if obj["kind"] == "ConfigMap" and len(obj.get("data", {})) == 1:
+        filename, contents = next(iter(obj["data"].items()))
+        metadata = obj["metadata"]
+        result = oc(
+            "create",
+            "configmap",
+            metadata["name"],
+            "-n",
+            metadata["namespace"],
+            f"--from-file={filename}=/dev/stdin",
+            "--dry-run=client",
+            "-o",
+            "json",
+            input_text=contents,
+            log_stdout=False,
+        )
+        obj = json.loads(result.stdout)
+        obj["metadata"].update(metadata)
+    oc(
+        "create",
+        "-f",
+        "-",
+        "-o",
+        "name",
+        input_text=json.dumps(obj),
+        handled_secretly=obj["kind"] == "Secret",
+    )
+
+
+def check_existing(wanted, actual):
+    kind, name = wanted["kind"], wanted["metadata"]["name"]
+    if actual["metadata"].get("deletionTimestamp"):
+        raise ValueError(f"{kind}/{name} is terminating")
+    if kind == "Namespace":
+        return
+    if kind == "PersistentVolumeClaim":
+        check_existing_claim(wanted, actual)
+        return
+    if not matches_declared_fields(OWNER, actual["metadata"].get("labels", {})):
+        raise ValueError(
+            f"Existing {kind}/{name} is not owned by this provisioner; use reuse for the live stack"
+        )
+    if not matches_declared_fields(wanted, actual):
+        raise ValueError(f"Existing {kind}/{name} differs from its reviewed manifest")
+
+
+def check_serving_certificate(namespace, service_name, live_service):
+    """An existing serving Secret must belong to the current Service UID."""
+    cert = lookup(
+        {
+            "kind": "Secret",
+            "metadata": {"name": service_name + "-serving-cert", "namespace": namespace},
+        }
+    )
+    if cert is None:
+        return
+    uid = (live_service or {}).get("metadata", {}).get("uid")
+    meta = cert["metadata"]
+    if not uid or not (
+        any(
+            owner.get("uid") == uid and owner.get("kind") == "Service"
+            for owner in meta.get("ownerReferences", [])
+        )
+        or meta.get("annotations", {}).get("service.beta.openshift.io/originating-service-uid")
+        == uid
+    ):
+        raise ValueError(f"Existing serving Secret does not belong to Service/{service_name}")

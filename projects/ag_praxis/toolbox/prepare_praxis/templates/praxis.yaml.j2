@@ -1,0 +1,107 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ praxis_service | tojson }}
+  namespace: {{ namespace | tojson }}
+  annotations:
+    service.beta.openshift.io/serving-cert-secret-name: praxis-serving-cert
+spec:
+  selector:
+    app: praxis
+  ports:
+  - name: http
+    port: {{ praxis_port }}
+    targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: praxis
+  namespace: {{ namespace | tojson }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: praxis
+  template:
+    metadata:
+      labels:
+        app: praxis
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: praxis
+        image: {{ image | tojson }}
+        args:
+        - -c
+        - /etc/praxis/config/praxis.yaml
+        ports:
+        - name: http
+          containerPort: {{ praxis_port }}
+        env:
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: praxis-db
+              key: password
+        - name: SSL_CERT_FILE
+          value: /etc/praxis/pg-ca/ca.crt
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: '1'
+            memory: 1Gi
+          limits:
+            cpu: '2'
+            memory: 2Gi
+        readinessProbe:
+          tcpSocket:
+            port: http
+          periodSeconds: 5
+        volumeMounts:
+        - name: config
+          mountPath: /etc/praxis/config
+          readOnly: true
+        - name: ca
+          mountPath: /etc/praxis/pg-ca
+          readOnly: true
+        - name: policy
+          mountPath: /etc/praxis/api-key-policy.yaml
+          subPath: api-key-policy.yaml
+          readOnly: true
+        - name: tls
+          mountPath: /etc/praxis/tls
+          readOnly: true
+        - name: file-keys
+          mountPath: /etc/praxis/file-auth
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: praxis-file-config
+      - name: ca
+        configMap:
+          name: {{ connection.ca_configmap | tojson }}
+          items:
+          - key: {{ service_ca_key | tojson }}
+            path: ca.crt
+      - name: policy
+        configMap:
+          name: praxis-file-policy
+      - name: tls
+        secret:
+          secretName: praxis-serving-cert
+      - name: file-keys
+        secret:
+          secretName: praxis-file-directory
+          items: [{key: api-keys.yaml, path: api-keys.yaml}]

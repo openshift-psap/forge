@@ -1,0 +1,20 @@
+# Standalone source-built Praxis. Set site-specific values with Forge variable overrides.
+namespace: praxis-multi-turn
+lifecycle: reuse
+connection:
+  model: simulated-model
+  client_secret: praxis-file-client
+  ca_configmap: postgres-service-ca
+  results_pvc: benchmark-results
+stack:
+  praxis:
+    image: null
+  postgres:
+    image: null  # Use the toolbox's pinned PostgreSQL 18 image.
+    storage:
+      class: null
+      size: 20Gi
+  results:
+    storage:
+      class: null
+      size: 20Gi

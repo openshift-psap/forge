@@ -1,0 +1,91 @@
+"""Prepare the standalone gateway once its dependencies are in place."""
+
+from projects.ag_praxis.toolbox.multiturn_stack.resources import (
+    check_existing,
+    check_serving_certificate,
+    create,
+    lookup,
+)
+from projects.ag_praxis.toolbox.multiturn_stack.settings import PRAXIS_SERVICE, validate_settings
+from projects.core.dsl import entrypoint, execute_tasks, retry, task
+
+from .manifests import render
+from .pod_readiness import deployment_pod_progress
+
+
+@entrypoint
+def run(*, namespace: str, connection: dict, stack: dict):
+    """Prepare the standalone Praxis Service and Deployment."""
+    validate_settings(stack)
+    return execute_tasks(locals())
+
+
+@retry(attempts=13, delay=5, backoff=1)
+@task
+def wait_simulator_running(args, ctx):
+    """Wait for the selected simulator Pod to be Running."""
+    return deployment_pod_progress(
+        args.namespace, args.stack["simulator"]["name"], "sim", ctx, ready=False
+    )
+
+
+@retry(attempts=121, delay=5, backoff=1)
+@task
+def wait_simulator_ready(args, ctx):
+    """Wait for the selected simulator Pod to be Ready."""
+    return deployment_pod_progress(
+        args.namespace, args.stack["simulator"]["name"], "sim", ctx, ready=True
+    )
+
+
+@task
+def inspect_gateway_resources(args, ctx):
+    """Check both gateway resources and serving-certificate ownership before the first write."""
+    objects = render(
+        namespace=args.namespace,
+        image=args.stack["praxis"]["image"],
+        ca_configmap=args.connection["ca_configmap"],
+    )
+    wanted = {obj["kind"]: obj for obj in objects}
+    ctx.service, ctx.deployment = wanted["Service"], wanted["Deployment"]
+    live_service = lookup(ctx.service)
+    if live_service is not None:
+        check_existing(ctx.service, live_service)
+    deployment = lookup(ctx.deployment)
+    if deployment is not None:
+        check_existing(ctx.deployment, deployment)
+    check_serving_certificate(args.namespace, PRAXIS_SERVICE, live_service)
+
+
+def _ensure(obj):
+    existing = lookup(obj)
+    if existing is None:
+        create(obj)
+    else:
+        check_existing(obj, existing)
+
+
+@task
+def create_or_verify_gateway_service(args, ctx):
+    """Ensure the Service that requests the OpenShift serving certificate."""
+    _ensure(ctx.service)
+
+
+@task
+def create_or_verify_gateway_deployment(args, ctx):
+    """Create the gateway or verify the retained Deployment."""
+    _ensure(ctx.deployment)
+
+
+@retry(attempts=13, delay=5, backoff=1)
+@task
+def wait_praxis_running(args, ctx):
+    """Wait for the selected Praxis Pod to be Running."""
+    return deployment_pod_progress(args.namespace, PRAXIS_SERVICE, "praxis", ctx, ready=False)
+
+
+@retry(attempts=61, delay=5, backoff=1)
+@task
+def wait_praxis_ready(args, ctx):
+    """Wait for the selected Praxis Pod to be Ready."""
+    return deployment_pod_progress(args.namespace, PRAXIS_SERVICE, "praxis", ctx, ready=True)

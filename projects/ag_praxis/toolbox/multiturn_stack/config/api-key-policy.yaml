@@ -1,0 +1,20 @@
+engine_settings:
+  dispatch: policy
+plugins:
+  - name: benchmark-file-keys
+    kind: identity/api-key
+    hooks: [identity.resolve]
+    on_error: fail
+    config:
+      credential: {kind: header, name: Authorization}
+      prefix: "Bearer "
+      provider:
+        kind: file
+        path: /etc/praxis/file-auth/api-keys.yaml
+        index: sha256
+      record_map:
+        subject: {id: username, roles: groups}
+global:
+  authentication: [benchmark-file-keys]
+  authorization:
+    pre_invocation: ["require(authenticated)"]
