@@ -221,6 +221,7 @@ class GuideLLMPlugin(PostProcessingPlugin):
             group_keys: list[str] | None
                 Label keys to group records into navigation sections.
                 When None, falls back to guidellm_loadshape grouping.
+                An empty list puts all records in a single navigation section.
         """
         source_dir = output_dir / "global" / "guidellm"
         source_dir.mkdir(parents=True, exist_ok=True)

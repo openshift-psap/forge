@@ -182,6 +182,77 @@ def test_error_ratio_stays_missing_without_request_totals() -> None:
     assert df["error_ratio"].isna().all()
 
 
+def _grouping_record(loadshape: str, payload: str):
+    record = _record("1s")
+    record.distinguishing_labels.update({"guidellm_loadshape": loadshape, "payload": payload})
+    return record
+
+
+@needs_pandas
+def test_group_keys_none_falls_back_to_loadshape_sections() -> None:
+    from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
+        group_comprehensive_records,
+    )
+
+    records = [
+        _grouping_record("1-XS_large", "1-XS"),
+        _grouping_record("2-M_large", "2-M"),
+    ]
+
+    groups = group_comprehensive_records(records, None)
+
+    assert sorted(groups) == ["1-XS_large", "2-M_large"]
+    assert groups["1-XS_large"] == [records[0]]
+
+
+@needs_pandas
+def test_group_keys_empty_list_yields_single_section() -> None:
+    """group_keys=[] must not fall back to loadshape grouping — it means 'no grouping'."""
+    from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
+        group_comprehensive_records,
+    )
+
+    records = [
+        _grouping_record("1-XS_large", "1-XS"),
+        _grouping_record("2-M_large", "2-M"),
+    ]
+
+    groups = group_comprehensive_records(records, [])
+
+    assert list(groups) == ["All Records"]
+    assert groups["All Records"] == records
+
+
+@needs_pandas
+def test_group_keys_by_label_key_names_sections_after_values() -> None:
+    from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
+        group_comprehensive_records,
+    )
+
+    records = [
+        _grouping_record("1-XS_large", "1-XS"),
+        _grouping_record("2-M_large", "2-M"),
+    ]
+
+    groups = group_comprehensive_records(records, ["payload"])
+
+    assert sorted(groups) == ["1-XS", "2-M"]
+    assert groups["1-XS"] == [records[0]]
+
+
+@needs_pandas
+def test_group_keys_composite_renders_key_value_pairs() -> None:
+    from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
+        group_comprehensive_records,
+    )
+
+    record = _grouping_record("1-XS_large", "1-XS")
+
+    groups = group_comprehensive_records([record], ["payload", "guidellm_loadshape"])
+
+    assert list(groups) == ["payload=1-XS, guidellm_loadshape=1-XS_large"]
+
+
 @needs_pandas
 def test_percentile_plots_disclose_replica_averaged_percentiles() -> None:
     """Merged replica levels must be labeled as averages of per-replica percentiles."""

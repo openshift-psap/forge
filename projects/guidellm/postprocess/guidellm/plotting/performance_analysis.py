@@ -1281,6 +1281,57 @@ def generate_token_throughput_percentiles_analysis(
     )
 
 
+def group_comprehensive_records(
+    records: list[UnifiedResultRecord],
+    group_keys: list[str] | None,
+) -> dict[str, list[UnifiedResultRecord]]:
+    """
+    Group records into navigation sections of the comprehensive report.
+
+    Args:
+        records: unified result records
+        group_keys: None groups by guidellm_loadshape (default), an empty
+            list puts all records in a single section, and a non-empty list
+            groups by the combined values of the given label keys.
+
+    Returns:
+        Mapping of section names to the records of each section.
+    """
+    if group_keys is None:
+        groups: dict[str, list] = {}
+        for record in records:
+            loadshape = record.distinguishing_labels.get("guidellm_loadshape", "default")
+            groups.setdefault(loadshape, []).append(record)
+        logger.info(f"\n🔍 Found {len(groups)} loadshape(s): {', '.join(sorted(groups.keys()))}")
+        return groups
+
+    raw_groups: dict[tuple[str, ...], list] = {}
+    for record in records:
+        key_values = tuple(str(record.distinguishing_labels.get(k, "")) for k in group_keys)
+        raw_groups.setdefault(key_values, []).append(record)
+
+    if not group_keys:
+        logger.info("\n🔍 Single section (group_keys is an empty list)")
+        return {"All Records": records}
+
+    groups = {
+        _format_group_key(group_keys, key_values): group_records
+        for key_values, group_records in raw_groups.items()
+    }
+    logger.info(
+        f"\n🔍 Grouped by {group_keys}: {len(groups)} group(s): {', '.join(sorted(groups.keys()))}"
+    )
+    return groups
+
+
+def _format_group_key(group_keys: list[str], key_values: tuple[str, ...]) -> str:
+    """Render a group section title from the label keys and their values."""
+    if len(group_keys) == 1:
+        return key_values[0]
+
+    return ", ".join(f"{k}={v}" for k, v in zip(group_keys, key_values, strict=True))
+
+
 def _generate_shared_performance_report(
     records: list[UnifiedResultRecord],
     output_dir: Path,
@@ -1304,7 +1355,9 @@ def _generate_shared_performance_report(
         report_type: Either "comprehensive" (loadshape grouping) or "comparison" (comparison grouping)
         grouping_config: Configuration for grouping strategy
         legend_keys: Label keys to include in chart legends (whitelist of candidates)
-        group_keys: Label keys to group records into navigation sections
+        group_keys: Label keys to group records into navigation sections.
+            None falls back to guidellm_loadshape grouping; an empty list puts
+            all records in a single section.
 
     Returns:
         Path to generated report file
@@ -1358,31 +1411,7 @@ def _generate_shared_performance_report(
 
         # Group records based on report type
         if report_type == "comprehensive":
-            if group_keys:
-                raw_groups: dict[tuple, list] = {}
-                for record in records:
-                    key_values = tuple(
-                        str(record.distinguishing_labels.get(k, "")) for k in group_keys
-                    )
-                    raw_groups.setdefault(key_values, []).append(record)
-                groups = {}
-                for key_values, group_records in raw_groups.items():
-                    group_key = ", ".join(
-                        f"{k}={v}" if len(group_keys) > 1 else str(v)
-                        for k, v in zip(group_keys, key_values, strict=True)
-                    )
-                    groups[group_key] = group_records
-                logger.info(
-                    f"\n🔍 Grouped by {group_keys}: {len(groups)} group(s): {', '.join(sorted(groups.keys()))}"
-                )
-            else:
-                groups = {}
-                for record in records:
-                    loadshape = record.distinguishing_labels.get("guidellm_loadshape", "default")
-                    groups.setdefault(loadshape, []).append(record)
-                logger.info(
-                    f"\n🔍 Found {len(groups)} loadshape(s): {', '.join(sorted(groups.keys()))}"
-                )
+            groups = group_comprehensive_records(records, group_keys)
         else:
             # Comparison grouping logic (simplified from original)
             comparison_keys = (
@@ -1706,7 +1735,9 @@ def generate_comprehensive_performance_report(
         report_number: Optional report number for file naming (e.g., 0 for "Report 00:")
         report_title: Title for the report (used in filename and HTML title)
         legend_keys: Label keys to include in chart legends (whitelist of candidates)
-        group_keys: Label keys to group records into navigation sections
+        group_keys: Label keys to group records into navigation sections.
+            None falls back to guidellm_loadshape grouping; an empty list puts
+            all records in a single section.
     """
     return _generate_shared_performance_report(
         records=records,
