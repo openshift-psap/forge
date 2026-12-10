@@ -1,8 +1,14 @@
 __multiple: true
 
 payload_size:
+  platform.praxis.auth_timeout: "10s"
+  platform.praxis.extproc_max_requests: 1024
+  workloads.replica_count: 4
+  workloads.sweeps.large: [256, 512, 1024, 1056, 1152]
+  test.sweep: large
+
   test.matrix_benchmarking.workload_level.dimensions:
-    test.payload: [XS, default, L, XL]
+    test.payload: [1-XS, 2-M, 3-L, 4-XL]
   test.matrix_benchmarking.workload_level.labels:
     test.payload: payload
   test.matrix_benchmarking.visualization:
