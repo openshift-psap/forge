@@ -746,7 +746,12 @@ class GuideLLMParser:
 
             t0 = time.monotonic()
             benchmarks_files = [p for p in node.artifact_paths if self._is_benchmarks_artifact(p)]
-            benchmarks_files.sort(key=lambda path: path.name)
+            # Sort on the full path, like _extract_dashboard_metrics: the two
+            # halves of the metrics meet in enrich_guidellm_parse_result and are
+            # merged index by index, so they must enumerate the files in the
+            # same order. Sorting on the name alone ties across the per-iteration
+            # results directories, which hold identically named replica files.
+            benchmarks_files.sort(key=str)
             llmisvc_files = [p for p in node.artifact_paths if self._is_llmisvc_artifact(p)]
             llmisvc_files.sort(key=lambda path: "__capture_llmisvc_state" not in str(path))
             config_files = [p for p in node.artifact_paths if self._is_config_artifact(p)]
@@ -795,6 +800,10 @@ class GuideLLMParser:
                 distinguishing_labels = {**labels, **node_kpi_labels}
 
                 t0 = time.monotonic()
+                # One curve point per (level, replica, repeated-sweep iteration).
+                # Replicas and iterations are collapsed once, downstream, in
+                # enrich_guidellm_parse_result: it reads the iteration markers
+                # and merges both halves of the metrics together.
                 metrics = self._create_aggregated_metrics(node_benchmarks)
                 logger.info(f"  Metrics aggregation: {time.monotonic() - t0:.2f}s")
 
