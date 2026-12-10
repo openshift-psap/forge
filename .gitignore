@@ -104,6 +104,7 @@ celerybeat.pid
 .env
 .env.*
 .venv
+.venv-caliper/
 venv/
 ENV/
 env/
@@ -139,6 +140,7 @@ cython_debug/
 
 # Artifact storage (project specific)
 artifacts/
+.artifacts/
 *.tmp
 *.swp
 
