@@ -1,0 +1,1483 @@
+apiVersion: v1
+items:
+- apiVersion: networking.istio.io/v1alpha3
+  kind: EnvoyFilter
+  metadata:
+    annotations:
+      platform.opendatahub.io/instance.generation: "2"
+      platform.opendatahub.io/instance.name: default-gateway
+      platform.opendatahub.io/instance.uid: b8be2289-4d05-4561-91b3-3dd26788a58f
+      platform.opendatahub.io/type: OpenShift AI Self-Managed
+      platform.opendatahub.io/version: 3.6.0
+    creationTimestamp: "2026-11-13T08:47:39Z"
+    generation: 1
+    labels:
+      app.kubernetes.io/component: authentication
+      app.kubernetes.io/part-of: data-science-gateway
+      istio.io/rev: openshift-gateway
+      platform.opendatahub.io/part-of: gatewayconfig
+    name: data-science-authn-filter
+    namespace: openshift-ingress
+    ownerReferences:
+    - apiVersion: services.platform.opendatahub.io/v1alpha1
+      blockOwnerDeletion: true
+      controller: true
+      kind: GatewayConfig
+      name: default-gateway
+      uid: b8be2289-4d05-4561-91b3-3dd26788a58f
+    resourceVersion: "107964501"
+    uid: ff08a680-595f-4c58-b934-b4bfe3906fd7
+  spec:
+    configPatches:
+    - applyTo: HTTP_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: envoy.filters.http.router
+      patch:
+        operation: INSERT_BEFORE
+        value:
+          name: envoy.filters.http.ext_authz
+          typed_config:
+            '@type': type.googleapis.com/envoy.extensions.filters.http.ext_authz.v3.ExtAuthz
+            http_service:
+              authorization_request:
+                allowed_headers:
+                  patterns:
+                  - exact: cookie
+                  - exact: authorization
+                  - exact: user-agent
+              authorization_response:
+                allowed_client_headers:
+                  patterns:
+                  - exact: set-cookie
+                allowed_upstream_headers:
+                  patterns:
+                  - exact: x-auth-request-user
+                  - exact: x-auth-request-email
+                  - exact: x-auth-request-access-token
+                  - exact: authorization
+              server_uri:
+                cluster: outbound|8443||kube-auth-proxy.openshift-ingress.svc.cluster.local
+                timeout: 5s
+                uri: https://kube-auth-proxy.openshift-ingress.svc.cluster.local:8443/oauth2/auth
+            transport_api_version: V3
+    - applyTo: HTTP_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: envoy.filters.http.router
+      patch:
+        operation: INSERT_BEFORE
+        value:
+          name: envoy.filters.http.lua
+          typed_config:
+            '@type': type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
+            inline_code: |
+              function envoy_on_request(request_handle)
+                -- Check for authentication success indicators from ext_authz response.
+                -- x-auth-request-access-token is set whenever kube-auth-proxy is run with
+                -- --pass-access-token + --set-xauthrequest: always the case in OAuth mode, and in
+                -- OIDC mode when GatewayConfig.spec.oidc.passAccessToken=true (e.g. AKS browser flow).
+                -- OIDC mode without passAccessToken: x-auth-request-user is set (--set-xauthrequest),
+                --   authorization header is already set by ext_authz via allowed_upstream_headers
+                --   (--set-authorization-header), carrying the ID token instead of an access token.
+                local access_token = request_handle:headers():get("x-auth-request-access-token")
+                local auth_user = request_handle:headers():get("x-auth-request-user")
+
+                -- Access token available (OAuth mode, or OIDC mode with passAccessToken=true):
+                -- set authorization and forwarded token from access_token
+                if access_token then
+                  request_handle:headers():add("x-forwarded-access-token", access_token)
+                  request_handle:headers():replace("authorization", "Bearer " .. access_token)
+                elseif auth_user then
+                  -- OIDC mode: authorization header already set by ext_authz (contains id_token)
+                  -- Extract token from authorization header for x-forwarded-access-token
+                  local auth_header = request_handle:headers():get("authorization")
+                  if auth_header then
+                    local token = auth_header:match("^Bearer%s+(.+)")
+                    if token then
+                      request_handle:headers():add("x-forwarded-access-token", token)
+                    end
+                  end
+                end
+
+                -- Strip OAuth2 proxy cookies when authenticated (either mode)
+                if access_token or auth_user then
+                  -- Cookie name is injected at runtime from AuthProxyCookieName constant (gateway_support.go:59)
+                  -- Pattern matches cookies starting with the cookie name, handling variations like:
+                  --   - _oauth2_proxy (main cookie)
+                  --   - _oauth2_proxy_1, _oauth2_proxy_2 (split cookies if cookie size exceeds limits)
+                  local cookie_header = request_handle:headers():get("cookie")
+                  if cookie_header then
+                    local filtered_cookies = {}
+                    local cookie_pattern = "^_oauth2_proxy"
+
+                    -- Parse and filter cookies in a single pass
+                    for cookie in cookie_header:gmatch("([^;]+)") do
+                      -- Trim whitespace and extract cookie name
+                      local trimmed = cookie:match("^%s*(.-)%s*$")
+                      if trimmed and trimmed ~= "" then
+                        local cookie_name = trimmed:match("^([^=]+)")
+                        -- Only keep cookies that don't match the OAuth2 proxy cookie pattern
+                        if cookie_name and not cookie_name:match(cookie_pattern) then
+                          table.insert(filtered_cookies, trimmed)
+                        end
+                      end
+                    end
+
+                    -- Update or remove Cookie header based on filtered results
+                    if #filtered_cookies > 0 then
+                      request_handle:headers():replace("cookie", table.concat(filtered_cookies, "; "))
+                    else
+                      request_handle:headers():remove("cookie")
+                    end
+                  end
+                end
+                -- If no auth indicators present, preserve cookies (needed for ext_authz authentication)
+              end
+    workloadSelector:
+      labels:
+        gateway.networking.k8s.io/gateway-name: data-science-gateway
+- apiVersion: networking.istio.io/v1alpha3
+  kind: EnvoyFilter
+  metadata:
+    creationTimestamp: "2026-11-13T08:49:23Z"
+    generation: 1
+    labels:
+      kuadrant.io/auth: "true"
+      kuadrant.io/managed: "true"
+    name: kuadrant-auth-maas-default-gateway
+    namespace: openshift-ingress
+    ownerReferences:
+    - apiVersion: gateway.networking.k8s.io/v1
+      blockOwnerDeletion: true
+      controller: true
+      kind: Gateway
+      name: maas-default-gateway
+      uid: e3c02b44-d833-482b-9cfb-72bb7a07a551
+    resourceVersion: "107966861"
+    uid: d1f2db61-5b68-4aea-9d93-9c75d6e23bae
+  spec:
+    configPatches:
+    - applyTo: CLUSTER
+      match:
+        cluster:
+          service: authorino-authorino-authorization.kuadrant-system.svc.cluster.local
+      patch:
+        operation: ADD
+        value:
+          connect_timeout: 1s
+          http2_protocol_options: {}
+          lb_policy: ROUND_ROBIN
+          load_assignment:
+            cluster_name: kuadrant-auth-service
+            endpoints:
+            - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address:
+                      address: authorino-authorino-authorization.kuadrant-system.svc.cluster.local
+                      port_value: 50051
+          name: kuadrant-auth-service
+          type: STRICT_DNS
+    workloadSelector:
+      labels:
+        gateway.networking.k8s.io/gateway-name: maas-default-gateway
+- apiVersion: networking.istio.io/v1alpha3
+  kind: EnvoyFilter
+  metadata:
+    creationTimestamp: "2026-11-13T08:49:23Z"
+    generation: 17
+    labels:
+      kuadrant.io/managed: "true"
+      kuadrant.io/wasm: "true"
+    name: kuadrant-maas-default-gateway
+    namespace: openshift-ingress
+    ownerReferences:
+    - apiVersion: gateway.networking.k8s.io/v1
+      blockOwnerDeletion: true
+      controller: true
+      kind: Gateway
+      name: maas-default-gateway
+      uid: e3c02b44-d833-482b-9cfb-72bb7a07a551
+    resourceVersion: "108104005"
+    uid: db8d8d1b-e8bf-4abf-98d7-f2422321dd6a
+  spec:
+    configPatches:
+    - applyTo: HTTP_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: envoy.filters.http.router
+      patch:
+        operation: INSERT_BEFORE
+        value:
+          name: envoy.filters.http.wasm
+          typed_config:
+            '@type': type.googleapis.com/udpa.type.v1.TypedStruct
+            type_url: type.googleapis.com/envoy.extensions.filters.http.wasm.v3.Wasm
+            value:
+              config:
+                configuration:
+                  '@type': type.googleapis.com/google.protobuf.StringValue
+                  value: '{"actionSets":[{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"9a1a54fefb46426c53ecabb1eddef07f021da88a683d09422442c9524eb20d0c","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]}],"name":"06ecb506fef3d4662f8da2e97b682101ba34b2e693854ee013bd1682bf8739dc","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path
+                    == ''/v1/chat/completions/''","request.headers.exists(h, h.lowerAscii()
+                    == ''x-gateway-model-name'' && request.headers[h] == ''publishers/forge-praxis/models/simulated-model'')"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"9a1a54fefb46426c53ecabb1eddef07f021da88a683d09422442c9524eb20d0c","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]}],"name":"fb1a2be9743af731a671abad37d74844ebaf5a04af198fb015c1af45984ef733","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path
+                    == ''/v1/chat/completions''","request.headers.exists(h, h.lowerAscii()
+                    == ''x-gateway-model-name'' && request.headers[h] == ''publishers/forge-praxis/models/simulated-model'')"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"9a1a54fefb46426c53ecabb1eddef07f021da88a683d09422442c9524eb20d0c","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]}],"name":"6d716b32997a9046d5558215bcdbb1c2ab91d9d67f3be2d3cb768e197661c074","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path
+                    == ''/v1/completions/''","request.headers.exists(h, h.lowerAscii()
+                    == ''x-gateway-model-name'' && request.headers[h] == ''publishers/forge-praxis/models/simulated-model'')"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"720380be54971c3ac4afce2b1fb4a1721559974ed5d1ebef5509bad9cf884db0","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.deny_all_by_default__6d45535f","value":"1"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["!request.path.startsWith(\"/maas-api\")
+                    && !request.path.startsWith(\"/v1/models\") && !request.path.startsWith(\"/v1/subscriptions\")
+                    && !request.path.startsWith(\"/v1/api-keys\") && !(request.path
+                    == \"/v1/me\") && !request.path.startsWith(\"/maas-portal\") &&
+                    !request.path.startsWith(\"/oauth2\")"]}],"scope":"redhat-ai-gateway-infra/maas-api-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:openshift-ingress/gateway-default-deny"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.deny_all_by_default__6d45535f","value":"1"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["!request.path.startsWith(\"/maas-api\")
+                    && !request.path.startsWith(\"/v1/models\") && !request.path.startsWith(\"/v1/subscriptions\")
+                    && !request.path.startsWith(\"/v1/api-keys\") && !(request.path
+                    == \"/v1/me\") && !request.path.startsWith(\"/maas-portal\") &&
+                    !request.path.startsWith(\"/oauth2\")"]}],"scope":"redhat-ai-gateway-infra/maas-api-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:openshift-ingress/gateway-default-deny"]}],"name":"1cf50a483fdc61b62de2f4254bc476286bea1bad79b67670717ab9d343a415ee","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path
+                    == ''/maas-api/health''"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"9a1a54fefb46426c53ecabb1eddef07f021da88a683d09422442c9524eb20d0c","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]}],"name":"6a55f19314247dc45b06995a6b19058c4f74f16e84d8ba2cef68339acc0c83bd","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path
+                    == ''/v1/completions''","request.headers.exists(h, h.lowerAscii()
+                    == ''x-gateway-model-name'' && request.headers[h] == ''publishers/forge-praxis/models/simulated-model'')"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"9a1a54fefb46426c53ecabb1eddef07f021da88a683d09422442c9524eb20d0c","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]}],"name":"fbe42e003c1d88a50ef291f61c5363dadb408824ee3dea1e108558291336f82f","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path
+                    == ''/v1/responses/''","request.headers.exists(h, h.lowerAscii()
+                    == ''x-gateway-model-name'' && request.headers[h] == ''publishers/forge-praxis/models/simulated-model'')"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"9a1a54fefb46426c53ecabb1eddef07f021da88a683d09422442c9524eb20d0c","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]}],"name":"5ae192e2edf703de814c221870f97970faf2d3a9335bbc6bf7d799e2a9cf85a0","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path
+                    == ''/v1/responses''","request.headers.exists(h, h.lowerAscii()
+                    == ''x-gateway-model-name'' && request.headers[h] == ''publishers/forge-praxis/models/simulated-model'')"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"9a1a54fefb46426c53ecabb1eddef07f021da88a683d09422442c9524eb20d0c","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]}],"name":"b4868dd9af8157e953b7bdbbb16b62891b224d9d3712751ce9fbb88f81ec314c","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path
+                    == ''/v1/messages/''","request.headers.exists(h, h.lowerAscii()
+                    == ''x-gateway-model-name'' && request.headers[h] == ''publishers/forge-praxis/models/simulated-model'')"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"9a1a54fefb46426c53ecabb1eddef07f021da88a683d09422442c9524eb20d0c","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]}],"name":"0eda060ad249c16c16843d4b5ba0eb6f71880003cc9c22cec9a12e8acd0c6dcb","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path
+                    == ''/v1/messages''","request.headers.exists(h, h.lowerAscii()
+                    == ''x-gateway-model-name'' && request.headers[h] == ''publishers/forge-praxis/models/simulated-model'')"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"91ab6c0790cba5aa0579410d258639d3edecb453c863c7d808ebbeb6d7035d2e","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.deny_all_by_default__6d45535f","value":"1"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["!request.path.startsWith(\"/maas-api\")
+                    && !request.path.startsWith(\"/v1/models\") && !request.path.startsWith(\"/v1/subscriptions\")
+                    && !request.path.startsWith(\"/v1/api-keys\") && !(request.path
+                    == \"/v1/me\") && !request.path.startsWith(\"/maas-portal\") &&
+                    !request.path.startsWith(\"/oauth2\")"]}],"scope":"redhat-ai-gateway-infra/maas-api-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:openshift-ingress/gateway-default-deny"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.deny_all_by_default__6d45535f","value":"1"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["!request.path.startsWith(\"/maas-api\")
+                    && !request.path.startsWith(\"/v1/models\") && !request.path.startsWith(\"/v1/subscriptions\")
+                    && !request.path.startsWith(\"/v1/api-keys\") && !(request.path
+                    == \"/v1/me\") && !request.path.startsWith(\"/maas-portal\") &&
+                    !request.path.startsWith(\"/oauth2\")"]}],"scope":"redhat-ai-gateway-infra/maas-api-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:openshift-ingress/gateway-default-deny"]}],"name":"b189821e1d4bdf585dac824f7af3588eb90302c3d71bcf5edd2289861465345a","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path
+                    == ''/v1/me''"]}},{"actions":[{"predicates":["request.path !=
+                    \"/maas-api/health\" || request.method != \"GET\""],"scope":"f94aa882ff326774af9a82108ccc2b0d87ee5d10a8f80f5ea8a52000253f2de4","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]}],"name":"1305aec759d7e44f6390dbd3dc22c0baeedb4900860117773ca06444575a8525","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path.startsWith(''/publishers/forge-praxis/models/simulated-model/v1/chat/completions'')"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"39257d4ae3b034031c1bccb4aab868b31f08c533cfbb0cf787cd9127e3f38d3f","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]}],"name":"bdfcf612c5fc303aa88c0acc16141be16920d7bc22509529ae3cdeef96514bb7","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path.startsWith(''/publishers/forge-praxis/models/simulated-model/v1/completions'')"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"df63aa403d0ecd2031eef5bb5323e355eac6a0a7cd78bc316b07833eb6a3539b","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]}],"name":"f19b7c32dd6c9a31f51130c381951da9b3a13a5ad6105bd59cf32317cb05e0da","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path.startsWith(''/publishers/forge-praxis/models/simulated-model/v1/responses'')"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"6df0cbe11b17d7f949d604606e1d145dc24ddd51d17418ea766c11edb2213115","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]}],"name":"fd4e42f42ac02c1c138be49adddc8d54803be100856b93d8046af177e6107e5c","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path.startsWith(''/publishers/forge-praxis/models/simulated-model/v1/messages'')"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"71280a0ffd54de80d2fd24536559b7551b7494360f2aee33b809ed51c95ed1df","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]}],"name":"46c9b8e99e03ffc30c85f4d9ef19ad6169d5fe9d4c62c812b3184b978a35ce8d","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path.startsWith(''/publishers/forge-praxis/models/simulated-model'')"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"c0fa45e8af6c444df86d6b5b310981ef841793cdc09ef5280031ca3720050241","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]}],"name":"4299d23fe50986d31df70d8c762c9ce97f98652ed1f70da07612da2c32dccdc1","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path.startsWith(''/forge-praxis/sim-llm-maas/v1/chat/completions'')"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"ee5c51172eb0b545086e9b765c7a8b0d9727c8a592520b2235d41e013e56c8e2","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]}],"name":"ce8655f9bc1157047e6321916ab753be2328207ae3c7a8100595cb62549cdf9f","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path.startsWith(''/forge-praxis/sim-llm-maas/v1/completions'')"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"57f012b16bdcb46cd02bf15d7b6257c0a8cea87a9a09a7f550cd45149fb54c41","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]}],"name":"7a86706087a1ffb07935b4a49d6cde2c50e211fa67e85fe688e621219758e177","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path.startsWith(''/forge-praxis/sim-llm-maas/v1/responses'')"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"06fa40d09cd3f9802f2d750aa972e0f094061707e6f03d0276c223be7d0a9fda","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]}],"name":"21e26b5718b565da1afa1546e6c0f16a2abbb24fb1aab4c431fdd6df4223185e","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path.startsWith(''/forge-praxis/sim-llm-maas/v1/messages'')"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"04cc3ff9f8dbe6dc198fc52072e77f84f726e669821f33daf20e4f027f76e7fc","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]}],"name":"f188c4a5c7274b6a1649d4a7a2d55a7115cbb9752917d9a9241f073824bee8cd","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path.startsWith(''/forge-praxis/sim-llm-maas'')"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"36a57cb26c1f3baa754055a5b21729579f55f7d59e2035fdb41cf938a33d7612","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.deny_all_by_default__6d45535f","value":"1"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["!request.path.startsWith(\"/maas-api\")
+                    && !request.path.startsWith(\"/v1/models\") && !request.path.startsWith(\"/v1/subscriptions\")
+                    && !request.path.startsWith(\"/v1/api-keys\") && !(request.path
+                    == \"/v1/me\") && !request.path.startsWith(\"/maas-portal\") &&
+                    !request.path.startsWith(\"/oauth2\")"]}],"scope":"redhat-ai-gateway-infra/maas-api-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:openshift-ingress/gateway-default-deny"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.deny_all_by_default__6d45535f","value":"1"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["!request.path.startsWith(\"/maas-api\")
+                    && !request.path.startsWith(\"/v1/models\") && !request.path.startsWith(\"/v1/subscriptions\")
+                    && !request.path.startsWith(\"/v1/api-keys\") && !(request.path
+                    == \"/v1/me\") && !request.path.startsWith(\"/maas-portal\") &&
+                    !request.path.startsWith(\"/oauth2\")"]}],"scope":"redhat-ai-gateway-infra/maas-api-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:openshift-ingress/gateway-default-deny"]}],"name":"0fa708a476f5a21c651c6ea13dd8a8c0cc727573b82a3d27ebd3c0134a3ec921","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path.startsWith(''/v1/subscriptions'')"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"dfb2856dbfc769a44532f4559ee2f36d79b3f6b02c4d959c9e53b999c1ba73c3","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.deny_all_by_default__6d45535f","value":"1"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["!request.path.startsWith(\"/maas-api\")
+                    && !request.path.startsWith(\"/v1/models\") && !request.path.startsWith(\"/v1/subscriptions\")
+                    && !request.path.startsWith(\"/v1/api-keys\") && !(request.path
+                    == \"/v1/me\") && !request.path.startsWith(\"/maas-portal\") &&
+                    !request.path.startsWith(\"/oauth2\")"]}],"scope":"redhat-ai-gateway-infra/maas-api-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:openshift-ingress/gateway-default-deny"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.deny_all_by_default__6d45535f","value":"1"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["!request.path.startsWith(\"/maas-api\")
+                    && !request.path.startsWith(\"/v1/models\") && !request.path.startsWith(\"/v1/subscriptions\")
+                    && !request.path.startsWith(\"/v1/api-keys\") && !(request.path
+                    == \"/v1/me\") && !request.path.startsWith(\"/maas-portal\") &&
+                    !request.path.startsWith(\"/oauth2\")"]}],"scope":"redhat-ai-gateway-infra/maas-api-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:openshift-ingress/gateway-default-deny"]}],"name":"47267be513d44b199afa7624d8d597b903475d7aa8480d701413f55ecd3d4669","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path.startsWith(''/v1/api-keys'')"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"b3b574bebee2fa943914e73116ce21c96a51f5257651d14911bd3a00063bdf4a","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.deny_all_by_default__6d45535f","value":"1"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["!request.path.startsWith(\"/maas-api\")
+                    && !request.path.startsWith(\"/v1/models\") && !request.path.startsWith(\"/v1/subscriptions\")
+                    && !request.path.startsWith(\"/v1/api-keys\") && !(request.path
+                    == \"/v1/me\") && !request.path.startsWith(\"/maas-portal\") &&
+                    !request.path.startsWith(\"/oauth2\")"]}],"scope":"redhat-ai-gateway-infra/maas-api-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:openshift-ingress/gateway-default-deny"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.deny_all_by_default__6d45535f","value":"1"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["!request.path.startsWith(\"/maas-api\")
+                    && !request.path.startsWith(\"/v1/models\") && !request.path.startsWith(\"/v1/subscriptions\")
+                    && !request.path.startsWith(\"/v1/api-keys\") && !(request.path
+                    == \"/v1/me\") && !request.path.startsWith(\"/maas-portal\") &&
+                    !request.path.startsWith(\"/oauth2\")"]}],"scope":"redhat-ai-gateway-infra/maas-api-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:openshift-ingress/gateway-default-deny"]}],"name":"d745c282187dc8bb4549f19f9c99fef16ae19075a0089ae0f69f74ac0e6ee5a3","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path.startsWith(''/maas-api/v1'')"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"64a4fb0342f88ea589d83c2f8fa31545655652a27e95b54e34ff1aea7a23ce7a","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.deny_all_by_default__6d45535f","value":"1"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["!request.path.startsWith(\"/maas-api\")
+                    && !request.path.startsWith(\"/v1/models\") && !request.path.startsWith(\"/v1/subscriptions\")
+                    && !request.path.startsWith(\"/v1/api-keys\") && !(request.path
+                    == \"/v1/me\") && !request.path.startsWith(\"/maas-portal\") &&
+                    !request.path.startsWith(\"/oauth2\")"]}],"scope":"redhat-ai-gateway-infra/maas-api-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:openshift-ingress/gateway-default-deny"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.deny_all_by_default__6d45535f","value":"1"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["!request.path.startsWith(\"/maas-api\")
+                    && !request.path.startsWith(\"/v1/models\") && !request.path.startsWith(\"/v1/subscriptions\")
+                    && !request.path.startsWith(\"/v1/api-keys\") && !(request.path
+                    == \"/v1/me\") && !request.path.startsWith(\"/maas-portal\") &&
+                    !request.path.startsWith(\"/oauth2\")"]}],"scope":"redhat-ai-gateway-infra/maas-api-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:openshift-ingress/gateway-default-deny"]}],"name":"96d821cd43df556d977a47488002751be7ef449e00f915082e1919109da73905","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path.startsWith(''/v1/models'')"]}},{"actions":[{"predicates":["request.path
+                    != \"/maas-api/health\" || request.method != \"GET\""],"scope":"a65a3080a2ed6d79fe357c4d439aaa56150ba55edb4b924c7bda9c617a2ad93a","service":"auth-service","sources":["authpolicy.kuadrant.io:openshift-ingress/maas-gateway-auth"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"0"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-check-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]},{"conditionalData":[{"data":[{"expression":{"key":"tokenlimit.tokens_1000000000_per_1m__1a97995c","value":"1"}},{"expression":{"key":"auth.identity.selected_subscription_id","value":"auth.identity.selected_subscription_id"}},{"expression":{"key":"auth.identity.userid","value":"auth.identity.userid"}},{"expression":{"key":"ratelimit.hits_addend","value":"responseBodyJSON(\"/usage/total_tokens\")"}}],"predicates":["auth.identity.selected_subscription_id
+                    == \"0135feca29a5eda4\" && !request.path.endsWith(\"/v1/models\")"]}],"scope":"forge-praxis/sim-llm-maas-kserve-route","service":"ratelimit-report-service","sources":["tokenratelimitpolicy.kuadrant.io:forge-praxis/maas-trlp-sim-llm-maas"]}],"name":"af92cfb20b4741abc0c630e37628c7cbdb2fa4b37d35138bd8513c8903fe0a48","routeRuleConditions":{"hostnames":["maas.apps.kpouget-llmd.ibm.rhperfscale.org"],"predicates":["request.url_path.startsWith(''/'')","request.headers.exists(h,
+                    h.lowerAscii() == ''x-gateway-model-name'' && request.headers[h]
+                    == ''publishers/forge-praxis/models/simulated-model'')"]}}],"requestData":{"metrics.labels.cost_center":"has(auth.identity.subscription_info.costCenter)
+                    ? auth.identity.subscription_info.costCenter : \"\"","metrics.labels.model":"responseBodyJSON(\"/model\")","metrics.labels.organization_id":"has(auth.identity.subscription_info.organizationId)
+                    ? auth.identity.subscription_info.organizationId : \"\"","metrics.labels.subscription":"auth.identity.selected_subscription","metrics.labels.tenant_name":"\"models-as-a-service\"","metrics.labels.tenant_namespace":"\"models-as-a-service\""},"services":{"auth-service":{"endpoint":"kuadrant-auth-service","failureMode":"deny","timeout":"200ms","type":"auth"},"ratelimit-check-service":{"endpoint":"kuadrant-ratelimit-service","failureMode":"allow","timeout":"100ms","type":"ratelimit-check"},"ratelimit-report-service":{"endpoint":"kuadrant-ratelimit-service","failureMode":"allow","timeout":"100ms","type":"ratelimit-report"},"ratelimit-service":{"endpoint":"kuadrant-ratelimit-service","failureMode":"allow","timeout":"100ms","type":"ratelimit"}}}'
+                failure_policy: FAIL_RELOAD
+                name: kuadrant-wasm-shim
+                root_id: kuadrant_wasm_shim
+                vm_config:
+                  allow_precompiled: true
+                  code:
+                    remote:
+                      http_uri:
+                        cluster: kuadrant-operator-wasm
+                        timeout: 10s
+                        uri: http://kuadrant-operator-wasm.openshift-operators.svc.cluster.local:8082/plugin.wasm
+                      sha256: 8ebb4eb0910cf689981e50c7ff78df3070398ede17c3276d9048bdce3d30f806
+                  runtime: envoy.wasm.runtime.v8
+    - applyTo: CLUSTER
+      match:
+        cluster:
+          service: kuadrant-operator-wasm.openshift-operators.svc.cluster.local
+      patch:
+        operation: ADD
+        value:
+          connect_timeout: 1s
+          http2_protocol_options: {}
+          lb_policy: ROUND_ROBIN
+          load_assignment:
+            cluster_name: kuadrant-operator-wasm
+            endpoints:
+            - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address:
+                      address: kuadrant-operator-wasm.openshift-operators.svc.cluster.local
+                      port_value: 8082
+          name: kuadrant-operator-wasm
+          type: STRICT_DNS
+    workloadSelector:
+      labels:
+        gateway.networking.k8s.io/gateway-name: maas-default-gateway
+- apiVersion: networking.istio.io/v1alpha3
+  kind: EnvoyFilter
+  metadata:
+    creationTimestamp: "2026-11-13T08:49:23Z"
+    generation: 1
+    labels:
+      kuadrant.io/managed: "true"
+      kuadrant.io/ratelimit: "true"
+    name: kuadrant-ratelimiting-maas-default-gateway
+    namespace: openshift-ingress
+    ownerReferences:
+    - apiVersion: gateway.networking.k8s.io/v1
+      blockOwnerDeletion: true
+      controller: true
+      kind: Gateway
+      name: maas-default-gateway
+      uid: e3c02b44-d833-482b-9cfb-72bb7a07a551
+    resourceVersion: "107966860"
+    uid: fee927ca-b70f-46e1-b58c-6cd2537796d9
+  spec:
+    configPatches:
+    - applyTo: CLUSTER
+      match:
+        cluster:
+          service: limitador-limitador.kuadrant-system.svc.cluster.local
+      patch:
+        operation: ADD
+        value:
+          connect_timeout: 1s
+          http2_protocol_options: {}
+          lb_policy: ROUND_ROBIN
+          load_assignment:
+            cluster_name: kuadrant-ratelimit-service
+            endpoints:
+            - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address:
+                      address: limitador-limitador.kuadrant-system.svc.cluster.local
+                      port_value: 8081
+          name: kuadrant-ratelimit-service
+          type: STRICT_DNS
+    workloadSelector:
+      labels:
+        gateway.networking.k8s.io/gateway-name: maas-default-gateway
+- apiVersion: networking.istio.io/v1alpha3
+  kind: EnvoyFilter
+  metadata:
+    creationTimestamp: "2026-11-13T08:49:22Z"
+    generation: 1
+    labels:
+      app.kubernetes.io/component: llminferenceservice-policies
+      app.kubernetes.io/managed-by: odh-model-controller
+      app.kubernetes.io/name: llminferenceservice-auth
+      app.kubernetes.io/part-of: llminferenceservice
+    name: maas-default-gateway-authn-ssl
+    namespace: openshift-ingress
+    ownerReferences:
+    - apiVersion: gateway.networking.k8s.io/v1
+      blockOwnerDeletion: true
+      controller: true
+      kind: Gateway
+      name: maas-default-gateway
+      uid: e3c02b44-d833-482b-9cfb-72bb7a07a551
+    resourceVersion: "107966583"
+    uid: ed2b92c6-6597-4e99-bfed-56313a541731
+  spec:
+    configPatches:
+    - applyTo: CLUSTER
+      match:
+        cluster:
+          service: authorino-authorino-authorization.kuadrant-system.svc.cluster.local
+      patch:
+        operation: ADD
+        value:
+          connect_timeout: 1s
+          http2_protocol_options: {}
+          lb_policy: ROUND_ROBIN
+          load_assignment:
+            cluster_name: kuadrant-auth-service
+            endpoints:
+            - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address:
+                      address: authorino-authorino-authorization.kuadrant-system.svc.cluster.local
+                      port_value: 50051
+          name: kuadrant-auth-service
+          transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+              common_tls_context:
+                validation_context:
+                  trusted_ca:
+                    filename: /var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt
+          type: STRICT_DNS
+    priority: -1
+    targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: maas-default-gateway
+- apiVersion: networking.istio.io/v1alpha3
+  kind: EnvoyFilter
+  metadata:
+    creationTimestamp: "2026-11-13T08:49:23Z"
+    generation: 1
+    labels:
+      app.kubernetes.io/component: api
+      app.kubernetes.io/name: maas-api
+      app.kubernetes.io/part-of: models-as-a-service
+      app.opendatahub.io/modelsasservice: "true"
+      maas.opendatahub.io/tenant-name: models-as-a-service
+      maas.opendatahub.io/tenant-namespace: models-as-a-service
+    name: maas-gateway-body-buffer-limit
+    namespace: openshift-ingress
+    ownerReferences:
+    - apiVersion: maas.opendatahub.io/v1alpha1
+      blockOwnerDeletion: true
+      controller: true
+      kind: Config
+      name: default
+      uid: 0873047a-5e77-47f2-9434-6c62f3ec5588
+    resourceVersion: "107966824"
+    uid: 50b66c1d-7784-45c7-a17a-c2db0b0ba8db
+  spec:
+    configPatches:
+    - applyTo: LISTENER
+      match:
+        context: GATEWAY
+      patch:
+        operation: MERGE
+        value:
+          per_connection_buffer_limit_bytes: 67108864
+    workloadSelector:
+      labels:
+        gateway.networking.k8s.io/gateway-name: maas-default-gateway
+- apiVersion: networking.istio.io/v1alpha3
+  kind: EnvoyFilter
+  metadata:
+    annotations:
+      maas.opendatahub.io/aitenant-name: models-as-a-service
+      maas.opendatahub.io/aitenant-namespace: ai-tenants
+    creationTimestamp: "2026-11-13T08:49:44Z"
+    generation: 1
+    labels:
+      ai-gateway.opendatahub.io/tenant: models-as-a-service
+      app.kubernetes.io/managed-by: maas-controller
+      app.kubernetes.io/part-of: modelsasservice
+      maas.opendatahub.io/gateway-access: "true"
+      maas.opendatahub.io/managed-by-aitenant: "true"
+      maas.opendatahub.io/tenant-name: models-as-a-service
+      maas.opendatahub.io/tenant-namespace: models-as-a-service
+    name: maas-model-access-logs
+    namespace: openshift-ingress
+    ownerReferences:
+    - apiVersion: maas.opendatahub.io/v1alpha1
+      blockOwnerDeletion: true
+      controller: true
+      kind: Config
+      name: default
+      uid: 0873047a-5e77-47f2-9434-6c62f3ec5588
+    resourceVersion: "107967246"
+    uid: 45affc6a-8533-4c28-a9fa-301c599d153d
+  spec:
+    configPatches:
+    - applyTo: CLUSTER
+      patch:
+        operation: ADD
+        value:
+          connect_timeout: 5s
+          http2_protocol_options: {}
+          load_assignment:
+            cluster_name: otel_als_cluster
+            endpoints:
+            - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address:
+                      address: data-science-usage-logs-collector-headless.redhat-ods-monitoring.svc.cluster.local
+                      port_value: 4317
+          name: otel_als_cluster
+          transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+              auto_sni_san_validation: true
+              common_tls_context:
+                alpn_protocols:
+                - h2
+                tls_params:
+                  tls_minimum_protocol_version: TLSv1_2
+                validation_context:
+                  trusted_ca:
+                    filename: /var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt
+              sni: data-science-usage-logs-collector-headless.redhat-ods-monitoring.svc.cluster.local
+          type: STRICT_DNS
+    - applyTo: HTTP_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: envoy.filters.http.wasm
+      patch:
+        operation: INSERT_AFTER
+        value:
+          name: envoy.filters.http.header_to_metadata.identity
+          typed_config:
+            '@type': type.googleapis.com/envoy.extensions.filters.http.header_to_metadata.v3.Config
+            request_rules:
+            - header: X-MaaS-Organization-Id
+              on_header_present:
+                key: organization_id
+                metadata_namespace: envoy.filters.http.header_to_metadata
+                type: STRING
+            - header: X-MaaS-Subscription
+              on_header_present:
+                key: subscription
+                metadata_namespace: envoy.filters.http.header_to_metadata
+                type: STRING
+            - header: X-MaaS-Group
+              on_header_present:
+                key: groups
+                metadata_namespace: envoy.filters.http.header_to_metadata
+                type: STRING
+            - header: X-MaaS-KeyName
+              on_header_present:
+                key: key_name
+                metadata_namespace: envoy.filters.http.header_to_metadata
+                type: STRING
+            - header: X-MaaS-Cost-Center
+              on_header_present:
+                key: cost_center
+                metadata_namespace: envoy.filters.http.header_to_metadata
+                type: STRING
+    - applyTo: HTTP_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: extensions.istio.io/wasmplugin/openshift-ingress.kuadrant-maas-default-gateway
+      patch:
+        operation: INSERT_AFTER
+        value:
+          name: envoy.filters.http.header_to_metadata.identity
+          typed_config:
+            '@type': type.googleapis.com/envoy.extensions.filters.http.header_to_metadata.v3.Config
+            request_rules:
+            - header: X-MaaS-Organization-Id
+              on_header_present:
+                key: organization_id
+                metadata_namespace: envoy.filters.http.header_to_metadata
+                type: STRING
+            - header: X-MaaS-Subscription
+              on_header_present:
+                key: subscription
+                metadata_namespace: envoy.filters.http.header_to_metadata
+                type: STRING
+            - header: X-MaaS-Group
+              on_header_present:
+                key: groups
+                metadata_namespace: envoy.filters.http.header_to_metadata
+                type: STRING
+            - header: X-MaaS-KeyName
+              on_header_present:
+                key: key_name
+                metadata_namespace: envoy.filters.http.header_to_metadata
+                type: STRING
+            - header: X-MaaS-Cost-Center
+              on_header_present:
+                key: cost_center
+                metadata_namespace: envoy.filters.http.header_to_metadata
+                type: STRING
+    - applyTo: HTTP_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+      patch:
+        operation: INSERT_FIRST
+        value:
+          name: composite
+          typed_config:
+            '@type': type.googleapis.com/envoy.extensions.common.matching.v3.ExtensionWithMatcher
+            extension_config:
+              name: composite
+              typed_config:
+                '@type': type.googleapis.com/envoy.extensions.filters.http.composite.v3.Composite
+            xds_matcher:
+              matcher_list:
+                matchers:
+                - on_match:
+                    action:
+                      name: run-json-to-metadata
+                      typed_config:
+                        '@type': type.googleapis.com/envoy.extensions.filters.http.composite.v3.ExecuteFilterAction
+                        typed_config:
+                          name: envoy.filters.http.json_to_metadata
+                          typed_config:
+                            '@type': type.googleapis.com/envoy.extensions.filters.http.json_to_metadata.v3.JsonToMetadata
+                            request_rules:
+                              rules:
+                              - on_present:
+                                  key: model
+                                selectors:
+                                - key: model
+                            response_rules:
+                              rules:
+                              - on_error:
+                                  key: tokens_total
+                                  preserve_existing_metadata_value: true
+                                  value: "0"
+                                on_missing:
+                                  key: tokens_total
+                                  preserve_existing_metadata_value: true
+                                  value: "0"
+                                on_present:
+                                  key: tokens_total
+                                selectors:
+                                - key: usage
+                                - key: total_tokens
+                              - on_error:
+                                  key: tokens_prompt
+                                  preserve_existing_metadata_value: true
+                                  value: "0"
+                                on_missing:
+                                  key: tokens_prompt
+                                  preserve_existing_metadata_value: true
+                                  value: "0"
+                                on_present:
+                                  key: tokens_prompt
+                                selectors:
+                                - key: usage
+                                - key: prompt_tokens
+                              - on_error:
+                                  key: tokens_completion
+                                  preserve_existing_metadata_value: true
+                                  value: "0"
+                                on_missing:
+                                  key: tokens_completion
+                                  preserve_existing_metadata_value: true
+                                  value: "0"
+                                on_present:
+                                  key: tokens_completion
+                                selectors:
+                                - key: usage
+                                - key: completion_tokens
+                              - on_present:
+                                  key: model
+                                selectors:
+                                - key: model
+                  predicate:
+                    or_matcher:
+                      predicate:
+                      - single_predicate:
+                          input:
+                            name: request-headers
+                            typed_config:
+                              '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                              header_name: :path
+                          value_match:
+                            suffix: /v1/chat/completions
+                      - single_predicate:
+                          input:
+                            name: request-headers
+                            typed_config:
+                              '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                              header_name: :path
+                          value_match:
+                            suffix: /v1/completions
+                      - single_predicate:
+                          input:
+                            name: request-headers
+                            typed_config:
+                              '@type': type.googleapis.com/envoy.type.matcher.v3.HttpRequestHeaderMatchInput
+                              header_name: :path
+                          value_match:
+                            suffix: /v1/embeddings
+    - applyTo: HTTP_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: envoy.filters.http.router
+      patch:
+        operation: INSERT_BEFORE
+        value:
+          name: envoy.filters.http.lua.sse_tokens
+          typed_config:
+            '@type': type.googleapis.com/envoy.extensions.filters.http.lua.v3.Lua
+            default_source_code:
+              inline_string: |
+                local MD_NS = "envoy.filters.http.json_to_metadata"
+
+                -- Request: mark inference endpoints so the response handler
+                -- knows which responses to process (path is not available
+                -- in envoy_on_response).
+                function envoy_on_request(request_handle)
+                  local path = request_handle:headers():get(":path")
+                  if path
+                     and (string.find(path, "/v1/chat/completions", 1, true)
+                       or string.find(path, "/v1/completions", 1, true)
+                       or string.find(path, "/v1/embeddings", 1, true))
+                  then
+                    request_handle:streamInfo():dynamicMetadata():set(
+                      MD_NS, "is_completions", "true")
+                  end
+                end
+
+                -- Response: extract token usage from SSE streaming responses.
+                -- Non-inference and non-SSE responses return immediately.
+                function envoy_on_response(response_handle)
+                  -- Skip non-inference requests
+                  local meta = response_handle:streamInfo():dynamicMetadata():get(MD_NS)
+                  if not (meta and meta["is_completions"] == "true") then return end
+
+                  -- Skip non-streaming responses (json_to_metadata handles those)
+                  local ct = response_handle:headers():get("content-type") or ""
+                  if not string.find(ct, "text/event-stream", 1, true) then return end
+
+                  -- Iterate SSE chunks; pcall catches malformed data
+                  local ok, total, prompt, completion, model = pcall(function()
+                    local t, p, c, m = "0", "0", "0", nil
+
+                    for chunk in response_handle:bodyChunks() do
+                      local data = chunk:getBytes(0, chunk:length())
+
+                      local tt = string.match(data, '"total_tokens"%s*:%s*(%d+)')
+                      if tt then
+                        t = tt
+                        p = string.match(data, '"prompt_tokens"%s*:%s*(%d+)') or "0"
+                        c = string.match(data, '"completion_tokens"%s*:%s*(%d+)') or "0"
+                      end
+
+                      local mm = string.match(data, '"model"%s*:%s*"([^"]+)"')
+                      if mm then m = mm end
+                    end
+
+                    return t, p, c, m
+                  end)
+
+                  -- Write to same metadata namespace as json_to_metadata
+                  local md = response_handle:streamInfo():dynamicMetadata()
+                  md:set(MD_NS, "tokens_total",      ok and total      or "0")
+                  md:set(MD_NS, "tokens_prompt",      ok and prompt     or "0")
+                  md:set(MD_NS, "tokens_completion",  ok and completion or "0")
+                  if ok and model then md:set(MD_NS, "model", model) end
+                end
+    - applyTo: NETWORK_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+      patch:
+        operation: MERGE
+        value:
+          typed_config:
+            '@type': type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+            access_log:
+            - filter:
+                extension_filter:
+                  name: envoy.access_loggers.extension_filters.cel
+                  typed_config:
+                    '@type': type.googleapis.com/envoy.extensions.access_loggers.filters.cel.v3.ExpressionFilter
+                    expression: |-
+                      request.method == 'POST' && (request.path.endsWith('/v1/chat/completions')
+                          || request.path.endsWith('/v1/completions')
+                          || request.path.endsWith('/v1/embeddings'))
+              name: envoy.access_loggers.open_telemetry
+              typed_config:
+                '@type': type.googleapis.com/envoy.extensions.access_loggers.open_telemetry.v3.OpenTelemetryAccessLogConfig
+                attributes:
+                  values:
+                  - key: organization_id
+                    value:
+                      string_value: '%CEL("envoy.filters.http.header_to_metadata"
+                        in metadata.filter_metadata ? metadata.filter_metadata["envoy.filters.http.header_to_metadata"]["organization_id"]
+                        : request.headers["x-maas-organization-id"])%'
+                  - key: response_code
+                    value:
+                      string_value: '%RESPONSE_CODE%'
+                  - key: response_type
+                    value:
+                      string_value: '%CEL(response.code >= 200 && response.code <
+                        300 ? "hit" : (response.code == 429 ? "rate_limit" : "error"))%'
+                  - key: subscription
+                    value:
+                      string_value: '%CEL("envoy.filters.http.header_to_metadata"
+                        in metadata.filter_metadata ? metadata.filter_metadata["envoy.filters.http.header_to_metadata"]["subscription"]
+                        : request.headers["x-maas-subscription"])%'
+                  - key: groups
+                    value:
+                      string_value: '%CEL("envoy.filters.http.header_to_metadata"
+                        in metadata.filter_metadata ? metadata.filter_metadata["envoy.filters.http.header_to_metadata"]["groups"]
+                        : request.headers["x-maas-group"])%'
+                  - key: key_name
+                    value:
+                      string_value: '%CEL("envoy.filters.http.header_to_metadata"
+                        in metadata.filter_metadata ? metadata.filter_metadata["envoy.filters.http.header_to_metadata"]["key_name"]
+                        : request.headers["x-maas-keyname"])%'
+                  - key: cost_center
+                    value:
+                      string_value: '%CEL("envoy.filters.http.header_to_metadata"
+                        in metadata.filter_metadata ? metadata.filter_metadata["envoy.filters.http.header_to_metadata"]["cost_center"]
+                        : request.headers["x-maas-cost-center"])%'
+                  - key: tokens_total
+                    value:
+                      string_value: '%DYNAMIC_METADATA(envoy.filters.http.json_to_metadata:tokens_total)%'
+                  - key: tokens_prompt
+                    value:
+                      string_value: '%DYNAMIC_METADATA(envoy.filters.http.json_to_metadata:tokens_prompt)%'
+                  - key: tokens_completion
+                    value:
+                      string_value: '%DYNAMIC_METADATA(envoy.filters.http.json_to_metadata:tokens_completion)%'
+                  - key: model
+                    value:
+                      string_value: '%DYNAMIC_METADATA(envoy.filters.http.json_to_metadata:model)%'
+                  - key: upstream_host
+                    value:
+                      string_value: '%UPSTREAM_HOST%'
+                body:
+                  string_value: '%RESPONSE_CODE% %REQ(:PATH)%'
+                common_config:
+                  grpc_service:
+                    envoy_grpc:
+                      cluster_name: otel_als_cluster
+                  log_name: maas-usage-log
+                  transport_api_version: V3
+                resource_attributes:
+                  values:
+                  - key: service.name
+                    value:
+                      string_value: models-as-a-service
+                  - key: service.namespace
+                    value:
+                      string_value: models-as-a-service
+                  - key: tenant_name
+                    value:
+                      string_value: models-as-a-service
+    priority: 20
+    workloadSelector:
+      labels:
+        gateway.networking.k8s.io/gateway-name: maas-default-gateway
+- apiVersion: networking.istio.io/v1alpha3
+  kind: EnvoyFilter
+  metadata:
+    creationTimestamp: "2026-07-15T14:37:44Z"
+    generation: 1
+    labels:
+      app.kubernetes.io/component: llminferenceservice-policies
+      app.kubernetes.io/managed-by: odh-model-controller
+      app.kubernetes.io/name: llminferenceservice-auth
+      app.kubernetes.io/part-of: llminferenceservice
+    name: openshift-ai-inference-authn-ssl
+    namespace: openshift-ingress
+    ownerReferences:
+    - apiVersion: gateway.networking.k8s.io/v1
+      blockOwnerDeletion: true
+      controller: true
+      kind: Gateway
+      name: openshift-ai-inference
+      uid: 1382649b-116b-45a3-8f75-bb04d16f4d99
+    resourceVersion: "66295"
+    uid: b223c381-3026-406f-9c74-ee5d53a4d855
+  spec:
+    configPatches:
+    - applyTo: CLUSTER
+      match:
+        cluster:
+          service: authorino-authorino-authorization.kuadrant-system.svc.cluster.local
+      patch:
+        operation: ADD
+        value:
+          connect_timeout: 1s
+          http2_protocol_options: {}
+          lb_policy: ROUND_ROBIN
+          load_assignment:
+            cluster_name: kuadrant-auth-service
+            endpoints:
+            - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address:
+                      address: authorino-authorino-authorization.kuadrant-system.svc.cluster.local
+                      port_value: 50051
+          name: kuadrant-auth-service
+          transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+              common_tls_context:
+                validation_context:
+                  trusted_ca:
+                    filename: /var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt
+          type: STRICT_DNS
+    priority: -1
+    targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: openshift-ai-inference
+- apiVersion: networking.istio.io/v1alpha3
+  kind: EnvoyFilter
+  metadata:
+    creationTimestamp: "2026-11-13T08:49:22Z"
+    generation: 2
+    labels:
+      app.kubernetes.io/managed-by: ai-gateway-controller
+    name: payload-processing
+    namespace: openshift-ingress
+    resourceVersion: "108056072"
+    uid: 71bb0a8c-337f-4f17-9943-e06e93daa04f
+  spec:
+    configPatches:
+    - applyTo: HTTP_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: extenstions.istio.io/wasmplugin/openshift-ingress.kuadrant-maas-default-gateway
+      patch:
+        operation: INSERT_BEFORE
+        value:
+          name: envoy.filters.http.ext_proc.ipp-pre
+          typed_config:
+            '@type': type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+            allow_mode_override: true
+            failure_mode_allow: false
+            grpc_service:
+              envoy_grpc:
+                cluster_name: payload-pre-processing-extproc
+              timeout: 300s
+            message_timeout: 300s
+            processing_mode:
+              request_body_mode: BUFFERED
+              request_header_mode: SEND
+              request_trailer_mode: SKIP
+              response_body_mode: NONE
+              response_header_mode: SKIP
+    - applyTo: HTTP_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: extenstions.istio.io/wasmplugin/openshift-ingress.kuadrant-maas-default-gateway
+      patch:
+        operation: INSERT_AFTER
+        value:
+          name: envoy.filters.http.ext_proc.ipp
+          typed_config:
+            '@type': type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+            allow_mode_override: true
+            failure_mode_allow: false
+            grpc_service:
+              envoy_grpc:
+                cluster_name: payload-processing-extproc
+              timeout: 300s
+            message_timeout: 300s
+            processing_mode:
+              request_body_mode: BUFFERED
+              request_header_mode: SEND
+              request_trailer_mode: SKIP
+              response_body_mode: STREAMED
+              response_header_mode: SEND
+              response_trailer_mode: SKIP
+    - applyTo: HTTP_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: extensions.istio.io/wasmplugin/openshift-ingress.kuadrant-maas-default-gateway
+      patch:
+        operation: INSERT_BEFORE
+        value:
+          name: envoy.filters.http.ext_proc.ipp-pre
+          typed_config:
+            '@type': type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+            allow_mode_override: true
+            failure_mode_allow: false
+            grpc_service:
+              envoy_grpc:
+                cluster_name: payload-pre-processing-extproc
+              timeout: 300s
+            message_timeout: 300s
+            processing_mode:
+              request_body_mode: BUFFERED
+              request_header_mode: SEND
+              request_trailer_mode: SKIP
+              response_body_mode: NONE
+              response_header_mode: SKIP
+    - applyTo: HTTP_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: extensions.istio.io/wasmplugin/openshift-ingress.kuadrant-maas-default-gateway
+      patch:
+        operation: INSERT_AFTER
+        value:
+          name: envoy.filters.http.ext_proc.ipp
+          typed_config:
+            '@type': type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+            allow_mode_override: true
+            failure_mode_allow: false
+            grpc_service:
+              envoy_grpc:
+                cluster_name: payload-processing-extproc
+              timeout: 300s
+            message_timeout: 300s
+            processing_mode:
+              request_body_mode: BUFFERED
+              request_header_mode: SEND
+              request_trailer_mode: SKIP
+              response_body_mode: STREAMED
+              response_header_mode: SEND
+              response_trailer_mode: SKIP
+    - applyTo: HTTP_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: extensions.istio.io/trafficextension/openshift-ingress.kuadrant-maas-default-gateway~istio-translated-wasmplugin
+      patch:
+        operation: INSERT_BEFORE
+        value:
+          name: envoy.filters.http.ext_proc.ipp-pre
+          typed_config:
+            '@type': type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+            allow_mode_override: true
+            failure_mode_allow: false
+            grpc_service:
+              envoy_grpc:
+                cluster_name: payload-pre-processing-extproc
+              timeout: 300s
+            message_timeout: 300s
+            processing_mode:
+              request_body_mode: BUFFERED
+              request_header_mode: SEND
+              request_trailer_mode: SKIP
+              response_body_mode: NONE
+              response_header_mode: SKIP
+    - applyTo: HTTP_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: extensions.istio.io/trafficextension/openshift-ingress.kuadrant-maas-default-gateway~istio-translated-wasmplugin
+      patch:
+        operation: INSERT_AFTER
+        value:
+          name: envoy.filters.http.ext_proc.ipp
+          typed_config:
+            '@type': type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+            allow_mode_override: true
+            failure_mode_allow: false
+            grpc_service:
+              envoy_grpc:
+                cluster_name: payload-processing-extproc
+              timeout: 300s
+            message_timeout: 300s
+            processing_mode:
+              request_body_mode: BUFFERED
+              request_header_mode: SEND
+              request_trailer_mode: SKIP
+              response_body_mode: STREAMED
+              response_header_mode: SEND
+              response_trailer_mode: SKIP
+    - applyTo: HTTP_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: envoy.filters.http.wasm
+      patch:
+        operation: INSERT_BEFORE
+        value:
+          name: envoy.filters.http.ext_proc.ipp-pre
+          typed_config:
+            '@type': type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+            allow_mode_override: true
+            failure_mode_allow: false
+            grpc_service:
+              envoy_grpc:
+                cluster_name: payload-pre-processing-extproc
+              timeout: 300s
+            message_timeout: 300s
+            processing_mode:
+              request_body_mode: BUFFERED
+              request_header_mode: SEND
+              request_trailer_mode: SKIP
+              response_body_mode: NONE
+              response_header_mode: SKIP
+    - applyTo: HTTP_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: envoy.filters.http.wasm
+      patch:
+        operation: INSERT_AFTER
+        value:
+          name: envoy.filters.http.ext_proc.ipp
+          typed_config:
+            '@type': type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+            allow_mode_override: true
+            failure_mode_allow: false
+            grpc_service:
+              envoy_grpc:
+                cluster_name: payload-processing-extproc
+              timeout: 300s
+            message_timeout: 300s
+            processing_mode:
+              request_body_mode: BUFFERED
+              request_header_mode: SEND
+              request_trailer_mode: SKIP
+              response_body_mode: STREAMED
+              response_header_mode: SEND
+              response_trailer_mode: SKIP
+    - applyTo: HTTP_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: envoy.filters.http.ext_proc
+      patch:
+        operation: REMOVE
+    - applyTo: HTTP_FILTER
+      match:
+        context: GATEWAY
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: envoy.filters.http.router
+      patch:
+        operation: INSERT_BEFORE
+        value:
+          name: envoy.filters.http.ext_proc
+          typed_config:
+            '@type': type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+            failure_mode_allow: true
+            grpc_service:
+              envoy_grpc:
+                cluster_name: dummy
+              timeout: 10s
+            message_timeout: 1000s
+            metadata_options:
+              forwarding_namespaces:
+                untyped:
+                - envoy.lb
+              receiving_namespaces:
+                untyped:
+                - envoy.lb
+            processing_mode:
+              request_header_mode: SKIP
+              response_header_mode: SKIP
+    - applyTo: HTTP_ROUTE
+      match:
+        context: GATEWAY
+        routeConfiguration:
+          vhost:
+            route:
+              name: redhat-ai-gateway-infra.maas-api-route.0
+      patch:
+        operation: MERGE
+        value:
+          typed_per_filter_config:
+            envoy.filters.http.ext_proc.ipp:
+              '@type': type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExtProcPerRoute
+              disabled: true
+            envoy.filters.http.ext_proc.ipp-pre:
+              '@type': type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExtProcPerRoute
+              disabled: true
+    - applyTo: HTTP_ROUTE
+      match:
+        context: GATEWAY
+        routeConfiguration:
+          vhost:
+            route:
+              name: redhat-ai-gateway-infra.maas-api-route.1
+      patch:
+        operation: MERGE
+        value:
+          typed_per_filter_config:
+            envoy.filters.http.ext_proc.ipp:
+              '@type': type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExtProcPerRoute
+              disabled: true
+            envoy.filters.http.ext_proc.ipp-pre:
+              '@type': type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExtProcPerRoute
+              disabled: true
+    - applyTo: HTTP_ROUTE
+      match:
+        context: GATEWAY
+        routeConfiguration:
+          vhost:
+            route:
+              name: redhat-ai-gateway-infra.maas-api-route.2
+      patch:
+        operation: MERGE
+        value:
+          typed_per_filter_config:
+            envoy.filters.http.ext_proc.ipp:
+              '@type': type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExtProcPerRoute
+              disabled: true
+            envoy.filters.http.ext_proc.ipp-pre:
+              '@type': type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExtProcPerRoute
+              disabled: true
+    - applyTo: HTTP_ROUTE
+      match:
+        context: GATEWAY
+        routeConfiguration:
+          vhost:
+            route:
+              name: redhat-ai-gateway-infra.maas-api-route.3
+      patch:
+        operation: MERGE
+        value:
+          typed_per_filter_config:
+            envoy.filters.http.ext_proc.ipp:
+              '@type': type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExtProcPerRoute
+              disabled: true
+            envoy.filters.http.ext_proc.ipp-pre:
+              '@type': type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExtProcPerRoute
+              disabled: true
+    - applyTo: CLUSTER
+      match:
+        context: GATEWAY
+      patch:
+        operation: ADD
+        value:
+          circuit_breakers:
+            thresholds:
+            - max_connections: 1024
+              max_pending_requests: 1024
+              max_requests: 1024
+          connect_timeout: 10s
+          lb_policy: ROUND_ROBIN
+          load_assignment:
+            cluster_name: payload-pre-processing-extproc
+            endpoints:
+            - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address:
+                      address: payload-pre-processing.openshift-ingress.svc.cluster.local
+                      port_value: 9004
+          name: payload-pre-processing-extproc
+          transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+              common_tls_context:
+                alpn_protocols:
+                - h2
+                validation_context:
+                  match_typed_subject_alt_names:
+                  - matcher:
+                      exact: payload-pre-processing.openshift-ingress.svc.cluster.local
+                    san_type: DNS
+                  trusted_ca:
+                    filename: /var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt
+              sni: payload-pre-processing.openshift-ingress.svc.cluster.local
+          type: STRICT_DNS
+          typed_extension_protocol_options:
+            envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+              '@type': type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+              explicit_http_config:
+                http2_protocol_options:
+                  connection_keepalive:
+                    interval: 5s
+                    timeout: 5s
+                  max_concurrent_streams: 1024
+          upstream_connection_options:
+            tcp_keepalive:
+              keepalive_interval: 30
+              keepalive_probes: 3
+              keepalive_time: 120
+    - applyTo: CLUSTER
+      match:
+        context: GATEWAY
+      patch:
+        operation: ADD
+        value:
+          circuit_breakers:
+            thresholds:
+            - max_connections: 1024
+              max_pending_requests: 1024
+              max_requests: 1024
+          connect_timeout: 10s
+          lb_policy: ROUND_ROBIN
+          load_assignment:
+            cluster_name: payload-processing-extproc
+            endpoints:
+            - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address:
+                      address: payload-processing.openshift-ingress.svc.cluster.local
+                      port_value: 9004
+          name: payload-processing-extproc
+          transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              '@type': type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+              common_tls_context:
+                alpn_protocols:
+                - h2
+                validation_context:
+                  match_typed_subject_alt_names:
+                  - matcher:
+                      exact: payload-processing.openshift-ingress.svc.cluster.local
+                    san_type: DNS
+                  trusted_ca:
+                    filename: /var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt
+              sni: payload-processing.openshift-ingress.svc.cluster.local
+          type: STRICT_DNS
+          typed_extension_protocol_options:
+            envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+              '@type': type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+              explicit_http_config:
+                http2_protocol_options:
+                  connection_keepalive:
+                    interval: 5s
+                    timeout: 5s
+                  max_concurrent_streams: 1024
+          upstream_connection_options:
+            tcp_keepalive:
+              keepalive_interval: 30
+              keepalive_probes: 3
+              keepalive_time: 120
+    priority: 10
+    workloadSelector:
+      labels:
+        gateway.networking.k8s.io/gateway-name: maas-default-gateway
+kind: List
+metadata:
+  resourceVersion: ""

@@ -1,0 +1,92 @@
+# Raise the praxis ext_proc concurrency budget (default: 8) so the maas/praxis path stops
+# shedding requests as HTTP 500 above 8 concurrent in-flight ext_proc calls.
+#
+# Full diagnosis: maas-praxis-500-ext-proc-overflow.md (Finding 1). Short version: the
+# clusters payload-pre-processing-extproc / payload-processing-extproc carry
+# max_requests = max_pending_requests = max_connections = max_concurrent_streams = 8;
+# throughput is pinned at 8 / extproc_latency (~160 req/s) and everything above fails
+# instantly, before auth:
+#
+#   ext_proc_error_gRPC_error_14{..._reset_reason:_overflow{...}}
+#
+# These are synthetic clusters (no Istio service host), so a DestinationRule cannot reach
+# them -- the supported knob is the MaasTenantConfig annotation below, which the
+# controller writes into all four limits on all three ext_proc clusters.
+
+# --- PRIMARY: the supported knob (this is what was applied on the test cluster) --------
+#
+#     oc annotate maastenantconfig default-tenant -n models-as-a-service \
+#         maas.opendatahub.io/experimental-extproc-max-requests=1024 --overwrite
+#
+# Caveats:
+# - Ceiling is 1024 (MaxExtProcMaxRequests): a 2048-user run cannot be made to pass.
+# - Out-of-range values are REJECTED and silently fall back to 8 -- not clamped.
+#   Annotating 2048 gives you 8 again, with only a controller log line.
+# - An annotation-only change may wait for the controller's resync to reconcile
+#   (PR #250 added annotation-watching only for the response-body-mode key).
+# - Always verify afterwards:
+#       ./show-active-rules.sh payload   # expect max_requests=1024 on both clusters
+#
+# With the budget at 1024, a 2048-user run still fails -- but with a DIFFERENT signature:
+# the bottleneck moves to authorino (auth fails closed at 200ms; see Finding 3 in the
+# investigation doc). Budget 1024 + <=1024 users is the currently workable range.
+
+# --- FALLBACK: EnvoyFilter (only if the annotation is unsupported in the build) --------
+#
+# Patches the generated Envoy clusters directly; the operator does not own this object,
+# so it survives reconcile. Two caveats:
+# - An EnvoyFilter MERGE appends to repeated fields rather than replacing them. If
+#   `thresholds` ends up with two entries, the original 8 may still be in force.
+#   ./show-active-rules.sh payload prints every threshold -- expect a single entry.
+# - The workloadSelector must match the gateway pods' labels.
+
+---
+apiVersion: networking.istio.io/v1alpha3
+kind: EnvoyFilter
+metadata:
+  name: praxis-extproc-connection-limits
+  namespace: openshift-ingress
+spec:
+  workloadSelector:
+    labels:
+      gateway.networking.k8s.io/gateway-name: maas-default-gateway
+  configPatches:
+    - applyTo: CLUSTER
+      match:
+        context: GATEWAY
+        cluster:
+          name: payload-pre-processing-extproc
+      patch:
+        operation: MERGE
+        value:
+          circuit_breakers:
+            thresholds:
+              - max_connections: 1024
+                max_pending_requests: 1024
+                max_requests: 1024
+          typed_extension_protocol_options:
+            envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+              "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+              explicit_http_config:
+                http2_protocol_options:
+                  max_concurrent_streams: 1024
+
+    - applyTo: CLUSTER
+      match:
+        context: GATEWAY
+        cluster:
+          name: payload-processing-extproc
+      patch:
+        operation: MERGE
+        value:
+          circuit_breakers:
+            thresholds:
+              - max_connections: 1024
+                max_pending_requests: 1024
+                max_requests: 1024
+          typed_extension_protocol_options:
+            envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+              "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+              explicit_http_config:
+                http2_protocol_options:
+                  max_concurrent_streams: 1024

@@ -25,6 +25,7 @@ from pathlib import Path
 from projects.cluster.toolbox.capture_prometheus_db.public import (
     copy_openmetrics_with_quoted_labels,
 )
+from projects.core import sitemap
 from projects.core.dsl import always, entrypoint, execute_tasks, task
 from projects.core.dsl.utils.k8s import oc, oc_exec
 
@@ -69,6 +70,33 @@ def run(
 def _pod_kwargs(ctx) -> dict:
     """Return the common namespace/pod/container kwargs for oc_exec/oc_cp_from_pod."""
     return {"namespace": ctx.namespace, "pod": ctx.pod_name, "container": ctx.container}
+
+
+def _register_sitemap_entry(args, ctx, output_file: Path) -> None:
+    """
+    Declare the dump in the artifact sitemap.
+
+    Sitemap entries must live under ARTIFACT_DIR: when the caller pointed
+    output_dir elsewhere (standalone use), the artifact tree does not contain
+    the dump and there is nothing to declare.
+    """
+    output_file = output_file.resolve()
+    if not output_file.is_relative_to(args.artifact_dir.resolve()):
+        logger.info(
+            "Output %s is outside the artifact dir %s, skipping its sitemap registration",
+            output_file,
+            args.artifact_dir,
+        )
+        return
+
+    sitemap.register(
+        output_file,
+        type=sitemap.PrometheusDatabase(
+            time_range=(ctx.start_time.isoformat(), ctx.end_time.isoformat()),
+        ),
+        description="Cluster Prometheus metrics of the capture window, as a gzipped OpenMetrics dump",
+        format="openmetrics+gzip",
+    )
 
 
 def _parse_time(value) -> datetime:
@@ -208,6 +236,7 @@ def dump_metrics(args, ctx):
         corrected_file.replace(output_file)
 
     ctx.archive_size_bytes = output_file.stat().st_size
+    _register_sitemap_entry(args, ctx, output_file)
 
     return f"Dumped metrics ({ctx.archive_size_bytes} bytes compressed)"
 
