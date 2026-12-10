@@ -1,12 +1,12 @@
 """Reusable MLflow nightly verifier.
 
 Connects to the MLflow tracking server, queries runs in the project's
-experiment, and extracts the version from the most recent run name.
+experiment, and extracts the version from the latest run name. If that name
+does not match the configured pattern, the verifier treats history as empty.
 
 Projects reuse this by subclassing in their nightly_resolvers/ package
 and setting NAME = "mlflow".  The version extraction pattern is read from
-``nightly.mlflow_verifier.version_pattern`` (regex with one capture group)
-and an optional ``nightly.mlflow_verifier.strip_prefix``.
+``nightly.mlflow_verifier.version_pattern`` (regex with one capture group).
 
 All MLflow connection settings come from the caliper export config that
 every FORGE project already has.
@@ -37,7 +37,6 @@ class CaliperMLflowVerifier(NightlyVerifier):
         caliper.export.backend.mlflow.config.workspace
         caliper.export.backend.mlflow.secrets.vault   (dict with 'name' and 'mlflow_secret')
         nightly.mlflow_verifier.version_pattern        (regex with one capture group)
-        nightly.mlflow_verifier.strip_prefix           (prefix to remove from captured version)
     """
 
     @requires(
@@ -45,7 +44,6 @@ class CaliperMLflowVerifier(NightlyVerifier):
         workspace="caliper.export.backend.mlflow.config.workspace",
         vault_cfg="caliper.export.backend.mlflow.secrets.vault",
         version_pattern="nightly.mlflow_verifier.version_pattern",
-        strip_prefix="nightly.mlflow_verifier.strip_prefix",
     )
     def __init__(self, _cfg):
         self.experiment = _cfg.experiment
@@ -53,33 +51,32 @@ class CaliperMLflowVerifier(NightlyVerifier):
         self.secret_name = _cfg.vault_cfg["name"]
         self.secret_file = _cfg.vault_cfg["mlflow_secret"]
         self._version_re = re.compile(_cfg.version_pattern)
-        self._strip_prefix = _cfg.strip_prefix or ""
 
-    def get_last_tested_version(self) -> str:
+    def get_last_tested_version(self) -> str | None:
         connection = self._load_connection()
 
-        last_error = None
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
                 with mlflow_tracking_context(connection, workspace=self.workspace):
                     return self._query_latest_run()
-            except Exception as e:
-                last_error = e
+            except Exception as exc:
                 if attempt < MAX_ATTEMPTS:
                     logger.warning(
-                        "MLflow attempt %d/%d failed: %s. Retrying in %ds...",
+                        "MLflow attempt %d/%d failed (%s). Retrying in %ds...",
                         attempt,
                         MAX_ATTEMPTS,
-                        e,
+                        type(exc).__name__,
                         RETRY_DELAY_SECONDS,
                     )
                     time.sleep(RETRY_DELAY_SECONDS)
-        raise RuntimeError(f"MLflow verifier failed after {MAX_ATTEMPTS} attempts") from last_error
+        raise RuntimeError(
+            f"MLflow verifier failed after {MAX_ATTEMPTS} attempts; error details were redacted"
+        ) from None
 
     def _load_connection(self) -> dict:
         return load_mlflow_connection(self.secret_name, self.secret_file)
 
-    def _query_latest_run(self) -> str:
+    def _query_latest_run(self) -> str | None:
         import mlflow
 
         client = mlflow.tracking.MlflowClient()
@@ -98,25 +95,22 @@ class CaliperMLflowVerifier(NightlyVerifier):
         )
 
         if not runs:
-            raise ValueError(f"No runs found in MLflow experiment '{self.experiment}'.")
+            logger.info("No runs found in MLflow experiment '%s'.", self.experiment)
+            return None
 
-        latest_run = runs[0]
-        run_name = latest_run.info.run_name or ""
-        logger.info("Latest MLflow run: %s", run_name)
-
-        return self._extract_version(run_name)
-
-    def _extract_version(self, run_name: str) -> str:
-        match = self._version_re.search(run_name)
-        if not match:
-            raise ValueError(
-                f"Could not extract version from run name '{run_name}' "
-                f"using pattern '{self._version_re.pattern}'."
+        run_name = runs[0].info.run_name or ""
+        version = self._extract_version(run_name)
+        if version is None:
+            logger.info(
+                "Latest MLflow run '%s' does not match the configured version pattern; "
+                "treating history as empty.",
+                run_name,
             )
+            return None
 
-        version = match.group(1)
-
-        if self._strip_prefix and version.startswith(self._strip_prefix):
-            return version[len(self._strip_prefix) :]
-
+        logger.info("Latest MLflow run: %s", run_name)
         return version
+
+    def _extract_version(self, run_name: str) -> str | None:
+        match = self._version_re.search(run_name)
+        return match.group(1) if match else None
