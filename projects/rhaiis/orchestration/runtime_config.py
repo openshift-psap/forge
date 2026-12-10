@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import math
 import pathlib
 import signal
 from datetime import datetime
@@ -11,6 +12,49 @@ from projects.core.library import config, env, run
 logger = logging.getLogger(__name__)
 
 CONFIG_DIR = pathlib.Path(__file__).resolve().parent
+MEMORY_GIB_PER_CPU_CORE = 4
+
+# Args shared between GPU and CPU vLLM builds; CLI overrides land under engines.<engine>.args.
+_CPU_SHARED_ENGINE_ARG_KEYS = frozenset(
+    {
+        "tensor-parallel-size",
+        "data-parallel-size",
+    }
+)
+
+
+_MEMORY_UNIT_GIB = {
+    "Ki": 1 / (1024 * 1024),
+    "Mi": 1 / 1024,
+    "Gi": 1,
+    "Ti": 1024,
+    "k": 1 / (1000 * 1000),
+    "M": 1 / 1000,
+    "G": 1,
+    "T": 1000,
+}
+
+
+def parse_memory_gib(value: str) -> int:
+    """Parse a Kubernetes memory quantity into whole GiB (rounded up)."""
+    quantity = str(value).strip()
+    for unit in sorted(_MEMORY_UNIT_GIB, key=len, reverse=True):
+        if quantity.endswith(unit):
+            return math.ceil(float(quantity[: -len(unit)]) * _MEMORY_UNIT_GIB[unit])
+    return math.ceil(int(quantity) / (1024**3))
+
+
+def memory_request_for_cpu(cpu_request: str, floor: str | None = None) -> str:
+    """Derive memory request from CPU request (4 GiB/core), never below a floor.
+
+    The sweep must not shrink the memory the preset configured for the model:
+    an 8-core cell of a preset sized for 16 cores would otherwise drop below
+    the weights plus KV-cache footprint.
+    """
+    derived_gib = int(cpu_request) * MEMORY_GIB_PER_CPU_CORE
+    if floor:
+        derived_gib = max(derived_gib, parse_memory_gib(floor))
+    return f"{derived_gib}Gi"
 
 
 def init() -> None:
@@ -40,6 +84,10 @@ def get_namespace() -> str:
 
 def get_accelerator() -> str:
     return config.project.get_config("rhaiis.accelerator")
+
+
+def get_cpu_flavor() -> str:
+    return config.project.get_config("rhaiis.cpu_flavor", "vanilla")
 
 
 def get_gpu_type(accelerator: str) -> str | None:
@@ -85,14 +133,35 @@ def get_engine() -> str:
 
 def get_serving_image(accelerator: str, engine: str | None = None) -> str:
     engine = engine or get_engine()
+    if accelerator == "cpu":
+        flavor = get_cpu_flavor()
+        if flavor == "vanilla":
+            return config.project.get_config("rhaiis.images.cpu-vanilla")
+        return config.project.get_config("rhaiis.images.cpu")
+    engine_image_key = f"rhaiis.engines.{engine}.images.{accelerator}"
     try:
-        return config.project.get_config(f"rhaiis.engines.{engine}.images.{accelerator}")
-    except Exception:
+        return config.project.get_config(engine_image_key)
+    except KeyError:
+        logger.debug(
+            "Engine-scoped image missing at %s; falling back to rhaiis.images.%s",
+            engine_image_key,
+            accelerator,
+        )
         return config.project.get_config(f"rhaiis.images.{accelerator}")
 
 
 def get_engine_args(engine: str | None = None) -> dict:
     engine = engine or get_engine()
+    if get_accelerator() == "cpu":
+        cpu_args = config.project.get_config("rhaiis.vllm_args_cpu", None)
+        args = dict(cpu_args) if cpu_args else {}
+        # CLI overrides (e.g. --tensor-parallel) land under engines.<engine>.args.
+        engine_overrides = config.project.get_config(f"rhaiis.engines.{engine}.args", None)
+        if engine_overrides:
+            for key in _CPU_SHARED_ENGINE_ARG_KEYS:
+                if key in engine_overrides:
+                    args[key] = engine_overrides[key]
+        return args
     return dict(config.project.get_config(f"rhaiis.engines.{engine}.args", {}))
 
 
@@ -113,13 +182,33 @@ def get_workload(workload_key: str) -> dict:
     return dict(config.project.get_config(f"workloads.{workload_key}"))
 
 
-def get_vaults() -> list[str]:
-    vaults = config.project.get_config("vaults")
+def get_mandatory_vaults() -> list[str]:
+    """Vaults validated strictly: automation fails when they are missing."""
+    vaults = list(config.project.get_config("vaults") or [])
     agent_analysis_enabled = config.project.get_config("rhaiis.agent_analysis.enabled", False)
     agent_vault = "psap-forge-rhaiis-agent-analysis"
     if agent_analysis_enabled and agent_vault not in vaults:
-        return [*vaults, agent_vault]
+        vaults.append(agent_vault)
     return vaults
+
+
+def get_optional_vaults() -> list[str]:
+    """Vaults validated non-strictly: a job runs without them when they are absent.
+
+    CPU preflight only needs psap-forge-hf when it has to create the
+    storage-config Secret itself, so a pre-provisioned Secret does not require
+    the vault. Optional vaults are never added to a FournosJob ``secretRefs``,
+    because Fournos rejects refs to vaults the hub does not provide.
+    """
+    return list(config.project.get_config("vaults_optional", []) or [])
+
+
+def get_cpu_images() -> tuple[str, str]:
+    """Return the (rhaiis, vanilla) CPU serving images configured for the project."""
+    return (
+        config.project.get_config("rhaiis.images.cpu"),
+        config.project.get_config("rhaiis.images.cpu-vanilla"),
+    )
 
 
 def get_test_model_key() -> str:
@@ -217,9 +306,33 @@ def merge_engine_args(
 def merge_env_vars(accelerator: str, model: dict) -> dict:
     base = dict(config.project.get_config("rhaiis.env_vars") or {})
     base.update(model.get("env_vars", {}))
+    if accelerator == "cpu":
+        for key in ("cpu", f"cpu-{get_cpu_flavor()}"):
+            accel_vars = config.project.get_config(f"rhaiis.accelerator_env_vars.{key}") or {}
+            base.update(accel_vars)
+        return base
     accel_vars = config.project.get_config(f"rhaiis.accelerator_env_vars.{accelerator}") or {}
     base.update(accel_vars)
     return base
+
+
+def apply_cpu_omp_threads(env_vars: dict, deploy_cfg: dict) -> dict:
+    """Pin OMP_NUM_THREADS to the requested CPU count for CPU predictors.
+
+    vLLM sizes its OpenMP pool for every core visible to the container; inside a
+    pod with a smaller CPU allocation this causes severe CFS throttling. vLLM
+    0.25 no longer recognizes VLLM_CPU_OMP_THREADS, so OMP_NUM_THREADS must be
+    set explicitly. An explicit OMP_NUM_THREADS in the merged env wins.
+    """
+    if "OMP_NUM_THREADS" in env_vars:
+        return env_vars
+    try:
+        threads = int(str(deploy_cfg.get("cpu_request", "4")).strip())
+    except ValueError:
+        return env_vars
+    if threads > 0:
+        env_vars["OMP_NUM_THREADS"] = str(threads)
+    return env_vars
 
 
 def _format_arg_value(value: object) -> str:

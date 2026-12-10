@@ -9,7 +9,7 @@ from pathlib import Path
 
 import yaml
 
-from projects.core.library import env
+from projects.core.library import env, vault
 from projects.core.library.fournos_status import patch_fjob_relevant_deployments
 from projects.core.library.postprocess import create_test_metadata, run_and_postprocess
 from projects.rhaiis.orchestration import runtime_config
@@ -206,6 +206,10 @@ def run(
         logger.info("Postprocessing was skipped: not syncing the dashboard CSV")
         return ret
 
+    if not vault.is_initialized():
+        logger.info("Vault not initialized; skipping dashboard CSV S3 sync")
+        return ret
+
     try:
         _sync_postprocessed_dashboard_csv(model_key, workload_keys)
     except Exception:
@@ -238,6 +242,7 @@ def _run_test(
     workload_keys: list[str],
     namespace: str,
     deployment_name: str | None = None,
+    deploy_cfg_overrides: dict | None = None,
 ) -> int:
     _warnings.clear()
     model_cfg = runtime_config.get_model(model_key)
@@ -248,6 +253,8 @@ def _run_test(
     cluster_tag = _cfg.project.get_config("rhaiis.cluster_tag", "")
     accelerator_key = f"{gpu_type}_{cluster_tag}".upper() if cluster_tag else gpu_type.upper()
     deploy_cfg = runtime_config.get_deploy_config()
+    if deploy_cfg_overrides:
+        deploy_cfg.update(deploy_cfg_overrides)
     benchmark_cfg = runtime_config.get_benchmark_config(model_key)
 
     if not deployment_name:
@@ -272,6 +279,8 @@ def _run_test(
         engine_defaults, model_cfg, first_workload, engine
     )
     env_vars = runtime_config.merge_env_vars(accelerator, model_cfg)
+    if accelerator == "cpu":
+        env_vars = runtime_config.apply_cpu_omp_threads(env_vars, deploy_cfg)
 
     from projects.core.library import config as _cfg
 
@@ -391,6 +400,7 @@ def _run_test(
             engine_args=engine_args,
             engine_port=engine_port,
             storage_source=deploy_cfg.get("storage_source", "hf"),
+            storage_pvc=deploy_cfg.get("storage_pvc", ""),
             gpu_count=gpu_count,
             image_pull_secrets=deploy_cfg.get("image_pull_secrets") or [],
             env_vars=env_vars,
@@ -435,7 +445,7 @@ def _run_test(
             model_id=model_cfg["hf_model_id"],
             service_account_name=deploy_cfg.get("service_account_name", ""),
             supplemental_groups=deploy_cfg.get("supplemental_groups"),
-            node_selector=deploy_cfg.get("node_selector"),
+            node_selector=deploy_cfg.get("node_selector") or None,
             labels=isvc_labels,
             profiler_ranges=profiler_ranges,
         )
@@ -474,6 +484,9 @@ def _run_test(
             timeout_seconds=deploy_cfg.get("ready_timeout", 3600),
             health_check_timeout=deploy_cfg.get("health_check_timeout", 120),
         )
+
+        if accelerator == "cpu":
+            _verify_predictor_qos(deployment_name, namespace)
 
         endpoint_url = (
             f"http://{deployment_name}-predictor.{namespace}.svc.cluster.local:{engine_port}"
@@ -606,11 +619,14 @@ def _run_test(
         if fjob_name:
             _update_fjob_inference_reference(fjob_name, fjob_ns, None)
 
-    try:
-        _upload_predictor_log(run_uuid)
-    except Exception:
-        logger.warning("Predictor log upload failed", exc_info=True)
-        _warnings.append("Predictor log upload failed")
+    if not vault.is_initialized():
+        logger.info("Vault not initialized; skipping predictor log upload")
+    else:
+        try:
+            _upload_predictor_log(run_uuid)
+        except Exception:
+            logger.warning("Predictor log upload failed", exc_info=True)
+            _warnings.append("Predictor log upload failed")
 
     if _warnings:
         logger.warning(
@@ -896,6 +912,45 @@ def _sync_postprocessed_dashboard_csv(model_key: str, workload_keys: list[str]) 
             run_uuid=config.project.get_config("ci_job.fjob_name", ""),
             engine_args=ea,
         )
+        return
+
+
+def _verify_predictor_qos(deployment_name: str, namespace: str) -> None:
+    """Warn when the deployed predictor pod cannot get static CPU pinning.
+
+    The kubelet's CPU Manager static policy only pins Guaranteed pods (limits
+    == requests with integer CPUs in *every* container). RHOAI KServe injects
+    kube-rbac-proxy and agent sidecars with fractional, non-guaranteed
+    resources, which leaves the predictor pod Burstable: it runs under a CFS
+    quota instead of pinned CPUs, where vLLM CPU decode throughput collapses
+    (~20x observed with vLLM 0.25.1 busy-wait workers).
+    """
+    from projects.core.dsl.utils.k8s import oc_get_json
+
+    try:
+        pods = oc_get_json(
+            "pod",
+            namespace=namespace,
+            selector=f"serving.kserve.io/inferenceservice={deployment_name}",
+        )
+        for pod in (pods or {}).get("items", []):
+            pod_name = pod.get("metadata", {}).get("name", "?")
+            qos = pod.get("status", {}).get("qosClass", "unknown")
+            if qos == "Guaranteed":
+                logger.info(
+                    "Predictor pod %s is Guaranteed (eligible for static CPU pinning)", pod_name
+                )
+            else:
+                logger.warning(
+                    "Predictor pod %s is %s (not Guaranteed): RHOAI-injected sidecars "
+                    "(kube-rbac-proxy, agent) break limits==requests, so CPU Manager "
+                    "static pinning does not apply and the pod stays CFS-quota limited "
+                    "(expect heavily reduced vLLM CPU throughput)",
+                    pod_name,
+                    qos,
+                )
+    except Exception as exc:  # noqa: BLE001 — diagnostics must not fail the benchmark
+        logger.debug("QoS verification skipped: %s", exc)
 
 
 def _upload_predictor_log(run_uuid: str) -> None:
