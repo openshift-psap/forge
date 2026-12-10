@@ -10,13 +10,19 @@ from abc import ABC, abstractmethod
 
 
 class NightlyVerifier(ABC):
-    """Checks historical run data to determine if a version was already tested."""
+    """Checks historical run data using a selected verifier's config mapping."""
+
+    def __init__(self, verifier_config: dict):
+        """Initialize with the selected verifier's configuration."""
+        self.verifier_config = verifier_config
 
     @abstractmethod
-    def get_last_tested_version(self) -> str:
-        """Return the version string of the last successful run.
+    def get_last_tested_version(self) -> str | None:
+        """Return the last successful version, or ``None`` if no runs exist.
 
-        Raises an exception if the version cannot be determined
-        (missing credentials, experiment not found, etc.).
+        Return ``None`` only when the history source is valid but has no
+        matching runs yet. Raise when the version cannot be determined (for
+        example, missing credentials, connectivity failure, or an invalid
+        experiment).
         """
         ...

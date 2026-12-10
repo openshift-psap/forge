@@ -1,26 +1,3 @@
-nightly:
-  caliper_export:
-    experiment: nightly-pipeline-experiment
-    run_naming:
-      prefix: "mcp-gw-nightly"
-      single_run: "{prefix}-{timestamp}-{outcome}"
-  sources:
-    ghcr:
-      receiver: "projects.mcp_gateway.nightly_resolvers.ghcr_receiver.GHCRReceiver"
-      repo: "Kuadrant/mcp-gateway"
-      image: "kuadrant/mcp-gateway"
-      mlflow_experiment: "mcp-gw-cpt-ghcr"
-  verifier: "projects.caliper.orchestration.mlflow_verifier.CaliperMLflowVerifier"
-  mlflow_verifier:
-    experiment: "mcp-gw-cpt-ghcr"
-    version_pattern: "-v(.+?)-\\d{8}-\\d{6}$"
-    strip_prefix: "sha-"
-  cluster: "avis-cluster"
-  version_key: "infrastructure.mcp_gateway_version"
-  pipeline: "forge-full"
-  preset: "demo"
-  owner: "ashtakb"
-
 vaults:
   all: []
   all-optional:

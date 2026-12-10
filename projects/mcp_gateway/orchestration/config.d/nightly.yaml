@@ -1,0 +1,32 @@
+source: ghcr
+sources:
+  ghcr:
+    receiver:
+      class: "projects.mcp_gateway.nightly_resolvers.ghcr_receiver.GHCRReceiver"
+      repo: "Kuadrant/mcp-gateway"
+      image: "kuadrant/mcp-gateway"
+    verifier:
+      class: "projects.caliper.orchestration.mlflow_verifier.CaliperMLflowVerifier"
+      experiment: "mcp-gw-cpt-ghcr"
+      version_parameter: "mcp_gateway_version"
+      strip_prefix: "sha-"
+      missing_experiment_is_empty: true
+  # Example bundle for another source. Keep commented until its receiver exists.
+  # quay:
+  #   receiver:
+  #     class: "projects.mcp_gateway.nightly_resolvers.quay_receiver.QuayReceiver"
+  #     repo: "example/mcp-gateway"
+  #     image: "mcp-gateway"
+  #   verifier:
+  #     class: "projects.caliper.orchestration.mlflow_verifier.CaliperMLflowVerifier"
+  #     experiment: "mcp-gw-cpt-quay"
+  #     version_parameter: "mcp_gateway_version"
+cluster: "forge-smoke-testing"
+version_key: "infrastructure.mcp_gateway_version"
+pipeline: "forge-full"
+preset: "demo"
+owner: "ashtakb"
+# Child Forge ref selection: SHA wins if both are set; when both are null,
+# inherit the parent job's resolved ref, or use the image's Forge commit.
+forge_pull_sha: null
+forge_pull_number: null
