@@ -6,12 +6,16 @@ on:
   pull_request_target:
     types: [opened, edited, reopened, synchronize]
 
+# pull-requests: write to amend the PR description (missing ticket placeholder,
+# missing ready-to-merge checkbox). Body edits made with GITHUB_TOKEN do not
+# trigger a new event, so this workflow cannot loop on its own edits.
 permissions:
   statuses: write
+  pull-requests: write
 
 jobs:
   require-issue:
-    name: PR references a tracking issue
+    name: PR tracks an issue and may be merged
     runs-on: ubuntu-latest
     # Serialize the runs of a given PR (FIFO, nothing cancelled): the run for
     # the latest PR body edit then always publishes its commit status last.
@@ -19,64 +23,144 @@ jobs:
       group: tracking-issue-${{ github.event.pull_request.number }}
       cancel-in-progress: false
     steps:
-      - name: Check the PR body links an issue
-        id: check
-        env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-        run: |
-          set -euo pipefail
-
-          has_issue=false
-
-          # No -q: grep must read the whole input, otherwise it exits early,
-          # printf gets SIGPIPE, and pipefail turns a match into a failure.
-          # The keyword must start its line (an optional list marker is
-          # accepted): grep matches line by line, so the anchor is '^' — a
-          # '\n' in the pattern can never match an actual line break.
-          if printf '%s' "$PR_BODY" | grep -iE '^[[:space:]]*[-*]?[[:space:]]*(fixes|closes|resolves|refs|part of|fix)[[:space:]]+#[0-9]+' >/dev/null; then
-            has_issue=true
-          fi
-
-          if printf '%s' "$PR_BODY" | grep -iE 'github\.com/[^/[:space:]]+/[^/[:space:]]+/issues/[0-9]+' >/dev/null; then
-            has_issue=true
-          fi
-
-          # Jira keys are a string match only: the issues are usually private,
-          # so this workflow neither resolves nor verifies them. A browse URL is
-          # unambiguous, so any project key is accepted there; bare keys are
-          # restricted to the team's projects to avoid false positives such as
-          # CUDA-12 or H200-8.
-          if printf '%s' "$PR_BODY" | grep -iE '(issues\.redhat\.com|redhat\.atlassian\.net)/browse/[A-Za-z][A-Za-z0-9]+-[0-9]+' >/dev/null; then
-            has_issue=true
-          fi
-
-          if printf '%s' "$PR_BODY" | grep -iE '\b(PSAP|RHAIRFE|INFERENG)-[0-9]+\b' >/dev/null; then
-            has_issue=true
-          fi
-
-          if [[ "$has_issue" == true ]]; then
-            echo "PR body references a tracking issue."
-          else
-            echo "PR body does not reference a tracking issue (yet)."
-          fi
-
-          echo "has_issue=$has_issue" >> "$GITHUB_OUTPUT"
-
-      # The check itself never fails: the gate signal lives in the
-      # 'tracking-issue' commit status, pending until an issue is referenced.
-      - name: Set the 'tracking-issue' commit status
+      - name: Amend the PR body if needed, and check it
         uses: actions/github-script@v9
         with:
           script: |
-            const hasIssue = '${{ steps.check.outputs.has_issue }}' === 'true';
+            const { owner, repo } = context.repo;
+            const prNumber = context.payload.pull_request.number;
+
+            const fetchBody = async () =>
+              ((await github.rest.pulls.get({
+                owner, repo, pull_number: prNumber,
+              })).data.body || "");
+
+            const TICKET_PLACEHOLDER = "Fix: TICKET-MISSING";
+            const READY_LINE = "- [ ] Ready to merge (author should tick this box to confirm their PR can be merged by the bot when ready)";
+
+            // The keyword and 'Fix:' forms must start their line (an optional
+            // list marker is accepted). The keyword takes an optional ':'
+            // ('Fix: #123') in addition to the plain form ('Fixes #123').
+            const ticketPatterns = [
+              /^[ \t]*[-*]?[ \t]*(fixes|closes|resolves|refs|part of|fix):?[ \t]+#[0-9]+/im,
+
+              /github\.com\/[^/\s]+\/[^/\s]+\/issues\/[0-9]+/i,
+
+              // Jira keys are a string match only: the issues are usually
+              // private, so this workflow neither resolves nor verifies them.
+              // A browse URL is unambiguous, so any project key is accepted
+              // there; bare keys are restricted to the team's projects to
+              // avoid false positives such as CUDA-12 or H200-8.
+              /(issues\.redhat\.com|redhat\.atlassian\.net)\/browse\/[A-Za-z][A-Za-z0-9]+-[0-9]+/i,
+              /\b(PSAP|RHAIRFE|INFERENG)-[0-9]+\b/i,
+            ];
+            // Skip values, case-insensitive: Fix: SKIP, SKIPPED, skip, skipped.
+            const skipPattern = /^[ \t]*[-*]?[ \t]*fix(es)?:[ \t]+skip(ped)?\b/im;
+            const placeholderPattern = /^[ \t]*[-*]?[ \t]*fix(es)?:[ \t]+ticket-missing[ \t]*$/im;
+
+            // Match the checklist item itself — a checkbox line — however
+            // worded around the fixed phrase (the author may write it
+            // themselves), so the line is never added twice. Prose mentioning
+            // 'ready to merge' must NOT match: it would suppress the
+            // unchecked item the author still needs to tick.
+            const readyLinePattern = /^[ \t]*[-*]?[ \t]*\[[ \t]*[ xX]?[ \t]*\][ \t]*ready to merge/im;
+            const readyCheckedPattern = /\[[ \t]*x[ \t]*\][ \t]*ready to merge/i;
+
+            // Compute the amended body and the gate flags from a single body
+            // snapshot.
+            function analyze(body) {
+              const hasTicket = ticketPatterns.some((re) => re.test(body));
+              const hasSkip = skipPattern.test(body);
+              const ticketOK = hasTicket || hasSkip;
+
+              let newBody = body;
+              const additions = [];
+              let removedPlaceholder = false;
+
+              if (!ticketOK && !placeholderPattern.test(body)) {
+                additions.push(TICKET_PLACEHOLDER);
+              }
+              if (!readyLinePattern.test(body)) {
+                additions.push(READY_LINE);
+              }
+
+              if (additions.length > 0) {
+                const base = body.replace(/\s+$/, "");
+                newBody = (base ? base + "\n\n" : "") + additions.join("\n") + "\n";
+              }
+
+              // Drop a placeholder once a ticket (or an explicit skip) is
+              // referenced: a satisfied 'missing' marker would be misleading.
+              if (ticketOK && placeholderPattern.test(newBody)) {
+                newBody = newBody
+                  .split("\n")
+                  .filter((line) => !placeholderPattern.test(line))
+                  .join("\n")
+                  .replace(/^\s+/, "")
+                  .replace(/\s*$/, "\n");
+                removedPlaceholder = true;
+              }
+
+              const readyOK = readyCheckedPattern.test(newBody);
+
+              const changes = [];
+              if (additions.length > 0) changes.push("added: " + additions.join(" | "));
+              if (removedPlaceholder) changes.push("removed the ticket placeholder");
+
+              return {newBody, ticketOK, hasSkip, readyOK, changes};
+            }
+
+            let body = await fetchBody();
+            let result = analyze(body);
+
+            // Optimistic concurrency: the update rewrites the whole body, and
+            // the GitHub API has no conditional update, so an author edit
+            // landing after the snapshot would be clobbered. Verify the
+            // snapshot is still current immediately before updating; on
+            // conflict re-analyze the fresh body and retry (bounded). If the
+            // body keeps changing, give up on amending it: the author's edit
+            // triggers a new 'edited' run that redoes the work. This narrows
+            // the race to the gap between the verification read and the
+            // write — it cannot eliminate it.
+            for (let attempt = 0; result.newBody !== body; attempt++) {
+              if (attempt >= 3) {
+                core.warning("PR description kept changing while updating it; leaving the body untouched.");
+                break;
+              }
+
+              const current = await fetchBody();
+              if (current !== body) {
+                body = current;
+                result = analyze(body);
+                continue;
+              }
+
+              core.info("Updating the PR description: " + result.changes.join(" | "));
+              await github.rest.pulls.update({
+                owner, repo, pull_number: prNumber, body: result.newBody,
+              });
+              break;
+            }
+
+            // The check itself never fails: the gate signals live in the
+            // 'tracking-issue' and 'ready-to-merge' commit statuses, pending
+            // until the PR author satisfies them.
+            await github.rest.repos.createCommitStatus({
+              owner, repo, sha: context.payload.pull_request.head.sha,
+              state: result.ticketOK ? 'success' : 'pending',
+              context: 'tracking-issue',
+              description: result.hasSkip
+                ? 'Tracking issue skipped by the author'
+                : result.ticketOK
+                  ? 'Tracking issue referenced'
+                  : 'Waiting for a tracking issue reference',
+            });
 
             await github.rest.repos.createCommitStatus({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              sha: context.payload.pull_request.head.sha,
-              state: hasIssue ? 'success' : 'pending',
-              context: 'tracking-issue',
-              description: hasIssue
-                ? 'Tracking issue referenced'
-                : 'Waiting for a tracking issue reference'
+              owner, repo, sha: context.payload.pull_request.head.sha,
+              state: result.readyOK ? 'success' : 'pending',
+              context: 'ready-to-merge',
+              description: result.readyOK
+                ? 'Author confirmed the PR is ready to merge'
+                : 'Waiting for the author to tick the ready-to-merge box',
             });
