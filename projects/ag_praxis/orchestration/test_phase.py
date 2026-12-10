@@ -26,15 +26,6 @@ def test():
     return run_and_postprocess(do_test_praxis)
 
 
-def _configure_matrix_visualization(matrix_config: dict) -> None:
-    """Populate caliper plugin_settings from matrix visualization config."""
-    viz = matrix_config.get("visualization", {})
-    if not viz:
-        return
-
-    config.project.set_config("caliper.postprocess.visualize.plugin_settings", dict(viz))
-
-
 def _resolve_benchmark_config(benchmark_key: str) -> dict:
     """Resolve a benchmark config by key, merging workload defaults."""
     import copy
@@ -1076,12 +1067,6 @@ def do_test_praxis():
     simulator_combos = compute_matrix(simulator_config)
     workload_combos = compute_matrix(workload_config)
     deployment_combos = compute_matrix(deployment_config)
-
-    matrix_enabled = any(
-        level.get("dimensions") for level in (simulator_config, workload_config, deployment_config)
-    )
-    if matrix_enabled:
-        _configure_matrix_visualization(matrix_cfg)
 
     primary_exc = None
     completed_endpoints = []
