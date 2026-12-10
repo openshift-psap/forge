@@ -46,7 +46,3 @@ matrix_benchmarking:
   workload_level:
     labels: {}
     dimensions: {}
-
-  visualization:
-    legend_keys: {}
-    group_keys: null

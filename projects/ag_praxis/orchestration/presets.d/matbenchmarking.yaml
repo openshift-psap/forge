@@ -11,7 +11,7 @@ payload_size:
     test.payload: [1-XS, 2-M, 3-L, 4-XL]
   test.matrix_benchmarking.workload_level.labels:
     test.payload: payload
-  test.matrix_benchmarking.visualization:
+  caliper.postprocess.visualize.plugin_settings:
     legend_keys: [payload]
     group_keys: []
 
@@ -32,7 +32,7 @@ extproc_max_requests:
 
   test.matrix_benchmarking.deployment_level.labels:
     platform.praxis.extproc_max_requests: max_requests
-  test.matrix_benchmarking.visualization:
+  caliper.postprocess.visualize.plugin_settings:
     legend_keys: [max_requests]
     group_keys: []
 
@@ -56,7 +56,7 @@ auth_timeout:
   test.matrix_benchmarking.deployment_level.labels:
     platform.praxis.auth_timeout: auth_timeout
     platform.praxis.extproc_max_requests: max_requests
-  test.matrix_benchmarking.visualization:
+  caliper.postprocess.visualize.plugin_settings:
     legend_keys: [auth_timeout]
     group_keys: [max_requests]
 
@@ -80,7 +80,7 @@ sim_inter_token_latency:
 
   test.matrix_benchmarking.deployment_level.labels:
     platform.sim.inter_token_latency: itl
-  test.matrix_benchmarking.visualization:
+  caliper.postprocess.visualize.plugin_settings:
     legend_keys: [itl]
     group_keys: []
 
@@ -99,7 +99,7 @@ cutoff_level:
     platform.praxis.extproc_max_requests: [256, 512, 1024]
   test.matrix_benchmarking.deployment_level.labels:
     platform.praxis.extproc_max_requests: max_requests
-  test.matrix_benchmarking.visualization:
+  caliper.postprocess.visualize.plugin_settings:
     legend_keys: [max_requests]
     group_keys: []
 
@@ -127,7 +127,7 @@ auth_study:
 
   test.matrix_benchmarking.deployment_level.labels:
     presets: scenario
-  test.matrix_benchmarking.visualization:
+  caliper.postprocess.visualize.plugin_settings:
     legend_keys: [scenario]
     group_keys: []
 
@@ -144,6 +144,6 @@ cutoff_level2:
   test.matrix_benchmarking.deployment_level.dimensions:
     platform.praxis.extproc_max_requests: [256, 512, 1024]
 
-  test.matrix_benchmarking.visualization:
+  caliper.postprocess.visualize.plugin_settings:
     legend_keys: [extproc_max_requests]
     group_keys: []
