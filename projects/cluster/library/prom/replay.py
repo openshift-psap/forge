@@ -14,6 +14,9 @@ from pathlib import Path
 import yaml
 
 from projects.cluster.library.prom import metrics as prom_metrics
+from projects.cluster.toolbox.capture_prometheus_db.public import (
+    copy_openmetrics_with_quoted_labels,
+)
 from projects.core.library import config
 
 logger = logging.getLogger(__name__)
@@ -30,16 +33,21 @@ def find_prom_dbs(test_dir: Path) -> list[Path]:
 def _find_existing_capture_dirs(artifacts_dir: Path) -> dict[str, Path]:
     """Map group names to their existing capture directories.
 
-    Scans for directories matching ``*__capture_prometheus_metrics_*``
-    and extracts the group name from the suffix.
+    Searches for the task-framework metadata file (``_meta/metadata.yaml``)
+    and keeps the parent directories that are Prometheus captures, extracting
+    the group name from the directory suffix.
+
+    Anchoring the search on the metadata file matters because post-processing
+    report outputs reuse the capture directory name
+    (``reports/.../prometheus_metrics/<capture_dir_name>``) while only holding
+    plots: they never contain a ``_meta/metadata.yaml``.
     """
     result: dict[str, Path] = {}
-    for d in artifacts_dir.rglob("*__capture_prometheus_metrics_*"):
-        if not d.is_dir():
-            continue
-        parts = d.name.split("__capture_prometheus_metrics_", 1)
+    for metadata_path in artifacts_dir.rglob("_meta/metadata.yaml"):
+        capture_dir = metadata_path.parent.parent
+        parts = capture_dir.name.split("__capture_prometheus_metrics_", 1)
         if len(parts) == 2:
-            result[parts[1]] = d
+            result[parts[1]] = capture_dir
     return result
 
 
@@ -62,25 +70,27 @@ def _read_saved_variables(capture_dir: Path) -> dict[str, str]:
 
 
 def _decompress_openmetrics(gz_path: Path, output_path: Path) -> None:
-    """Decompress an open_metrics.gz file."""
+    """Decompress a dump, quoting label names emitted verbatim by older promtool."""
     with gzip.open(gz_path, "rb") as f_in, output_path.open("wb") as f_out:
-        shutil.copyfileobj(f_in, f_out)
+        copy_openmetrics_with_quoted_labels(f_in, f_out)
 
 
 def _import_to_tsdb(openmetrics_path: Path, tsdb_dir: Path) -> None:
     """Import an OpenMetrics text file into a Prometheus TSDB."""
-    result = subprocess.run(
-        [
-            "promtool",
-            "tsdb",
-            "create-blocks-from",
-            "openmetrics",
-            str(openmetrics_path),
-            str(tsdb_dir),
-        ],
-        capture_output=True,
-        text=True,
-    )
+    cmd = [
+        "promtool",
+        "tsdb",
+        "create-blocks-from",
+        "openmetrics",
+        str(openmetrics_path),
+        str(tsdb_dir),
+    ]
+    logger.info("Running: %s", " ".join(cmd))
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.stdout:
+        logger.info("promtool stdout:\n%s", result.stdout.rstrip())
+    if result.stderr:
+        logger.info("promtool stderr:\n%s", result.stderr.rstrip())
     if result.returncode != 0:
         raise RuntimeError(f"promtool tsdb create-blocks-from failed: {result.stderr}")
     logger.info("Imported OpenMetrics data into TSDB at %s", tsdb_dir)

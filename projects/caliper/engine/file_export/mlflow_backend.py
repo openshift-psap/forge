@@ -5,15 +5,27 @@ from __future__ import annotations
 import logging
 import subprocess
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from projects.caliper.engine.tracing.ingest import TraceExportContext as _TraceExportContext
 
 from projects.caliper.engine.constants import LEGACY_METADATA_FILE, METADATA_FILE
 from projects.caliper.engine.file_export.file_stats import describe_files
-from projects.caliper.engine.file_export.mlflow_secrets import (
+from projects.caliper.engine.file_export.timefmt import format_duration, format_time
+from projects.caliper.engine.mlflow_connection import (
     assert_tracking_uri_has_no_userinfo,
-    mlflow_connection_env,
+    mlflow_tracking_context,
+    resolve_mlflow_tracking_uri,
+)
+from projects.caliper.engine.tracing.child_runs import (
+    ChildRunDestination,
+    child_run_key,
+    read_child_run_map,
+    write_child_run_map,
 )
 from projects.core.library import env
 
@@ -39,7 +51,12 @@ def _mlflow_artifact_subdir(artifact_root: Path, file_path: Path) -> str | None:
 
 
 def _mlflow_ui_links(
-    tracking_uri: str, experiment_id: str, run_id: str, workspace: str | None = None
+    tracking_uri: str,
+    experiment_id: str,
+    run_id: str,
+    workspace: str | None = None,
+    *,
+    show_artifacts: bool = True,
 ) -> tuple[str | None, str | None]:
     """Hash-based MLflow UI URLs (http/https tracking servers only)."""
     base = tracking_uri.rstrip("/")
@@ -48,7 +65,8 @@ def _mlflow_ui_links(
     eid = str(experiment_id)
     rid = str(run_id)
     qs = f"?workspace={workspace}" if workspace else ""
-    run_url = f"{base}/#/experiments/{eid}/runs/{rid}/artifacts{qs}"
+    tab = "/artifacts" if show_artifacts else ""
+    run_url = f"{base}/#/experiments/{eid}/runs/{rid}{tab}{qs}"
     exp_url = f"{base}/#/experiments/{eid}{qs}"
     return run_url, exp_url
 
@@ -77,6 +95,8 @@ def _capture_mlflow_run_metadata(tracking_uri: str, workspace: str | None = None
         "experiment_name": experiment_name,
         "tracking_uri": tracking_uri,
     }
+    if workspace is not None:
+        out["workspace"] = workspace
     if run_url:
         out["run_url"] = run_url
     if exp_url:
@@ -361,6 +381,7 @@ def log_artifacts(
     upload_workers: int = 10,
     run_metadata: dict[str, Any] | None = None,
     workspace: str | None = None,
+    trace_export: _TraceExportContext | None = None,
 ) -> tuple[str, dict[str, Any] | None, bool]:
     try:
         import mlflow
@@ -392,8 +413,10 @@ def log_artifacts(
             mlflow.set_experiment(experiment)
         file_paths = [p for p in paths if p.is_file()]
         workers = _parallel_workers(upload_workers, len(file_paths))
+        upload_started = time.monotonic()
         logger.info(
-            "MLflow upload starting: %s, workers=%d, experiment=%s",
+            "MLflow upload starting at %s: %s, workers=%d, experiment=%s",
+            format_time(),
             describe_files(file_paths),
             workers,
             experiment or "default",
@@ -455,18 +478,102 @@ def log_artifacts(
             tu = mlflow.get_tracking_uri() or ""
             meta = _capture_mlflow_run_metadata(tu, workspace=workspace)
 
+            trace_report = _ingest_trace_bundles(
+                artifact_root=artifact_root,
+                trace_export=trace_export,
+                tracking_uri=uri or mlflow.get_tracking_uri() or "",
+                experiment_id=str(mlflow.active_run().info.experiment_id),
+                workspace=workspace or "",
+                connection=connection,
+                child_run_map={},
+                default_run_id=rid,
+                verbose=verbose,
+            )
+            if trace_report is not None:
+                meta["trace_export"] = trace_report.to_dict()
+                if trace_report.failed:
+                    partial_failure.append("native trace export")
+
         if partial_failure:
-            logger.info(f"MLflow upload partially failed ({mlflow.get_tracking_uri()})")
+            logger.info(
+                f"MLflow upload partially failed at {format_time()} "
+                f"in {format_duration(time.monotonic() - upload_started)} ({mlflow.get_tracking_uri()})"
+            )
         else:
-            logger.info(f"MLflow upload finished ({mlflow.get_tracking_uri()})")
+            logger.info(
+                f"MLflow upload finished at {format_time()} "
+                f"in {format_duration(time.monotonic() - upload_started)} ({mlflow.get_tracking_uri()})"
+            )
 
         return f"mlflow:{mlflow.get_tracking_uri()}", meta, any(partial_failure)
 
     if connection is not None:
-        with mlflow_connection_env(connection):
-            return _run(tracking_uri or connection.get("tracking_uri"))
+        uri = resolve_mlflow_tracking_uri(connection, tracking_uri)
+        with mlflow_tracking_context({**connection, "tracking_uri": uri}, workspace=workspace):
+            return _run(uri)
 
     return _run(tracking_uri)
+
+
+def _ingest_trace_bundles(
+    *,
+    artifact_root: Path,
+    trace_export: Any,
+    tracking_uri: str,
+    experiment_id: str,
+    workspace: str,
+    connection: dict[str, Any] | None,
+    child_run_map: dict[str, dict[str, str]],
+    default_run_id: str,
+    verbose: bool,
+):
+    """Ingest discovered trace bundles, resolving each to its owning run.
+
+    ``tracking_uri`` and ``connection`` are passed by the caller that resolved
+    the export destination, so the context carries only the enabled flag and
+    cannot send a request to a stale or relative URL.
+
+    Returns an ingestion report dict, or ``None`` when tracing export is
+    disabled. Native ingestion is independent of artifact upload and never
+    downgrades a requested export to artifact-only success.
+    """
+    if trace_export is None:
+        return None
+
+    from projects.caliper.engine.tracing.ingest import ingest_trace_bundles
+
+    def _resolve(test_dir: Path) -> str | None:
+        from projects.caliper.engine.tracing.child_runs import child_run_key
+
+        try:
+            key = child_run_key(test_dir, artifact_root)
+        except ValueError:
+            return default_run_id
+        entry = child_run_map.get(key)
+        if entry:
+            return entry["run_id"]
+        # A single-run export has no child map entry; fall back to the run that
+        # received the artifacts.
+        if not child_run_map:
+            return default_run_id
+        return None
+
+    report = ingest_trace_bundles(
+        artifact_root=artifact_root,
+        tracking_uri=tracking_uri,
+        experiment_id=experiment_id,
+        workspace=workspace,
+        connection=connection,
+        resolve_run_id=_resolve,
+        receipt_dir=trace_export.receipt_dir,
+        reporter=(logger.info if verbose else None),
+    )
+    if report.failed:
+        # Surface failures without aborting the artifact upload that already
+        # completed; the caller aggregates failure status.
+        for failure in report.failures:
+            logger.error("Native trace export failed: %s", failure)
+    return report
 
 
 def _load_json_file(path: Path) -> dict[str, Any]:
@@ -595,13 +702,18 @@ def log_multi_run_artifacts(
     run_metadata: dict[str, Any] | None = None,
     workspace: str | None = None,
     child_run_names: dict[Path, str] | None = None,
+    trace_export: _TraceExportContext | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     """Create a parent MLflow run with all artifacts and nested child runs per test directory.
 
-    The parent run receives every artifact.  Each child run receives only the
-    files that live under its own ``run_dir`` subtree, so artifacts are never
-    duplicated across children.
+    The parent run receives the artifact tree. Each child run records its test
+    metrics, parameters, and run metadata, plus a README pointing to the parent.
     If ``child_run_names`` is provided, those names are used instead of ``run_dir.name``.
+
+    Child run identity is persisted per test directory at the artifact root so a
+    repeated export resumes the existing child instead of creating a new one. The
+    mapping is written as each child is resolved, before native trace ingestion
+    begins, so an interrupted export can still recover ownership.
     """
     try:
         import mlflow
@@ -635,8 +747,10 @@ def log_multi_run_artifacts(
         file_paths = [p for p in all_artifact_paths if p.is_file()]
         effective_meta = merge_run_metadata_with_git_source(artifact_root, run_metadata)
 
+        upload_started = time.monotonic()
         logger.info(
-            "MLflow multi-run upload starting: %s, %d test run(s), experiment=%s",
+            "MLflow multi-run upload starting at %s: %s, %d test run(s), experiment=%s",
+            format_time(),
             describe_files(file_paths),
             len(run_dirs),
             experiment or "default",
@@ -677,18 +791,47 @@ def log_multi_run_artifacts(
             if parent_url:
                 logger.info("Parent run: %s", parent_url)
 
+            child_destination = ChildRunDestination(
+                tracking_uri=tu,
+                experiment_id=eid,
+                parent_run_id=parent_rid,
+            )
+            existing_children = read_child_run_map(artifact_root, destination=child_destination)
+
             for run_dir in sorted(run_dirs):
                 child_name = (
                     child_run_names.get(run_dir, run_dir.name) if child_run_names else run_dir.name
                 )
 
-                resolved_run_dir = run_dir.resolve()
-                child_files = [
-                    p for p in file_paths if p.resolve().is_relative_to(resolved_run_dir)
-                ]
+                run_key = child_run_key(run_dir, artifact_root)
+                prior = existing_children.get(run_key)
+                if prior:
+                    # Resume the previously created child run instead of
+                    # creating a duplicate on repeated export.
+                    start_kw_child: dict[str, Any] = {
+                        "run_id": prior["run_id"],
+                        "nested": True,
+                    }
+                    if verbose:
+                        logger.info("  Resuming child run %s (%s)", child_name, prior["run_id"])
+                else:
+                    start_kw_child = {"run_name": child_name, "nested": True}
 
-                with mlflow.start_run(run_name=child_name, nested=True):
+                with mlflow.start_run(**start_kw_child):
                     child_rid = mlflow.active_run().info.run_id
+                    if prior and child_name:
+                        mlflow.set_tag("mlflow.runName", child_name)
+
+                    # Persist the resolved identity immediately so native trace
+                    # ingestion (which runs after this function) and any resume
+                    # always target the same run.
+                    existing_children[run_key] = {
+                        "run_id": child_rid,
+                        "run_name": child_name,
+                    }
+                    write_child_run_map(
+                        artifact_root, existing_children, destination=child_destination
+                    )
 
                     mf = run_dir / metrics_file
                     if mf.is_file():
@@ -712,23 +855,20 @@ def log_multi_run_artifacts(
 
                     _apply_run_metadata(effective_meta)
 
-                    _upload_mlflow_files_parallel(
-                        client=client,
-                        run_id=child_rid,
-                        file_paths=child_files,
-                        artifact_root=artifact_root,
-                        upload_workers=upload_workers,
-                        verbose=verbose,
+                    workload_path = run_dir.resolve().relative_to(artifact_root.resolve())
+                    readme = (
+                        "This child run records metrics, parameters, and tags for this workload.\n"
+                        "Workload artifacts are stored on the parent run.\n\n"
+                        f"Parent run ID: {parent_rid}\n"
+                        f"Workload directory: {workload_path.as_posix()}\n"
                     )
+                    if parent_url:
+                        readme += f"Parent artifacts: {parent_url}\n"
+                    client.log_text(child_rid, readme, "README.txt")
 
-                    if verbose:
-                        logger.info(
-                            "  Child run %s: %d artifact(s) (of %d total)",
-                            child_name,
-                            len(child_files),
-                            len(file_paths),
-                        )
-                    child_url, _ = _mlflow_ui_links(tu, eid, child_rid, workspace=workspace)
+                    child_url, _ = _mlflow_ui_links(
+                        tu, eid, child_rid, workspace=workspace, show_artifacts=False
+                    )
                     if child_url:
                         logger.info("  Child run %s: %s", child_name, child_url)
 
@@ -740,22 +880,42 @@ def log_multi_run_artifacts(
                         child_entry["run_url"] = child_url
                     child_runs_meta.append(child_entry)
 
+            trace_report = _ingest_trace_bundles(
+                artifact_root=artifact_root,
+                trace_export=trace_export,
+                tracking_uri=uri or mlflow.get_tracking_uri() or "",
+                experiment_id=eid,
+                workspace=workspace or "",
+                connection=connection,
+                child_run_map=read_child_run_map(artifact_root, destination=child_destination),
+                default_run_id=parent_rid,
+                verbose=verbose,
+            )
+
             parent_meta = _capture_mlflow_run_metadata(tu, workspace=workspace)
             if child_runs_meta:
                 parent_meta["child_runs"] = child_runs_meta
             if all_curve_errors:
                 parent_meta["curve_errors"] = all_curve_errors
+            if trace_report is not None:
+                parent_meta["trace_export"] = trace_report.to_dict()
 
         # Log any curve errors as warnings instead of failing
         for error in all_curve_errors:
             logger.warning("MLflow curve metric error: %s", error)
 
-        logger.info("MLflow multi-run upload finished (%s)", mlflow.get_tracking_uri())
+        logger.info(
+            "MLflow multi-run upload finished at %s in %s (%s)",
+            format_time(),
+            format_duration(time.monotonic() - upload_started),
+            mlflow.get_tracking_uri(),
+        )
         return f"mlflow:{mlflow.get_tracking_uri()}", parent_meta
 
     if connection is not None:
-        with mlflow_connection_env(connection):
-            return _run(tracking_uri or connection.get("tracking_uri"))
+        uri = resolve_mlflow_tracking_uri(connection, tracking_uri)
+        with mlflow_tracking_context({**connection, "tracking_uri": uri}, workspace=workspace):
+            return _run(uri)
     return _run(tracking_uri)
 
 
@@ -765,6 +925,7 @@ def update_artifacts(
     files: dict[Path, str | None] | list[Path],
     tracking_uri: str | None = None,
     connection: dict[str, Any] | None = None,
+    workspace: str | None = None,
 ) -> None:
     """Re-upload multiple files to an existing MLflow run, replacing previous copies.
 
@@ -774,6 +935,7 @@ def update_artifacts(
                or a list of file paths (all uploaded to root)
         tracking_uri: MLflow tracking URI
         connection: MLflow connection configuration
+        workspace: Workspace containing the run
 
     Intended to be called after all post-export work (notifications, etc.) completes,
     so uploaded files contain the full session output.
@@ -792,26 +954,20 @@ def update_artifacts(
         files_dict = files
 
     def _upload(uri: str | None) -> None:
-        import os
-
-        if uri:
-            assert_tracking_uri_has_no_userinfo(uri)
-            mlflow.set_tracking_uri(uri)
-
-        os.environ["MLFLOW_TRACKING_INSECURE_TLS"] = "true"
-
         for handler in logging.getLogger().handlers:
             handler.flush()
 
-        client = mlflow.tracking.MlflowClient()
-
-        # Upload each file to its specified artifact path
+        client = mlflow.tracking.MlflowClient(tracking_uri=uri)
         for file_path, artifact_path in files_dict.items():
             if file_path.exists():
                 client.log_artifact(run_id, str(file_path), artifact_path=artifact_path)
 
-    if connection is not None:
-        with mlflow_connection_env(connection):
-            _upload(tracking_uri or connection.get("tracking_uri"))
+    uri = resolve_mlflow_tracking_uri(connection or {}, tracking_uri)
+    if connection is not None or workspace is not None:
+        resolved_connection = (
+            {**connection, "tracking_uri": uri} if connection is not None else None
+        )
+        with mlflow_tracking_context(resolved_connection, workspace=workspace):
+            _upload(uri)
     else:
-        _upload(tracking_uri)
+        _upload(uri)

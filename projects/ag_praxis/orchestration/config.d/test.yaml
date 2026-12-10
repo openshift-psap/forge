@@ -10,17 +10,38 @@ skip_cleanup: false
 skip_prepare: false
 skip_finalizers: false
 
+# Benchmark the endpoints of an already-deployed sim/MaaS setup without
+# touching the deployment: no sim (re)deployment, no praxis toggle, no model
+# (re-)registration, no cleanup. The sim LLMInferenceServices, the gateway
+# namespace registration and the MaaS subscription must already exist (e.g.
+# from a `cli.py deploy` run, which keeps them). The gateway state is
+# benchmarked as-is: the praxis knobs (extproc_max_requests, auth_timeout,
+# auth_cache_ttl, ...) are NOT enforced.
+# Implies skip_cleanup. Client-side pods are still created (API key, smoke
+# test, guidellm Jobs).
+reuse_deployment: false
+
 endpoints:
 - svc
-- maas/ipp
+- gw
 - maas/praxis
+# - maas/default
+# - maas/ipp
 
-matrices:
-  guidellm:
-    enabled: false
-    labels:
-      test.payload: payload
-      test.sweep: sweep
-    dimensions:
-      test.payload: [XS, default, L, XL]
-      test.sweep: [small]
+
+matrix_benchmarking:
+  simulator_level:
+    labels: {}
+    dimensions: {}
+
+  deployment_level:
+    labels: {}
+    dimensions: {}
+
+  workload_level:
+    labels: {}
+    dimensions: {}
+
+  visualization:
+    legend_keys: {}
+    group_keys: null

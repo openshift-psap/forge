@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
+from yaml import safe_dump
 
 from projects.caliper.engine.constants import LEGACY_METADATA_FILE, METADATA_FILE
 from projects.caliper.orchestration.caliper_invocation import (
@@ -49,7 +50,7 @@ from projects.caliper.orchestration.step_logging import (
 )
 
 # Import step result dataclasses
-from projects.caliper.public import (
+from projects.caliper.public.postprocess_models import (
     AiDataStepResult,
     BaseStepResult,
     CsvExportStepResult,
@@ -58,6 +59,7 @@ from projects.caliper.public import (
     ParseStepResult,
     S3StepResult,
     StepStatus,
+    TraceReportsStepResult,
     VisualizeStepResult,
 )
 from projects.core.library import env
@@ -66,6 +68,35 @@ logger = logging.getLogger(__name__)
 
 # Postprocess status filename constant
 POSTPROCESS_STATUS_FILENAME = "postprocess_status.yaml"
+
+# Trace reports go beside the visualize reports, one folder per test node.
+TRACE_REPORTS_DIRNAME = "reports"
+TRACE_REPORT_SOURCE = "tracing"
+
+# Artifact file holding the /var PR directive that reproduces the visualization
+# plugin settings, and the config key it overrides.
+VISUALIZATION_VAR_FILENAME = "caliper_visualization_var.txt"
+VISUALIZATION_PLUGIN_SETTINGS_KEY = "caliper.postprocess.visualize.plugin_settings"
+
+
+def _write_visualization_var_directive(plugin_settings: dict[str, Any] | None) -> None:
+    """Write the ``/var`` PR directive that reproduces the visualization plugin settings.
+
+    The directive is saved to the current artifact directory right before the
+    caliper visualization runs, so a later re-run or replot can be reconfigured
+    by copy-pasting it into a PR comment. Single-line flow-style YAML is used
+    because the /var directive parser processes PR comments line by line.
+    """
+    if not plugin_settings:
+        return
+
+    var_value = safe_dump(dict(plugin_settings), default_flow_style=True).strip()
+    var_line = f"/var {VISUALIZATION_PLUGIN_SETTINGS_KEY}: {var_value}\n"
+
+    var_path = Path(env.ARTIFACT_DIR) / VISUALIZATION_VAR_FILENAME
+    var_path.parent.mkdir(parents=True, exist_ok=True)
+    var_path.write_text(var_line, encoding="utf-8")
+    logger.info("Saved caliper visualization /var directive to %s", var_path)
 
 
 def _make_path_relative_to_base(file_path: str | Path, base_dir: Path) -> str:
@@ -542,6 +573,7 @@ class CaliperPostprocessOrchestrator:
         self.s3_import_failed = None
         self.analyze_failed = None
         self.s3_export_failed = None
+        self.trace_reports_failed = None
 
         # Configuration
         try:
@@ -587,6 +619,7 @@ class CaliperPostprocessOrchestrator:
                     s3_import_failed=False,
                     analyze_failed=False,
                     s3_export_failed=False,
+                    trace_reports_failed=False,
                     has_regression=False,
                     has_improvement=False,
                 ),
@@ -609,6 +642,7 @@ class CaliperPostprocessOrchestrator:
                     s3_import_failed=False,
                     analyze_failed=False,
                     s3_export_failed=False,
+                    trace_reports_failed=False,
                     has_regression=False,
                     has_improvement=False,
                 ),
@@ -633,6 +667,11 @@ class CaliperPostprocessOrchestrator:
                 f"After KPI/AI steps: artifacts_to_kpis_failed={self.artifacts_to_kpis_failed}, ai_data_failed={self.ai_data_failed}"
             )
             logger.info("All postprocessing steps completed")
+
+        # Trace reports read only the retained trace bundles, not the parse
+        # output, so they also run when parse failed.
+        self._run_trace_reports_step()
+        logger.info(f"After trace reports step: trace_reports_failed={self.trace_reports_failed}")
 
         # Compute final status and build result
         final_status = self._compute_final_status()
@@ -894,6 +933,8 @@ class CaliperPostprocessOrchestrator:
                 output_dir=output_dir,
                 use_cache=not self.config.parse.no_cache,
             )
+
+            _write_visualization_var_directive(self.config.visualize.plugin_settings)
 
             # Execute command using generic function
             result, status_data, log_file = _execute_caliper_command(
@@ -1508,6 +1549,7 @@ class CaliperPostprocessOrchestrator:
         logger.info(f"  s3_import_failed: {self.s3_import_failed}")
         logger.info(f"  analyze_failed: {self.analyze_failed}")
         logger.info(f"  s3_export_failed: {self.s3_export_failed}")
+        logger.info(f"  trace_reports_failed: {self.trace_reports_failed}")
 
         final_status = compute_final_postprocess_status(
             test_outcome=self.test_outcome,
@@ -1518,6 +1560,7 @@ class CaliperPostprocessOrchestrator:
             s3_import_failed=self.s3_import_failed,
             analyze_failed=self.analyze_failed,
             s3_export_failed=self.s3_export_failed,
+            trace_reports_failed=self.trace_reports_failed,
             has_regression=False,
             has_improvement=False,
         )
@@ -1529,8 +1572,8 @@ class CaliperPostprocessOrchestrator:
         """Generate HTML reports."""
 
         # Import here to avoid circular imports
+        from projects.caliper.orchestration.reports_index import generate_caliper_reports_index
         from projects.core.library.postprocess import generate_postprocess_status_report
-        from projects.core.library.reports_index import generate_caliper_reports_index
 
         try:
             generate_caliper_reports_index(result, self.output_dir, "reports_index.html")
@@ -1542,10 +1585,97 @@ class CaliperPostprocessOrchestrator:
         except Exception as e:
             logger.warning("Failed to generate postprocessing status report: %s", e)
 
+    def _run_trace_reports_step(self) -> None:
+        """Generate the trace reports and record the step outcome.
+
+        Independent of parse/visualize, so a report fix (or a replot) needs
+        neither a running collector nor a repeated benchmark. A failure is
+        notified and fails the postprocessing, but does not stop it. Without a
+        trace bundle, no step is recorded.
+        """
+        try:
+            generated = self._generate_trace_reports()
+        except Exception:
+            from projects.core.library import ci
+
+            # Do not include raw exception text: it can originate in trace data.
+            message = "Trace report generation failed; retained bundles can be replayed."
+            logger.error(message)
+            ci.add_notification_file("tracing-report-failed", message)
+            self._add_step(
+                "trace_reports",
+                TraceReportsStepResult(
+                    status=StepStatus.FAILED, completed_at=time.time(), error=message
+                ),
+            )
+            self.trace_reports_failed = True
+            return
+
+        if generated:
+            self.trace_reports_failed = False
+
+    def _generate_trace_reports(self) -> int:
+        """Generate a shared trace report for every discovered bundle.
+
+        Reads only the retained, sanitized bundles under the artifact tree and
+        writes the reports in the postprocessing directory, beside the visualize
+        reports: ``reports/<test node>/tracing/``. The test directories are not
+        modified. Never imports a project adapter, so it works for any project
+        that produced a valid bundle. Returns the number of reports generated.
+        """
+        from projects.caliper.engine.tracing import bundle as bundle_mod
+        from projects.caliper.postprocess.helpers import tracing_report
+
+        # Bundles live under the Caliper artifact tree, not the postprocessing
+        # output directory (env.ARTIFACT_DIR is NNN__postprocessing here), so
+        # scan the resolved artifacts directory.
+        bundles = bundle_mod.discover_bundles(self.artifacts_dir)
+        if not bundles:
+            logger.info("No trace bundles under %s; no trace report generated", self.artifacts_dir)
+            return 0
+
+        reports_dir = self.output_dir / TRACE_REPORTS_DIRNAME
+        output_files = []
+        for bundle in bundles:
+            scope = self._trace_report_scope(bundle.test_dir)
+            scope_dir = Path() if scope == "global" else Path(scope)
+            written = tracing_report.write_report(bundle, reports_dir / scope_dir / "tracing")
+            for path in written.values():
+                logger.info("Generated trace report for %s: %s", scope, path)
+            output_files.append(
+                {
+                    "path": str(written["html"].relative_to(reports_dir)),
+                    "title": "Trace distribution",
+                    "scope": scope,
+                    "source": TRACE_REPORT_SOURCE,
+                }
+            )
+
+        try:
+            relative_reports_dir = str(reports_dir.relative_to(env.ARTIFACT_DIR))
+        except ValueError:
+            relative_reports_dir = str(reports_dir)
+        self._add_step(
+            "trace_reports",
+            TraceReportsStepResult(
+                status=StepStatus.SUCCESS,
+                completed_at=time.time(),
+                output_files=output_files,
+                output_dir=relative_reports_dir,
+                generated_files=len(output_files),
+            ),
+        )
+        return len(output_files)
+
+    def _trace_report_scope(self, test_dir: Path) -> str:
+        """Name a test node the way the visualize reports do ("global" at the root)."""
+        relative = test_dir.resolve().relative_to(Path(self.artifacts_dir).resolve())
+        return relative.as_posix() if relative.parts else "global"
+
     def _save_postprocess_status_yaml(self, result: dict[str, Any]) -> None:
         """Save postprocess status as YAML for GitHub notifications."""
         try:
-            from projects.caliper.public import (
+            from projects.caliper.public.postprocess_models import (
                 PostprocessStatus,
                 save_postprocess_status_yaml,
             )

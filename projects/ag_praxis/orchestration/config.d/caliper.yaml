@@ -43,6 +43,44 @@ postprocess:
     reports: []
     report_group: comprehensive
     visualize_config: projects/ag_praxis/postprocess/ag_praxis/visualize-groups.yaml
+    plugin_settings:
+      group_keys: [guidellm_loadshape]
+      legend_keys: [endpoint]
+      # Red-flag thresholds for the test status report (report_test_status).
+      # Values mirror DEFAULT_STATUS_THRESHOLDS in
+      # projects/caliper/postprocess/prometheus/status.py — only override what
+      # this test needs to tune.
+      test_status_thresholds:
+        error_rate_warn: 0.001 # guidellm: fraction of requests
+        error_rate_red: 0.01
+        ttft_p95_warn: null # seconds; null = informational only
+        ttft_p95_red: null
+        tpot_p95_warn: null
+        tpot_p95_red: null
+        apiserver_5xx_rate_warn: 0.0 # req/s, mean over the capture window
+        apiserver_5xx_rate_red: 1.0
+        apiserver_inflight_warn: 200
+        apiserver_inflight_red: 500
+        control_plane_cpu_warn: 0.70 # fraction of capacity
+        control_plane_cpu_red: 0.90
+        node_cpu_warn: 0.80
+        node_cpu_red: 0.90
+        node_memory_warn: 0.85
+        node_memory_red: 0.95
+        pod_cpu_limit_warn: 0.80 # fraction of the pod limit
+        pod_cpu_limit_red: 0.90
+        pod_memory_limit_warn: 0.80
+        pod_memory_limit_red: 0.90
+        istio_5xx_ratio_warn: 0.001
+        istio_5xx_ratio_red: 0.01
+        kuadrant_error_rate_warn: null
+        kuadrant_error_rate_red: 0.0
+        shim_reload_failure_warn: null
+        shim_reload_failure_red: 0.0
+        flowcontrol_rejected_warn: null
+        flowcontrol_rejected_red: 0.0
+        authorino_cpu_warn: 2.0 # cores per pod (no limits captured)
+        authorino_cpu_red: 4.0
 
   kpi:
     enabled: true

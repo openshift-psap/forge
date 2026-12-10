@@ -28,41 +28,37 @@ from projects.core.notifications.caliper_slack import (
     interesting_results,
     load_analyze_report,
 )
-from projects.core.notifications.provider import NotificationContext
+from projects.core.notifications.helpers import read_test_duration
+from projects.core.notifications.provider import (
+    FINISH_REASON_COMPLETED,
+    FINISH_REASON_COMPLETED_WITH_CENSORING,
+    NotificationContext,
+)
+
+
+def _result_row(row: dict, verdict: str) -> dict:
+    """Build a result row in the current nested analyze-engine format."""
+    return {
+        "kpi_id": row["kpi_id"],
+        "labels": row.get("labels", {"num_servers": "1", "users": "16", "target": "gateway"}),
+        "current_value": {"value": row["current"], "comparison_keys": {}},
+        "higher_is_better": row.get("higher_is_better", True),
+        "verdict": verdict,
+        "baseline_values": {"mcp_gateway_version=0.6.2": row["baseline"]},
+        "details": {
+            "algorithm": "SCALAR_RELATIVE_CHANGE",
+            "baseline_mean": row["baseline"],
+            "relative_change": row["pct"] / 100.0,
+        },
+    }
 
 
 def _report(*, regressions: list[dict] | None = None, improvements: list[dict] | None = None):
     results = []
     for row in regressions or []:
-        results.append(
-            {
-                "kpi_id": row["kpi_id"],
-                "labels": row.get(
-                    "labels", {"num_servers": "1", "users": "16", "target": "gateway"}
-                ),
-                "current_value": row["current"],
-                "baseline_mean": row["baseline"],
-                "relative_change_pct": row["pct"],
-                "higher_is_better": row.get("higher_is_better", True),
-                "verdict": "REGRESSION",
-                "baseline_values": {"mcp_gateway_version=0.6.2": row["baseline"]},
-            }
-        )
+        results.append(_result_row(row, "REGRESSION"))
     for row in improvements or []:
-        results.append(
-            {
-                "kpi_id": row["kpi_id"],
-                "labels": row.get(
-                    "labels", {"num_servers": "1", "users": "16", "target": "gateway"}
-                ),
-                "current_value": row["current"],
-                "baseline_mean": row["baseline"],
-                "relative_change_pct": row["pct"],
-                "higher_is_better": row.get("higher_is_better", True),
-                "verdict": "PASS",
-                "baseline_values": {"mcp_gateway_version=0.6.2": row["baseline"]},
-            }
-        )
+        results.append(_result_row(row, "PASS"))
     return {
         "analysis": {
             "status": "REGRESSION_DETECTED" if regressions else "PASS",
@@ -186,7 +182,7 @@ def test_load_analyze_report_from_artifact_dir(tmp_path: Path, fake_config):
     )
     ctx = NotificationContext(
         status={},
-        finish_reason="success",
+        finish_reason=FINISH_REASON_COMPLETED,
         project_name="mcp_gateway",
         artifact_dir=tmp_path,
     )
@@ -217,7 +213,7 @@ def test_format_message_regression_headline(tmp_path: Path, fake_config, monkeyp
                 "backends": {"mlflow": {"run_url": "https://mlflow.example/run/1"}}
             }
         },
-        finish_reason="success",
+        finish_reason=FINISH_REASON_COMPLETED,
         project_name="mcp_gateway",
         artifact_dir=tmp_path,
     )
@@ -241,7 +237,7 @@ def test_load_analyze_report_raises_on_corrupt_json(tmp_path: Path, fake_config)
     out.write_text("{not-json", encoding="utf-8")
     ctx = NotificationContext(
         status={},
-        finish_reason="success",
+        finish_reason=FINISH_REASON_COMPLETED,
         project_name="mcp_gateway",
         artifact_dir=tmp_path,
     )
@@ -262,11 +258,14 @@ def test_should_notify_skips_quiet_success(tmp_path: Path, fake_config):
                 {
                     "kpi_id": "mcp_gw_tool_call_rps",
                     "labels": {},
-                    "current_value": 101,
-                    "baseline_mean": 100,
-                    "relative_change_pct": 1.0,
+                    "current_value": {"value": 101, "comparison_keys": {}},
                     "higher_is_better": True,
                     "verdict": "PASS",
+                    "details": {
+                        "algorithm": "SCALAR_RELATIVE_CHANGE",
+                        "baseline_mean": 100,
+                        "relative_change": 0.01,
+                    },
                 }
             ],
             "overall": {
@@ -279,8 +278,119 @@ def test_should_notify_skips_quiet_success(tmp_path: Path, fake_config):
     )
     ctx = NotificationContext(
         status={},
-        finish_reason="success",
+        finish_reason=FINISH_REASON_COMPLETED,
         project_name="mcp_gateway",
         artifact_dir=tmp_path,
     )
     assert CaliperSlackProvider().should_notify(ctx) is False
+
+
+def test_censoring_is_reported_as_warning_not_test_failure(tmp_path: Path, fake_config):
+    fake_config(tmp_path)
+    _write_report(tmp_path, _report())
+    ctx = NotificationContext(
+        status={"success": True, "censoring_occurred": True},
+        finish_reason=FINISH_REASON_COMPLETED_WITH_CENSORING,
+        project_name="mcp_gateway",
+        artifact_dir=tmp_path,
+    )
+
+    message = format_caliper_slack_message(ctx)
+
+    assert ":warning:" in message
+    assert "test completed with artifact censoring" in message
+    assert "test failed" not in message
+    assert CaliperSlackProvider().should_notify(ctx) is True
+
+
+def test_failed_finish_reason_remains_a_failure(tmp_path: Path, fake_config):
+    fake_config(tmp_path)
+    ctx = NotificationContext(
+        status={"success": False},
+        finish_reason="failed",
+        project_name="mcp_gateway",
+        artifact_dir=tmp_path,
+    )
+
+    message = format_caliper_slack_message(ctx)
+
+    assert ":x:" in message
+    assert "mcp_gateway test failed" in message
+
+
+def test_interesting_changes_support_nested_current_analyzer_rows():
+    row = _result_row(
+        {
+            "kpi_id": "mcp_gw_tool_call_rps",
+            "current": 100,
+            "baseline": 200,
+            "pct": -50.0,
+        },
+        "REGRESSION",
+    )
+
+    text = format_interesting_changes([row])
+
+    assert "dropped 50.0%" in text
+    assert "200 → 100" in text
+
+
+def test_interesting_changes_still_support_legacy_rows():
+    row = {
+        "kpi_id": "mcp_gw_tool_call_rps",
+        "labels": {},
+        "current_value": 100,
+        "baseline_mean": 200,
+        "relative_change_pct": -50.0,
+        "higher_is_better": True,
+        "verdict": "REGRESSION",
+    }
+
+    text = format_interesting_changes([row])
+
+    assert "dropped 50.0%" in text
+    assert "200 → 100" in text
+
+
+def test_read_test_duration_uses_test_phase_not_first_pipeline_phase(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(
+        "projects.core.notifications.helpers.get_test_artifacts_root", lambda _context: tmp_path
+    )
+    durations = {
+        "00__ibmcloud-create": "1 hour, 15 minutes, 1 second",
+        "03__test": "2 minutes, 54 seconds",
+    }
+    for step, duration in durations.items():
+        timing_file = tmp_path / step / "000__ci_metadata" / "test_duration.yaml"
+        timing_file.parent.mkdir(parents=True)
+        timing_file.write_text(f"duration:\n  formatted: {duration!r}\n", encoding="utf-8")
+
+    context = NotificationContext(
+        status={},
+        finish_reason=FINISH_REASON_COMPLETED,
+        project_name="mcp_gateway",
+        artifact_dir=tmp_path,
+    )
+
+    assert read_test_duration(context) == "2 minutes, 54 seconds"
+
+
+def test_read_test_duration_does_not_use_another_phase_when_test_is_missing(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.setattr(
+        "projects.core.notifications.helpers.get_test_artifacts_root", lambda _context: tmp_path
+    )
+    for step in ("00__ibmcloud-create", "01__prepare"):
+        timing_file = tmp_path / step / "000__ci_metadata" / "test_duration.yaml"
+        timing_file.parent.mkdir(parents=True)
+        timing_file.write_text("duration:\n  formatted: unrelated phase\n", encoding="utf-8")
+
+    context = NotificationContext(
+        status={},
+        finish_reason=FINISH_REASON_COMPLETED,
+        project_name="mcp_gateway",
+        artifact_dir=tmp_path,
+    )
+
+    assert read_test_duration(context) == ""

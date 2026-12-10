@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import shutil
 import sys
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -38,7 +39,7 @@ from projects.guidellm.toolbox.run_smoke_request import main as run_smoke_reques
 from projects.kserve.toolbox.capture_llmisvc_state import main as capture_llmisvc_state
 from projects.kserve.toolbox.deploy_llmisvc import main as deploy_llmisvc
 from projects.kserve.toolbox.wait_kserve_ready import main as wait_kserve_ready
-from projects.llm_d.orchestration import runtime_config
+from projects.llm_d.orchestration import profiler_phase, runtime_config
 from projects.llm_d.orchestration.prepare_phase import prepare_model_cache
 from projects.llm_d.orchestration.render_inference_service import (
     render_inference_service_from_parts,
@@ -196,6 +197,22 @@ def get_iso_timestamp() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
+def get_run_uuid() -> str:
+    """Return the UUID shared by all the tests of this Forge job.
+
+    The configured ``runtime.run_uuid`` is used when set; otherwise one is generated
+    on the first call and stored in the config, so the next tests reuse it.
+    """
+    run_uuid = config.project.get_config("runtime.run_uuid")
+    if run_uuid:
+        return run_uuid
+
+    run_uuid = str(uuid.uuid4())
+    config.project.set_config("runtime.run_uuid", run_uuid)
+    logger.info("Run UUID for this job: %s", run_uuid)
+    return run_uuid
+
+
 def create_test_labels() -> None:
     """Create caliper metadata file with model name, guidellm configuration, and test start time."""
 
@@ -206,6 +223,7 @@ def create_test_labels() -> None:
     labels = {
         "model_name": model_name,
         "deployment_profile": deployment_profile,
+        "run_uuid": get_run_uuid(),
     }
 
     if benchmark_keys:
@@ -259,25 +277,30 @@ def run_all_tests(stop_on_error: bool = False) -> int:
     from projects.llm_d.orchestration import runtime_config
 
     max_exit_code = 0
-    for run_spec in runtime_config.get_run_specs():
-        with runtime_config.activate_run_spec(run_spec):
-            with env.NextArtifactDir(run_spec.artifact_dirname):
-                try:
-                    exit_code = do_test()
-                    max_exit_code = max(max_exit_code, exit_code)
+    try:
+        for run_spec in runtime_config.get_run_specs():
+            with runtime_config.activate_run_spec(run_spec):
+                with env.NextArtifactDir(run_spec.artifact_dirname):
+                    try:
+                        exit_code = do_test()
+                        max_exit_code = max(max_exit_code, exit_code)
 
-                    if exit_code != 0 and stop_on_error:
-                        logger.error(
-                            f"Test failed with exit code {exit_code}, stopping due to stop_on_error"
-                        )
-                        return exit_code
-                except Exception as e:
-                    logger.exception(f"Test failed with exception: {e}")
-                    # Note: Status update already handled by do_test() exception handler
-                    max_exit_code = 1
-                    if stop_on_error:
-                        logger.error("Stopping due to stop_on_error")
-                        return 1
+                        if exit_code != 0 and stop_on_error:
+                            logger.error(
+                                f"Test failed with exit code {exit_code}, stopping due to stop_on_error"
+                            )
+                            return exit_code
+                    except Exception as e:
+                        logger.exception(f"Test failed with exception: {e}")
+                        # Note: Status update already handled by do_test() exception handler
+                        max_exit_code = 1
+                        if stop_on_error:
+                            logger.error("Stopping due to stop_on_error")
+                            return 1
+    finally:
+        # After every run_spec: the injector is shared across them, removing
+        # it between specs would break the next spec's injection.
+        teardown_profiler_injector_after_all_tests()
 
     return max_exit_code
 
@@ -286,12 +309,15 @@ def run() -> int:
     """Main test function that wraps do_test() with outcome postprocessing."""
 
     dry_run = config.project.get_config("runtime.kserve.dry_run", False)
-    if dry_run:
-        ret = do_test()
-        logger.info("Kserve dry-run mode enabled - Skipping caliper post-processing")
-        return ret
+    try:
+        if dry_run:
+            ret = do_test()
+            logger.info("Kserve dry-run mode enabled - Skipping caliper post-processing")
+            return ret
 
-    return run_and_postprocess(do_test)
+        return run_and_postprocess(do_test)
+    finally:
+        teardown_profiler_injector_after_all_tests()
 
 
 def run_finalizers(
@@ -300,6 +326,8 @@ def run_finalizers(
     primary_exc: tuple[type[BaseException], BaseException, Any] | None,
     finalizer_exc: tuple[type[BaseException], BaseException, Any] | None,
     benchmark_times: tuple[datetime, datetime] | None = None,
+    test_start_time: datetime | None = None,
+    capture_session: Any = None,
 ) -> tuple[type[BaseException], BaseException, Any] | None:
     def _run_finalizer(
         description: str,
@@ -326,6 +354,7 @@ def run_finalizers(
             "capturing inference-service state",
             capture_inference_service_state,
             llmisvc_name=llmisvc_name,
+            since_time=test_start_time.isoformat() if test_start_time else "",
         )
     else:
         logging.warning("No llmisvc name received, cannot capture the llmisvc state")
@@ -359,6 +388,16 @@ def run_finalizers(
     else:
         logging.error("No benchmark times received, cannot capture the Prometheus metrics.")
 
+    # Reconcile a started collector before cleanup removes the serving
+    # resources, including when the test failed before the benchmark.
+    if capture_session is not None:
+        finalizer_exc = _run_finalizer(
+            "capturing traces",
+            _capture_traces_finalizer,
+            benchmark_times=benchmark_times,
+            capture_session=capture_session,
+        )
+
     finalizer_exc = _run_finalizer(
         "cleaning up runtime resources",
         cleanup_test_resources,
@@ -368,11 +407,262 @@ def run_finalizers(
     return primary_exc, finalizer_exc
 
 
+def _start_trace_capture(deployment_id: str, *, manifest_path: Path):
+    """Deploy the trace collector for this capture, or return None when disabled.
+
+    A startup failure raises: requested tracing must fail setup rather than run
+    without collecting.
+    """
+    from projects.llm_d.orchestration import tracing_adapter
+
+    settings = tracing_adapter.resolve_tracing()
+    if not settings.enabled:
+        return None
+
+    from projects.cluster.library.tracing import lifecycle
+    from projects.cluster.library.tracing.instrumentation import build_capture_id
+    from projects.cluster.library.tracing.models import TracingConfigError
+
+    if config.project.get_config("runtime.kserve.reuse_existing"):
+        # A reused service keeps its original, untraced manifest, so it would
+        # send nothing to the new collector.
+        raise TracingConfigError(
+            "tracing requires a fresh deployment, but runtime.kserve.reuse_existing "
+            "reuses an existing inference service without the tracing instrumentation; "
+            "disable one of them"
+        )
+
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+
+    job_id = _tracing_job_id()
+    namespace = runtime_config.get_namespace()
+    session = lifecycle.start_capture(
+        job_id=job_id,
+        capture_id=build_capture_id(job_id, namespace),
+        project="llm_d",
+        namespace=namespace,
+        deployment_id=deployment_id,
+        settings=settings,
+        roles=tracing_adapter.instrumentation_roles(manifest),
+    )
+    return session
+
+
+def _tracing_job_id() -> str:
+    """Return the FournosJob name, or the local job name outside CI."""
+    return config.project.get_config("ci_job.fjob_name", None) or runtime_config.get_job_name()
+
+
+def _capture_traces_finalizer(
+    benchmark_times: tuple[datetime, datetime] | None,
+    capture_session: Any,
+) -> None:
+    """Record the benchmark window, capture trace bundles, and clean up.
+
+    Runs before cleanup so the collector spool is still available. A capture
+    failure is surfaced through a notification and re-raised so the finalizer
+    reports it, while the primary test exception is preserved by the caller.
+    The collector and spool are always removed afterwards; without a benchmark
+    window there is nothing to capture, so the collector is removed directly.
+    """
+    from projects.cluster.library.tracing import lifecycle
+
+    if benchmark_times is None:
+        logger.info("No benchmark window recorded; removing the trace collector")
+        lifecycle.cleanup(capture_session)
+        return
+
+    settings = capture_session.settings
+    session = capture_session
+    start_time, end_time = benchmark_times
+    try:
+        lifecycle.record_window(
+            session,
+            test_id=_current_test_id(),
+            start=start_time,
+            end=end_time,
+        )
+        status = lifecycle.capture(session)
+    except Exception as exc:
+        from projects.core.library.ci import add_notification_file
+
+        add_notification_file(
+            "tracing-capture-failed",
+            "Requested trace collection failed for this test; see the test logs. "
+            "The trace collector was removed.",
+        )
+        lifecycle.cleanup_after_failure(session)
+        raise RuntimeError("requested trace collection failed") from exc
+
+    # Nothing recovers a preserved collector, so it is removed whatever the
+    # capture outcome; any published bundles are already in the artifacts.
+    lifecycle.cleanup(session)
+
+    # An empty capture is expected at low sampling or for a tiny workload, but
+    # at full sampling it means instrumentation or the collector endpoint is
+    # misconfigured and the trace evidence must not pass silently.
+    empty_at_full_sampling = status.value == "empty" and settings.sample_ratio >= 1.0
+    if status.value in ("failed", "incomplete") or empty_at_full_sampling:
+        # A drain timeout still yields a valid partial bundle, but requested
+        # tracing is not successful and must be reported as such.
+        from projects.core.library.ci import add_notification_file
+
+        reason = "empty-at-full-sampling" if empty_at_full_sampling else status.value
+        add_notification_file(
+            f"tracing-collection-{reason}",
+            "Requested trace collection did not complete successfully; partial "
+            "bundles were retained in the artifacts.",
+        )
+        raise RuntimeError(f"requested trace collection {reason}")
+
+
+def _remove_trace_collector_without_capture(capture_session: Any) -> None:
+    """Remove the collector when the test finalizers, and so trace capture, are skipped.
+
+    Nothing else removes a collector (the namespace cleanups only delete
+    inference services), so skipping this would leak it and its PVC. A cleanup
+    failure is notified rather than raised, so an interrupt stays the reported
+    error.
+    """
+    from projects.cluster.library.tracing import lifecycle
+
+    logger.warning("Test finalizers skipped; removing the trace collector without capturing")
+    lifecycle.cleanup_after_failure(capture_session)
+
+
+def _current_test_id() -> str:
+    """Return a stable test identifier from the current artifact directory name."""
+    return env.ARTIFACT_DIR.name
+
+
+PROFILER_INJECTOR_LABELS_CONFIG_KEY = "profiler.injector_labels"
+
+# Injector usage accumulated across the run_specs of this process. The
+# teardown runs once after every run_spec (from the test-phase entrypoints),
+# not from the per-test finalizers: with several run_specs, a per-test
+# teardown would remove the shared injector between specs and the next
+# spec's deploy would race the still-terminating injector namespace.
+_injector_deployed_by_this_run = False
+_injector_namespaces: list[str] = []
+
+
+def _injector_labels() -> dict[str, str]:
+    """Ownership labels for the injector resources (deploy and teardown).
+
+    Defined in the profiler config so both sides share one value: only
+    resources carrying every label are removed by the teardown.
+    """
+    return dict(config.project.get_config(PROFILER_INJECTOR_LABELS_CONFIG_KEY))
+
+
+def _record_injector_usage(namespace: str, deployed_by_this_run: bool) -> None:
+    """Accumulate injector usage for the end-of-phase teardown."""
+    global _injector_deployed_by_this_run
+    if namespace not in _injector_namespaces:
+        _injector_namespaces.append(namespace)
+    _injector_deployed_by_this_run = _injector_deployed_by_this_run or deployed_by_this_run
+
+
+def teardown_profiler_injector_after_all_tests() -> None:
+    """Remove the env-injector once, after every run_spec has finished.
+
+    Runs from the test-phase entrypoints (run/run_all_tests). No-op unless
+    profiler.teardown_after_run is set AND a run_spec of this run deployed
+    the injector — a run that reused a pre-existing injector must not
+    remove it. Each target namespace gets its ConfigMap removed; the
+    shared injector resources (webhook, injector namespace) are removed
+    once, idempotently.
+    """
+    if not _injector_deployed_by_this_run:
+        logger.info("Injector was not deployed by this run, skipping teardown")
+        return
+
+    if not config.project.get_config("profiler.teardown_after_run"):
+        return
+
+    for namespace in _injector_namespaces:
+        teardown_profiler_injector_if_configured(namespace, deployed_by_this_run=True)
+
+
+def _injector_already_deployed() -> bool:
+    """Check whether the env-injector webhook already exists on the cluster."""
+    from projects.core.dsl import shell as dsl_shell
+    from projects.kserve.toolbox.deploy_profiler_injector.main import WEBHOOK_NAME
+
+    result = dsl_shell.run(
+        f"oc get mutatingwebhookconfiguration {WEBHOOK_NAME} -o name", check=False
+    )
+    return result.returncode == 0
+
+
+def deploy_profiler_injector_if_enabled(namespace: str) -> bool:
+    """Deploy the vLLM profiler env-injector for the test namespace.
+
+    Runs from the test phase (not prepare): the injector is per-run test
+    machinery in the come-and-go model, so its deploy must share the test
+    phase's frequency with its teardown. On clusters where only prepare ran
+    (the owner-installed-operators pattern), the first test run deploys it;
+    subsequent runs reuse it idempotently.
+
+    Records the usage for teardown_profiler_injector_after_all_tests.
+    Returns True when this run created the injector (it did not pre-exist),
+    False when the profiler is disabled or the injector was reused.
+    """
+    if not config.project.get_config("profiler.enabled"):
+        return False
+
+    injector_pre_existed = _injector_already_deployed()
+
+    from projects.kserve.toolbox.deploy_profiler_injector.main import (
+        run as deploy_profiler_injector,
+    )
+
+    deploy_profiler_injector(
+        namespace=namespace,
+        profiling_ranges=config.project.get_config("profiler.ranges"),
+        labels=_injector_labels(),
+    )
+
+    _record_injector_usage(namespace, deployed_by_this_run=not injector_pre_existed)
+
+    if injector_pre_existed:
+        logger.info("Profiler injector pre-existed; this run reused it")
+        return False
+    return True
+
+
+def teardown_profiler_injector_if_configured(
+    namespace: str, *, deployed_by_this_run: bool = False
+) -> None:
+    """Remove the env-injector resources targeting this namespace.
+
+    Called by teardown_profiler_injector_after_all_tests once per target
+    namespace after every run_spec has finished. No-op unless
+    profiler.teardown_after_run is set AND this run actually deployed the
+    injector — a run that reused a pre-existing injector must not remove
+    it. Only touches resources carrying the injector ownership labels.
+    """
+    if not deployed_by_this_run:
+        logger.info("Injector was not deployed by this run, skipping teardown")
+        return
+
+    if not config.project.get_config("profiler.teardown_after_run"):
+        return
+
+    from projects.kserve.toolbox.teardown_profiler_injector.main import run as teardown
+
+    teardown(namespace=namespace, labels=_injector_labels())
+
+
 def do_test() -> int:
     # Load minimal config needed for orchestration flow
 
     namespace = runtime_config.get_namespace()
     dry_run = config.project.get_config("runtime.kserve.dry_run", False)
+
+    # Fail fast on missing profiler upload prerequisites, before deploying.
+    if profiler_phase.is_enabled():
+        profiler_phase.validate_config()
 
     if not dry_run:
         # Ensure namespace exists before starting any deployments
@@ -391,17 +681,27 @@ def do_test() -> int:
         validate_user_workload_monitoring()
         validate_gpu_operator_dcgm.run()
         prepare_user_workload_monitoring(during="test")
+
+        # Deploy the profiler injector before any pods are created: the
+        # webhook must be active to inject into labelled serving pods. The
+        # usage is recorded for the end-of-phase teardown (after every
+        # run_spec), not the per-test finalizers.
+        deploy_profiler_injector_if_enabled(namespace)
     endpoint_url: str | None = None
     benchmark_times: tuple[datetime, datetime] | None = None
     primary_exc: tuple[type[BaseException], BaseException, Any] | None = None
     finalizer_exc: tuple[type[BaseException], BaseException, Any] | None = None
+    test_start_time: datetime | None = None
 
+    # Initialize before the deploy above: a reset here would wipe the deploy
+    # result on every run and the teardown guard would always see False.
     actual_llmisvc_name = "llmisvc-na-not-computed"
+    capture_session = None
     test_dir = env.ARTIFACT_DIR
     try:
         # Create test labels with actual model and profile information
         create_test_labels()
-        update_test_labels_with_timing(test_dir, "test", "start")
+        test_start_time = update_test_labels_with_timing(test_dir, "test", "start")
 
         # Generate the LLMInferenceService name before deployment
         # so we have it available even if deployment fails
@@ -419,6 +719,11 @@ def do_test() -> int:
 
         manifest_path, actual_llmisvc_name = build_inference_service_manifest(initial_llmisvc_name)
 
+        # Start the trace collector before the instrumented serving pods, so no
+        # spans are lost at startup. Tracing off is a no-op.
+        if not dry_run:
+            capture_session = _start_trace_capture(actual_llmisvc_name, manifest_path=manifest_path)
+
         # Step 2: Deploy using the actual name from the manifest
         endpoint_url = deploy_inference_service_from_manifest(manifest_path, actual_llmisvc_name)
 
@@ -433,7 +738,17 @@ def do_test() -> int:
 
         run_smoke_request(endpoint_url=endpoint_url)
 
-        # Run burn-in phase if enabled (primes KV cache and CUDA kernels)
+        # Run the PyTorch profiler phase if enabled (collects traces before
+        # the benchmark; failures are non-fatal and only notify).
+        profiler_phase.run_profiler_phase(
+            endpoint_url=endpoint_url,
+            llmisvc_name=actual_llmisvc_name,
+            namespace=namespace,
+        )
+
+        # Run burn-in phase if enabled (primes KV cache and CUDA kernels).
+        # Skipped when the profiler ran: the profiler drive already primed
+        # the model, mirroring the rhaiis warmup/profiler interplay.
         _run_burnin_if_enabled(endpoint_url=endpoint_url)
 
         benchmark_start = datetime.now(UTC)
@@ -470,7 +785,11 @@ def do_test() -> int:
                 primary_exc,
                 finalizer_exc,
                 benchmark_times=benchmark_times,
+                test_start_time=test_start_time,
+                capture_session=capture_session,
             )
+        elif capture_session is not None:
+            _remove_trace_collector_without_capture(capture_session)
 
     if primary_exc is not None:
         raise primary_exc[1].with_traceback(primary_exc[2])
@@ -721,6 +1040,29 @@ def _build_inference_service_manifest() -> Path:
         workload=workload,
     )
 
+    # Apply tracing instrumentation (off by default; a no-op when disabled).
+    from projects.llm_d.orchestration import tracing_adapter
+
+    tracing_settings = tracing_adapter.resolve_tracing()
+    if tracing_settings.enabled:
+        from projects.cluster.library.tracing.instrumentation import build_capture_id
+
+        engine = deployment_profile.get("engine", "vllm")
+        job_id = _tracing_job_id()
+        identity = tracing_adapter.capture_identity_for_run(
+            job_id=job_id,
+            capture_id=build_capture_id(job_id, namespace),
+            namespace=namespace,
+            deployment_id=manifest["metadata"]["name"],
+        )
+        tracing_adapter.instrument_manifest(
+            manifest,
+            settings=tracing_settings,
+            identity=identity,
+            namespace=namespace,
+            engine=engine,
+        )
+
     # Write the manifest to artifacts
     artifacts_dir = env.ARTIFACT_DIR / "artifacts"
     artifacts_dir.mkdir(parents=True, exist_ok=True)
@@ -757,6 +1099,10 @@ def _should_run_burnin() -> bool:
     """Determine if burn-in phase should run based on the burnin config."""
     burnin_cfg = runtime_config.get_burnin_config()
     if not burnin_cfg.get("enabled", False):
+        return False
+
+    if profiler_phase.workload_completed():
+        logger.info("Burn-in phase skipped: the profiler phase already drove the model")
         return False
 
     return True
@@ -812,6 +1158,7 @@ def _run_burnin_if_enabled(*, endpoint_url: str) -> None:
     # Set burn-in profile: high concurrency, short duration
     burnin_args.append(f"--profile=kind=concurrent,streams={burnin_rate}")
     burnin_args.append(f"--constraint=kind=max_duration,seconds={burnin_duration}")
+    burnin_args.append(f"--seed=kind=static,value={burnin_cfg['seed']}")
 
     # Add tokenizer for the model
     burnin_args.append(f"--tokenizer=kind=huggingface_auto,model={runtime_config.get_model_name()}")
@@ -884,6 +1231,9 @@ def run_guidellm_benchmark(test_dir, *, endpoint_url: str) -> tuple[datetime, da
                 config_path=config_path,
                 fs_group=fs_group,
                 use_pvc=benchmark.get("use_pvc"),
+                keep_full_benchmark_file=config.project.get_config(
+                    "workloads.keep_full_benchmark_file"
+                ),
             )
     finally:
         end_time = update_test_labels_with_timing(test_dir, "benchmark", "end")
@@ -891,13 +1241,17 @@ def run_guidellm_benchmark(test_dir, *, endpoint_url: str) -> tuple[datetime, da
     return start_time, end_time
 
 
-def capture_inference_service_state(llmisvc_name: str) -> None:
+def capture_inference_service_state(llmisvc_name: str, since_time: str = "") -> None:
     """Capture inference service state for the given llmisvc name."""
     namespace = runtime_config.get_namespace()
+    gateway = runtime_config.get_platform_config()["gateway"]
 
     capture_llmisvc_state.run(
         llmisvc_name=llmisvc_name,
         namespace=namespace,
+        gateway_name=gateway["name"],
+        gateway_namespace=gateway["namespace"],
+        since_time=since_time,
     )
 
 

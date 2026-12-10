@@ -39,6 +39,7 @@ pd:
 
   roce:
     enabled: false
+    # Forge requests one pair per GPU for this resource by default.
     resources: composite.dra.io/gpu-nic-pair
 
     vllm_extra:
@@ -107,8 +108,32 @@ profiles:
     replicas: 4
     tensor_parallelism: 2
 
+  pd-3.5GA-router-p.tp1-p.x8-d.tp4-d.x2:
+    scheduler_manifest: manifests/scheduler_config/default-3.5GA-pd.yaml
+    tensor_parallelism: FROM_NAME
+    prefill:
+      replicas: FROM_NAME
+      tensor_parallelism: FROM_NAME
+    decode:
+      replicas: FROM_NAME
+      tensor_parallelism: FROM_NAME
+
+  pd-3.6GA-router-p.tp1-p.x8-d.tp4-d.x2:
+    scheduler_manifest: manifests/scheduler_config/default-3.6GA-pd.yaml
+    tensor_parallelism: FROM_NAME
+    prefill:
+      replicas: FROM_NAME
+      tensor_parallelism: FROM_NAME
+    decode:
+      replicas: FROM_NAME
+      tensor_parallelism: FROM_NAME
+
   default-3.6GA:
     scheduler_manifest: manifests/deployments/default-3.6GA.yaml
+    topology_from_model: true
+
+  default-3.5GA-router:
+    scheduler_manifest: manifests/deployments/default-3.5GA.yaml
     topology_from_model: true
 
 # Template flavor configurations with name-based extraction

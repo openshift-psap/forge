@@ -227,6 +227,9 @@ def render_inference_service_from_parts(
     # Apply workload node selector if configured
     _apply_workload_node_selector(rendered_manifest, deployment_profile)
 
+    # Apply vLLM profiler label/annotation if enabled
+    _apply_profiler_annotations(rendered_manifest)
+
     # Apply hostpath model configuration if configured
     if model_hostpath:
         _apply_hostpath_model_configuration(rendered_manifest, model_hostpath, source_uri)
@@ -291,7 +294,10 @@ def handle_pd_resources(
     elif networking_type == "roce":
         # Add RoCE resources
         roce_resources = roce_config.get("resources", {})
-        resource_dict = _normalize_resources(roce_resources, "RoCE")
+        if roce_config.get("gpus_from_resource", roce_resources == "composite.dra.io/gpu-nic-pair"):
+            resource_dict = _move_gpus_to_resource(base_resources, roce_resources)
+        else:
+            resource_dict = _normalize_resources(roce_resources, "RoCE")
         _apply_resources(base_resources, resource_dict)
         logger.info(f"Applied RoCE resources: {resource_dict}")
 
@@ -315,6 +321,24 @@ def handle_pd_resources(
 
         _apply_resources(base_resources, resource_dict)
         logger.info(f"Applied EFA resources: {resource_dict} (TP={tensor_parallelism}, ratio=1:4)")
+
+
+def _move_gpus_to_resource(base_resources: dict[str, Any], resource_name: Any) -> dict[str, str]:
+    """Request the GPUs through a network resource that brings its own GPU.
+
+    A composite GPU-NIC pair allocates its GPU through the NVIDIA DRA driver,
+    which does not see the GPUs handed out by the device plugin. Requesting
+    nvidia.com/gpu as well lets two pods get the same GPU, so request one pair
+    per GPU and no nvidia.com/gpu.
+    """
+    if not isinstance(resource_name, str):
+        raise ValueError(
+            f"gpus_from_resource needs a single resource name, got {type(resource_name).__name__}"
+        )
+
+    gpu_count = base_resources["limits"].pop("nvidia.com/gpu")
+    base_resources["requests"].pop("nvidia.com/gpu")
+    return {resource_name: gpu_count}
 
 
 def _normalize_resources(resources: Any, technology: str) -> dict[str, str]:
@@ -517,6 +541,18 @@ def _render_pd_deployment(
     scheduler = deployment_profile.get("scheduler")
     if scheduler is not None:
         manifest["spec"]["router"]["scheduler"] = copy.deepcopy(scheduler)
+
+        # Set router container image (deployment profile specific or default),
+        # matching the standard deployment path.
+        router_image = deployment_profile.get("router_image")
+        if not router_image:
+            router_image = config.project.get_config(
+                "deployments.defaults.router_image", default_value=None
+            )
+        if router_image:
+            manifest["spec"]["router"]["scheduler"]["template"]["containers"][0]["image"] = (
+                router_image
+            )
 
     return manifest
 
@@ -832,6 +868,34 @@ def _apply_workload_node_selector(
 
     for template in templates:
         template["nodeSelector"] = {**(template.get("nodeSelector") or {}), **node_selector}
+
+
+def _apply_profiler_annotations(manifest: dict[str, Any]) -> None:
+    """Label and annotate the workload pods for the vLLM profiler.
+
+    The env-injector webhook mutates pods carrying the vllm-profiler/enabled
+    label. The LLMInferenceService CRD has no spec.template.metadata field
+    (spec.template is a plain pod spec), but it does have top-level
+    spec.labels/spec.annotations, which the KServe controller propagates to
+    the Deployment pod template (single-node) and the LeaderWorkerSet leader
+    and worker pod templates (multi-node). The prefill slice carries its own
+    labels/annotations fields for the P/D decode+prefill deployments.
+
+    Args:
+        manifest: The rendered LLMInferenceService manifest to modify in-place.
+    """
+    if not config.project.get_config("profiler.enabled", default_value=False):
+        return
+
+    ranges = config.project.get_config("profiler.ranges", default_value="500-503")
+
+    sections = [manifest["spec"]]
+    if "prefill" in manifest["spec"]:
+        sections.append(manifest["spec"]["prefill"])
+
+    for section in sections:
+        section.setdefault("labels", {})["vllm-profiler/enabled"] = "true"
+        section.setdefault("annotations", {})["vllm.profiler/ranges"] = ranges
 
 
 def _apply_image_pull_secrets(

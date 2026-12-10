@@ -113,3 +113,117 @@ def test_init_supports_yml_config_chunks(tmp_path: Path) -> None:
     core_config.init(orchestration_dir, apply_cluster_config=False)
 
     assert core_config.project.get_config("runtime.default_preset", print=False) == "smoke"
+
+
+def test_config_chunk_starts_from_shared_defaults(tmp_path: Path, monkeypatch) -> None:
+    forge_home = tmp_path / "forge"
+    _write_yaml(
+        forge_home / "component" / "defaults.yaml",
+        {"mode": "off", "collector": {"image": "img:1", "storage_size": "10Gi"}},
+    )
+    monkeypatch.setattr(env, "FORGE_HOME", forge_home)
+    orchestration_dir = tmp_path / "orchestration"
+    _write_yaml(
+        orchestration_dir / "config.d" / "tracing.yaml",
+        {"__defaults": "component/defaults.yaml", "collector": {"storage_size": "20Gi"}},
+    )
+
+    core_config.init(orchestration_dir, apply_cluster_config=False)
+
+    consolidated = yaml.safe_load((env.ARTIFACT_DIR / "config.yaml").read_text())
+    assert consolidated["tracing"] == {
+        "mode": "off",
+        "collector": {"image": "img:1", "storage_size": "20Gi"},
+    }
+
+
+def test_config_chunk_rejects_missing_defaults_file(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(env, "FORGE_HOME", tmp_path)
+    orchestration_dir = tmp_path / "orchestration"
+    _write_yaml(
+        orchestration_dir / "config.d" / "tracing.yaml",
+        {"__defaults": "missing/defaults.yaml"},
+    )
+
+    with pytest.raises(ValueError, match="__defaults file not found"):
+        core_config.init(orchestration_dir, apply_cluster_config=False)
+
+
+def _init_with_presets(tmp_path: Path, config: dict, presets: dict):
+    orchestration_dir = tmp_path / "orchestration"
+    _write_yaml(orchestration_dir / "config.yaml", config)
+    _write_yaml(orchestration_dir / "presets.d" / "presets.yaml", {"__multiple": True, **presets})
+
+    core_config.init(orchestration_dir, apply_cluster_config=False)
+
+
+def test_resolve_preset_returns_flat_overrides(tmp_path: Path) -> None:
+    _init_with_presets(
+        tmp_path,
+        config={"platform": {"praxis": {"auth_cache_ttl": None}}},
+        presets={"auth_caching": {"platform.praxis.auth_cache_ttl": 3600}},
+    )
+
+    assert core_config.project.resolve_preset("auth_caching") == {
+        "platform.praxis.auth_cache_ttl": 3600
+    }
+
+
+def test_resolve_preset_unknown_name_raises(tmp_path: Path) -> None:
+    _init_with_presets(tmp_path, config={"platform": {}}, presets={})
+
+    with pytest.raises(ValueError, match="unknown_preset"):
+        core_config.project.resolve_preset("unknown_preset")
+
+
+def test_resolve_preset_follows_extends_chain(tmp_path: Path) -> None:
+    _init_with_presets(
+        tmp_path,
+        config={"platform": {"praxis": {"auth_cache_ttl": None, "auth_timeout": "5s"}}},
+        presets={
+            "base": {"platform.praxis.auth_cache_ttl": 3600},
+            "child": {
+                "extends": ["base"],
+                "platform.praxis.auth_cache_ttl": 60,
+                "platform.praxis.auth_timeout": "10s",
+            },
+            "grandchild": {"extends": ["child"], "platform.praxis.identity_metrics": False},
+        },
+    )
+
+    assert core_config.project.resolve_preset("child") == {
+        "platform.praxis.auth_cache_ttl": 60,  # own key overrides the extended one
+        "platform.praxis.auth_timeout": "10s",
+    }
+    assert core_config.project.resolve_preset("grandchild") == {
+        "platform.praxis.auth_cache_ttl": 60,
+        "platform.praxis.auth_timeout": "10s",
+        "platform.praxis.identity_metrics": False,
+    }
+
+
+def test_resolve_preset_matches_apply_preset_values(tmp_path: Path) -> None:
+    """resolve_preset + set_config must yield the same values as apply_preset."""
+    _init_with_presets(
+        tmp_path,
+        config={
+            "platform": {"praxis": {"auth_cache_ttl": None, "auth_timeout": "5s"}},
+            "test": {"sweep": "smoke"},
+        },
+        presets={
+            "base": {"platform.praxis.auth_cache_ttl": 3600, "test.sweep": "large"},
+            "child": {"extends": ["base"], "platform.praxis.auth_timeout": "10s"},
+        },
+    )
+
+    applied = {}
+    core_config.project.apply_preset("child")
+    for key in core_config.project.resolve_preset("child"):
+        applied[key] = core_config.project.get_config(key, print=False)
+
+    assert applied == core_config.project.resolve_preset("child")
+    assert applied == {
+        "platform.praxis.auth_cache_ttl": 3600,
+        "platform.praxis.auth_timeout": "10s",
+        "test.sweep": "large",
+    }

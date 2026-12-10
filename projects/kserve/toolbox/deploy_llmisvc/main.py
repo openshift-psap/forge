@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import subprocess
 from pathlib import Path
 
 import yaml
@@ -24,9 +25,22 @@ from projects.core.dsl.utils.k8s import (
     oc_get_json,
 )
 
-from .on_failure_helpers import on_wait_pods_appear_failure
+from .on_failure_helpers import on_apply_inference_service_failure, on_wait_pods_appear_failure
 
 logger = logging.getLogger(__name__)
+
+# Transient admission failures: the KServe controller-manager briefly stops
+# serving its webhook when it loses leader election ("Failed to renew lease")
+# and restarts, making applies fail with "no endpoints available for service
+# 'llmisvc-webhook-server-service'". These heal on their own once the
+# controller pod is back, so they are retried instead of failing the deploy.
+TRANSIENT_WEBHOOK_ERROR_PATTERNS = (
+    "no endpoints available",
+    "failed calling webhook",
+    "connection refused",
+    "i/o timeout",
+    "context deadline exceeded",
+)
 
 
 def load_yaml(path: Path):
@@ -156,6 +170,8 @@ def wait_old_pods_gone(args, ctx):
     return False  # Retry
 
 
+@on_failure(on_apply_inference_service_failure)
+@retry(attempts=8, delay=20, backoff=1.0)
 @task
 def apply_inference_service(args, ctx):
     """Apply the LLMInferenceService manifest"""
@@ -165,7 +181,17 @@ def apply_inference_service(args, ctx):
 
     # Load and apply the manifest from src
     manifest = load_yaml(Path(src_manifest_path))
-    oc_apply(src_manifest_path, manifest)
+    try:
+        oc_apply(src_manifest_path, manifest)
+    except subprocess.CalledProcessError as exc:
+        error = str(exc)
+        if not any(pattern in error for pattern in TRANSIENT_WEBHOOK_ERROR_PATTERNS):
+            raise
+        logger.warning(
+            "Transient webhook failure, waiting for the KServe controller to recover: %s", error
+        )
+        return False, f"Webhook unavailable, retrying: {error}"
+
     return f"Applied LLMInferenceService manifest from {src_manifest_path} for {ctx.inference_service_name}"
 
 

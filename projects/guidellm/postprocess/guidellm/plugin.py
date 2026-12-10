@@ -44,6 +44,7 @@ class _PlotRegistry:
         )
         from .plotting.request_scatter import generate_request_scatter_report
         from .plotting.request_status import generate_request_status_report
+        from .plotting.test_status import generate_test_status_report
 
         self._registry = {
             "report_performance_analysis": {
@@ -81,6 +82,15 @@ class _PlotRegistry:
                     "report_title": "GuideLLM Request Scatter",
                 },
                 "description": "per-request latency and output tokens per response over time, colored by concurrency level",
+            },
+            "report_test_status": {
+                "function": generate_test_status_report,
+                "type": "report",
+                "title": "Test Status Report",
+                "kwargs": {
+                    "report_title": "Test Status Report",
+                },
+                "description": "red-flag status report: error rate, throughput, TTFT/TPOT indicators per rate point",
             },
         }
         return self._registry
@@ -199,8 +209,19 @@ class GuideLLMPlugin(PostProcessingPlugin):
         report_ids: list[str] | None,
         group_id: str | None,
         visualize_config: dict[str, Any] | None,
+        plugin_settings: dict[str, Any] | None = None,
     ) -> list[ReportFile]:
-        """Generate visualization reports for GuideLLM benchmarks."""
+        """Generate visualization reports for GuideLLM benchmarks.
+
+        Accepted plugin_settings keys:
+            legend_keys: list[str] | None
+                Label keys to order first in chart legends. All varying label
+                keys appear in legends; these are merely placed first.
+                When None, varying parameters are sorted alphabetically.
+            group_keys: list[str] | None
+                Label keys to group records into navigation sections.
+                When None, falls back to guidellm_loadshape grouping.
+        """
         source_dir = output_dir / "global" / "guidellm"
         source_dir.mkdir(parents=True, exist_ok=True)
         reports: list[ReportFile] = []
@@ -215,6 +236,10 @@ class GuideLLMPlugin(PostProcessingPlugin):
         if not guidellm_records:
             return reports
 
+        settings = plugin_settings or {}
+        legend_keys = settings.get("legend_keys")
+        group_keys = settings.get("group_keys")
+
         invalid_reports: list[str] = []
         report_counter = 0
 
@@ -227,6 +252,18 @@ class GuideLLMPlugin(PostProcessingPlugin):
             plot_config = PLOT_REGISTRY[report_name]
             function = plot_config["function"]
             kwargs = plot_config.get("kwargs", {}).copy()
+
+            if function is not None:
+                import inspect
+
+                sig = inspect.signature(function)
+                if legend_keys is not None and "legend_keys" in sig.parameters:
+                    kwargs["legend_keys"] = legend_keys
+                if group_keys is not None and "group_keys" in sig.parameters:
+                    kwargs["group_keys"] = group_keys
+                status_thresholds = settings.get("test_status_thresholds")
+                if status_thresholds is not None and "thresholds" in sig.parameters:
+                    kwargs["thresholds"] = status_thresholds
 
             if plot_config["type"] == "report":
                 kwargs["report_number"] = report_counter
@@ -344,8 +381,8 @@ class GuideLLMPlugin(PostProcessingPlugin):
 
         # LLMInferenceService state files - search within this test directory only
         llmisvc_patterns = [
-            "*__capture_llmisvc_state/artifacts/llminferenceservice.json",
-            "*__capture_llmisvc_state/artifacts/llminferenceservice.deployments.json",
+            "*__capture_llmisvc_state/artifacts/llmisvc/llminferenceservice.json",
+            "*__capture_llmisvc_state/artifacts/llmisvc/llminferenceservice.deployments.json",
         ]
 
         for pattern in llmisvc_patterns:

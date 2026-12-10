@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from projects.rhaiis.postprocess import agent as agent_module
 from projects.rhaiis.postprocess.agent import (
     _build_prompt,
@@ -206,10 +208,46 @@ def test_pr_table_renders_as_readable_cards_with_short_links() -> None:
     assert "Other inspected changes were unrelated" in html
 
 
-def test_analysis_and_followup_share_report_thread_but_keep_job_session(monkeypatch) -> None:
+def test_pr_scope_checks_candidate_rows_and_allows_different_tp_in_exclusions() -> None:
+    scope = "Scope: job=job-123; model=example/model; accelerator=H200; TP=8"
+    report = (
+        f"{scope}\n\n"
+        "| PR | Relevant change | Connection to evidence | Evidence level |\n"
+        "| --- | --- | --- | --- |\n"
+        "| #123 | Changes scheduling | Observed for example/model at TP=8 | Candidate |\n\n"
+        "Excluded #124, which applies to TP=1."
+    )
+    scope_args = dict(job_id="job-123", model="example/model", accelerator="H200", tp="8")
+
+    analysis, issue = validate_pr_analysis_scope(report, **scope_args)
+    assert issue is None
+    assert analysis and "Excluded #124" in analysis
+
+    wrong_candidate = report.replace("| Candidate |", "Also observed at TP=4 | Candidate |")
+    analysis, issue = validate_pr_analysis_scope(wrong_candidate, **scope_args)
+    assert analysis is None
+    assert issue == "PR analysis refers to a different TP"
+
+
+@pytest.mark.parametrize(
+    ("agent_model", "thinking_level", "expected_level", "expected_timeout"),
+    [
+        ("gemini-4-neon", "high", "high", 960),
+        ("gemini-4-neon", None, None, 960),
+        ("models/Gemini-4-Neon", "low", "low", 960),
+        ("gemini-4-hydrogen", None, None, 600),
+        ("gemini-4-argon", None, None, 600),
+        ("gemini-4-argon", "medium", "medium", 600),
+        ("openai:gpt-6-luna", "high", None, 600),
+    ],
+)
+def test_analysis_and_followup_share_model_settings_and_thread(
+    monkeypatch, agent_model, thinking_level, expected_level, expected_timeout
+) -> None:
     sent = []
 
     def fake_urlopen(request, *, timeout):
+        assert timeout == expected_timeout
         sent.append(json.loads(request.data))
         return [b'{"type":"message","content":{"type":"ai","content":"ready"}}\n']
 
@@ -218,7 +256,8 @@ def test_analysis_and_followup_share_report_thread_but_keep_job_session(monkeypa
     assert (
         agent_module.request_agent_analysis(
             model="google/gemma-4-12B-it",
-            agent_model="gemini-4-argon",
+            agent_model=agent_model,
+            thinking_level=thinking_level,
             accelerator="H200",
             current_version="current",
             compare_version="baseline",
@@ -235,13 +274,20 @@ def test_analysis_and_followup_share_report_thread_but_keep_job_session(monkeypa
             message="Find PRs",
             job_id="job-123",
             agent_url="https://example.test/v1/stream",
-            agent_model="gemini-4-argon",
+            agent_model=agent_model,
+            thinking_level=thinking_level,
             thread_id=thread_id,
         )
         == "ready"
     )
 
     assert len(sent) == 2
+    for body in sent:
+        assert body["model"] == agent_model
+        if expected_level is None:
+            assert "thinking_level" not in body
+        else:
+            assert body["thinking_level"] == expected_level
     assert [body["thread_id"] for body in sent] == [thread_id, thread_id]
     assert [body["session_id"] for body in sent] == [
         "forge-rhaiis-job-123",

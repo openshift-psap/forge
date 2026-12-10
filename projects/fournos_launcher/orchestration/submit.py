@@ -46,6 +46,24 @@ def _signal_handler_sigterm(sig, frame):
     sys.exit(143)
 
 
+def _cleanup_fjob(job_name):
+    """Clean up a FournosJob, creating a notification if the MLFlow link is missing."""
+    try:
+        ctx = cleanup_fjob(
+            job_name=job_name,
+            namespace=config.project.get_config("fournos.namespace"),
+        )
+        if ctx.missing_mlflow_link:
+            ci_lib.add_notification_file(
+                "missing-mlflow-link",
+                f"FournosJob {job_name} preserved: no MLFlow link found in job status.",
+            )
+        else:
+            logger.info(f"Cleaned up job: {job_name}")
+    except Exception as cleanup_e:
+        logger.warning(f"Failed to cleanup job {job_name}: {cleanup_e}")
+
+
 def _setup_signal_handlers():
     """Set up signal handlers for FOURNOS job shutdown."""
     try:
@@ -198,21 +216,6 @@ def send_github_notification(
         ocpci_results_link = get_ocpci_link("", is_raw_file=False, is_dir=True)
         execution_logs_link = get_ocpci_link("run.log", is_raw_file=True)
 
-        # Collect individual task log files
-        task_log_links = []
-        for log_file in artifact_dir.glob("**/task_logs/*"):
-            if log_file.is_file():
-                rel_path = log_file.relative_to(artifact_dir)
-                ci_link = get_ocpci_link(str(rel_path), is_raw_file=True)
-                task_log_links.append(f"  - [{log_file.name}]({ci_link})")
-
-        # Format task logs section
-        if task_log_links:
-            task_logs_section = "* Task logs:\n" + "\n".join(task_log_links)
-        else:
-            task_logs_dir_link = get_ocpci_link("task_logs", is_raw_file=False, is_dir=True)
-            task_logs_section = f"* [Task logs]({task_logs_dir_link})"
-
         # Calculate duration if start_time is provided
         duration_str = ""
         if start_time is not None:
@@ -241,7 +244,6 @@ def send_github_notification(
 <summary>{status_flag} Submission of <code>{project_name} {presets}</code> {status_verb} <code>{duration_str.strip()}</code> {status_flag}</summary>
 
 * [OCPCI Test results]({ocpci_results_link})
-{task_logs_section}
 * [Execution logs]({execution_logs_link})
 * {test_results_link.replace("[Test Results]", "[MLFlow Test Results]")}
 
@@ -554,14 +556,7 @@ def submit_job():
                     f"Cleaning up {len(submitted_job_names)} parallel jobs: {', '.join(submitted_job_names)}"
                 )
                 for job_name in submitted_job_names:
-                    try:
-                        cleanup_fjob(
-                            job_name=job_name,
-                            namespace=config.project.get_config("fournos.namespace"),
-                        )
-                        logger.info(f"Cleaned up job: {job_name}")
-                    except Exception as cleanup_e:
-                        logger.warning(f"Failed to cleanup job {job_name}: {cleanup_e}")
+                    _cleanup_fjob(job_name)
 
             # Send simplified GitHub notification instead of generating detailed files
             notification_sent = send_github_notification(
@@ -612,15 +607,7 @@ def submit_job():
                 error=job_error,
             )
 
-            # Cleanup the job
-            try:
-                cleanup_fjob(
-                    job_name=single_job_name,
-                    namespace=config.project.get_config("fournos.namespace"),
-                )
-                logger.info(f"Cleaned up job: {single_job_name}")
-            except Exception as cleanup_e:
-                logger.warning(f"Failed to cleanup job {single_job_name}: {cleanup_e}")
+            _cleanup_fjob(single_job_name)
 
             if return_code == 0 and not notification_sent:
                 return _notification_warning_exit_status()
