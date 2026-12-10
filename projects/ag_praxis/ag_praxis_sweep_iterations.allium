@@ -1,0 +1,412 @@
+-- allium: 3
+-- ag_praxis_sweep_iterations.allium
+--
+-- Feature specification: repeated iterations of the concurrency sweep in the
+-- FORGE ag_praxis test harness, so run-to-run variability at each concurrency
+-- level can be computed and plotted.
+--
+-- Distilled from the user's requirements (elicitation session, 2026-12-10):
+--   - The sweep captures ALL iterations of concurrency level c1, then moves
+--     to c2, c3, ... (level-outer, iteration-inner ordering).
+--   - Post-processing must distinguish iterations to compute and plot the
+--     variability per (endpoint, level).
+--
+-- Scope:
+--   Includes:
+--     - The repeated-capture behavior of the benchmark sweep (test phase)
+--     - The identity each captured benchmark carries (iteration attribution)
+--     - Post-processing grouping of results by iteration, variability
+--       statistics, and their reporting
+--     - The interaction of existing per-endpoint reports and KPI export with
+--       multiple samples per level
+--   Excludes (owned by ag_praxis_harness.allium, unchanged by this feature):
+--     - Smoke test, model registration, API key, praxis toggling, warmup
+--       execution (warmup stays ONE run before the whole sweep)
+--     - Prometheus / hot-path / cluster-state captures (still one capture per
+--       endpoint test covering the whole sweep window; per-iteration
+--       cluster-side attribution is explicitly out of scope)
+--     - Sim deployment, cleanup phases, matrix combination mechanics
+--       (iterations apply within each matrix combination, orthogonally)
+--
+-- Key structural facts (from the code):
+--   - Today one GuideLLM job runs per sweep rate
+--     (orchestration/test_phase.py _run_guidellm), named with a
+--     payload/sweep/rate artifact suffix.
+--   - Caliper produces ONE unified record per endpoint test node and merges
+--     every benchmarks-*.json under it into per-concurrency curves; duplicate
+--     concurrency points within one record are treated as guidellm REPLICAS
+--     (throughput summed, latency averaged). Iterations must therefore be
+--     distinguishable from replicas, or N iterations of level c would be read
+--     as N replicas with c*N total throughput.
+--   - A marker-file convention already exists for excluding warmup runs from
+--     post-processing (`skip_from_postprocessing`, a file next to the
+--     results). This feature mirrors it: a marker file carrying the
+--     iteration id, written with the results of each benchmark execution.
+
+------------------------------------------------------------
+-- Given
+------------------------------------------------------------
+
+-- Not every module needs a given; this spec keeps the sweep module-scoped
+-- like the harness spec keeps HarnessRun.
+given {
+    sweep: EndpointSweep
+}
+
+------------------------------------------------------------
+-- Entities
+------------------------------------------------------------
+
+-- One benchmark sweep for one endpoint test. Levels are the sweep's
+-- concurrency values (test.sweep rates), in configured order. The warmup and
+-- smoke runs belong to the endpoint test, not to the sweep (unchanged).
+entity EndpointSweep {
+    endpoint: String            -- svc | gw | maas/default | maas/ipp | maas/praxis
+    levels: List<Integer>       -- concurrency levels, ascending config order
+    status: running | completed | failed
+
+    executions: BenchmarkExecution with sweep = this
+
+    all_executions_succeeded:
+        executions.count > 0 and executions.all(e => e.status = succeeded)
+
+    transitions status {
+        running -> completed
+        running -> failed
+        terminal: completed, failed
+    }
+}
+
+-- One GuideLLM benchmark job: one concurrency level, one iteration of it.
+-- Replica handling within a job is unchanged (owned by the guidellm project).
+entity BenchmarkExecution {
+    sweep: EndpointSweep
+    level: Integer              -- the concurrency level (total streams)
+    iteration: Integer          -- 1-based index, 1..config.iterations
+    status: pending | succeeded | failed
+
+    transitions status {
+        pending -> succeeded
+        pending -> failed
+        terminal: succeeded, failed
+    }
+}
+
+-- The iteration identity recorded alongside an execution's captured results
+-- (marker file next to the results, like skip_from_postprocessing).
+entity IterationRecord {
+    execution: BenchmarkExecution
+    iteration: Integer
+}
+
+-- One captured per-level metric value from one iteration of one level.
+entity IterationSample {
+    sweep: EndpointSweep
+    level: Integer
+    metric: String
+    iteration: Integer
+    value: Decimal
+}
+
+-- Variability statistics for one (endpoint, level, metric), across
+-- iterations. Computed for every post-processing metric captured per level.
+entity LevelVariability {
+    sweep: EndpointSweep
+    level: Integer
+    metric: String
+    sample_count: Integer       -- number of completed iterations
+    mean: Decimal
+    std: Decimal
+    min: Decimal
+    max: Decimal
+}
+
+-- The new report rendering the per-(endpoint, level) variability.
+entity VariabilityReport {
+    sweep: EndpointSweep
+}
+
+------------------------------------------------------------
+-- Config
+------------------------------------------------------------
+
+config {
+    -- test.benchmark_iterations: number of capture iterations per
+    -- concurrency level, for every endpoint and every sweep. 1 preserves
+    -- today's exact behavior. A preset may override it.
+    benchmark_iterations: Integer = 1
+}
+
+------------------------------------------------------------
+-- Rules
+------------------------------------------------------------
+
+-- ============ Test phase: capture ============
+
+rule SweepBegins {
+    when: SweepInvoked(sweep)
+    requires: config.benchmark_iterations >= 1
+    ensures: sweep.status = running
+}
+
+rule SweepPlansExecutions {
+    when: sweep: EndpointSweep.status becomes running
+    ensures:
+        for level in sweep.levels:
+            for iteration in iteration_range(config.benchmark_iterations):
+                BenchmarkExecution.created(
+                    sweep: sweep,
+                    level: level,
+                    iteration: iteration,
+                    status: pending
+                )
+
+    @guidance
+        -- iteration_range(n) = [1, ..., n] (n >= 1).
+        -- Fit into _run_guidellm (orchestration/test_phase.py): the existing
+        -- `for rate in rates` loop gains an inner iteration loop. Warmup
+        -- (when enabled) runs ONCE before the whole sweep, as today.
+        -- Executions run sequentially; every execution of levels[i]
+        -- completes (or fails the sweep, see IterationFailureAbortsSweep)
+        -- before any execution of levels[i+1] starts. The smoke test,
+        -- model registration and finalizers are untouched by the iteration
+        -- loop: one of each per endpoint test.
+        -- Iterations of a level run back-to-back: no settling delay between
+        -- them (each run already occludes its own trailing drain via the
+        -- guidellm profile cooldown).
+        -- With benchmark_iterations > 1 the benchmark job/artifact-name
+        -- suffix gains the iteration index (..._rate4x2_iter2), so artifact
+        -- browsing and cluster debugging are unambiguous; with
+        -- benchmark_iterations = 1 the suffix (and everything else) keeps
+        -- today's exact form.
+}
+
+rule ExecutionRecordsIteration {
+    when: execution: BenchmarkExecution.created
+    ensures: IterationRecord.created(
+        execution: execution,
+        iteration: execution.iteration
+    )
+
+    @guidance
+        -- The benchmark toolbox writes the iteration id in a marker file
+        -- (`iteration_id`) next to the captured results (the
+        -- skip_from_postprocessing convention: a plain file in the results
+        -- directory, read by the parser). Every execution writes its marker,
+        -- including iteration 1. Captured results with NO marker (artifacts
+        -- from before this feature) are attributed to iteration 1, so old
+        -- runs keep post-processing identically.
+}
+
+rule ExecutionSucceeds {
+    when: ExecutionFinished(execution, succeeded)
+    requires: execution.status = pending
+    ensures: execution.status = succeeded
+
+    @guidance
+        -- Unchanged job success semantics: every GuideLLM replica container
+        -- exited 0. Per-request HTTP errors do not fail the execution.
+}
+
+rule ExecutionFails {
+    when: ExecutionFinished(execution, failed)
+    requires: execution.status = pending
+    ensures: execution.status = failed
+}
+
+rule IterationFailureAbortsSweep {
+    when: execution: BenchmarkExecution.status becomes failed
+    requires: execution.sweep.status = running
+    ensures: execution.sweep.status = failed
+
+    @guidance
+        -- Fail-fast, matching today's rate semantics: a failed GuideLLM job
+        -- aborts the remaining rates. With iterations, a failed execution
+        -- aborts the remaining iterations of its level AND all later levels;
+        -- the endpoint test fails (existing finalizer and failure reporting
+        -- in ag_praxis_harness.allium take over).
+}
+
+rule SweepCompletesWhenAllExecutionsSucceed {
+    when: sweep: EndpointSweep.all_executions_succeeded
+    requires: sweep.status = running
+    ensures: sweep.status = completed
+}
+
+-- ============ Post-processing: attribution and variability ============
+
+rule ResultsAttributedToIteration {
+    when: SweepPostprocessingInvoked(sweep)
+    ensures:
+        for record in IterationRecords where record.execution.sweep = sweep:
+            for metric in captured_metrics(record.execution):
+                IterationSample.created(
+                    sweep: sweep,
+                    level: record.execution.level,
+                    metric: metric,
+                    iteration: record.iteration,
+                    value: captured_value(record.execution, metric)
+                )
+
+    @guidance
+        -- The parser reads each execution's IterationRecord marker and
+        -- attributes its benchmark results to (level, iteration).
+        -- captured_metrics(execution) = the per-level metrics the parser
+        -- fills today (mean request rate / throughput, TTFT, TPOT, request
+        -- latency quantiles, successful/errored request counts, ...);
+        -- captured_value(execution, metric) = the per-level value from that
+        -- execution, aggregates of its guidellm replicas computed exactly as
+        -- today (throughput summed, latency averaged). Replica aggregation
+        -- applies WITHIN one execution only; results of different iterations
+        -- of the same level are never merged as replicas (see the
+        -- IterationsNeverMergedAsReplicas guarantee). Warmup results remain
+        -- excluded (skip_from_postprocessing marker).
+}
+
+rule VariabilityComputedPerLevel {
+    when: SweepPostprocessingInvoked(sweep)
+    ensures:
+        for level in sweep.levels:
+            for metric in captured_metrics(sweep):
+                if samples_for(sweep, level, metric).count >= 2:
+                    LevelVariability.created(
+                        sweep: sweep,
+                        level: level,
+                        metric: metric,
+                        sample_count: samples_for(sweep, level, metric).count,
+                        mean: mean(samples_for(sweep, level, metric)),
+                        std: stddev(samples_for(sweep, level, metric)),
+                        min: minimum(samples_for(sweep, level, metric)),
+                        max: maximum(samples_for(sweep, level, metric))
+                    )
+
+    @guidance
+        -- samples_for(sweep, level, metric) = the IterationSamples of that
+        -- (level, metric), one per completed iteration. With sample_count = 1
+        -- (iterations = 1) no LevelVariability is computed and every
+        -- existing output stays byte-comparable with today's.
+        -- If a sweep failed part-way (fail-fast), stats are computed on the
+        -- completed samples of that level, with the sample_count disclosing
+        -- the shortfall.
+}
+
+rule VariabilityReportRendered {
+    when: SweepPostprocessingInvoked(sweep)
+    let variabilities = LevelVariabilities where sweep = sweep
+    requires: variabilities.count > 0
+    ensures: VariabilityReport.created(sweep: sweep)
+
+    @guidance
+        -- A NEW report, distinct from the existing per-endpoint reports:
+        -- per (endpoint, level) the mean with the min-max range and standard
+        -- deviation across iterations, for every captured per-level metric.
+        -- It does NOT draw spread bands on the existing concurrency curves
+        -- and does not list per-iteration values.
+}
+
+rule ExistingViewsShowMeanAcrossIterations {
+    when: SweepPostprocessingInvoked(sweep)
+    requires: config.benchmark_iterations > 1
+    ensures:
+        for level in sweep.levels:
+            for metric in captured_metrics(sweep):
+                LevelMeanRendered(
+                    sweep: sweep,
+                    level: level,
+                    metric: metric,
+                    value: mean(samples_for(sweep, level, metric))
+                )
+
+    @guidance
+        -- LevelMeanRendered covers every existing view of a level: the
+        -- overhead report, the composed test-status report, dashboards and
+        -- KPI curves show the mean across iterations instead of a single
+        -- sample; the KPI/MLflow export carries ONE value per (endpoint,
+        -- level) (the mean, aggregated; no per-iteration rows). Spread lives
+        -- in the variability report only. With iterations = 1 these views
+        -- are unchanged.
+}
+
+------------------------------------------------------------
+-- Invariants
+------------------------------------------------------------
+
+-- Each (level, iteration) pair is executed at most once per sweep.
+invariant OneExecutionPerLevelIteration {
+    for e in sweep.executions:
+        (sweep.executions where level = e.level and iteration = e.iteration).count = 1
+}
+
+-- Every attributed sample traces back to a real execution of the sweep at
+-- that (level, iteration).
+invariant SamplesKeepIterationIdentity {
+    for s in IterationSamples:
+        (sweep.executions where level = s.level and iteration = s.iteration).count >= 1
+}
+
+------------------------------------------------------------
+-- Actor Declarations
+------------------------------------------------------------
+
+-- The CI system or a developer driving the harness phases; same driver as
+-- ag_praxis_harness.allium.
+actor HarnessDriver {
+    identified_by: EndpointSweep where status = running
+}
+
+------------------------------------------------------------
+-- Surfaces
+------------------------------------------------------------
+
+surface SweepLifecycle {
+    facing driver: HarnessDriver
+
+    exposes:
+        driver.endpoint
+        driver.status
+        for e in driver.executions:
+            e.level
+            e.iteration
+            e.status
+
+    provides:
+        SweepInvoked(sweep)
+        SweepPostprocessingInvoked(sweep)
+        -- Job-completion contract of the guidellm benchmark (all replicas
+        -- exited 0 -> succeeded), as observed by the test phase.
+        ExecutionFinished(execution, succeeded)
+
+    @guarantee LevelOuterIterationInnerOrdering
+        -- The user's ordering premise: ALL data of level c1 is captured
+        -- before any of level c2 starts. Executions run sequentially; every
+        -- execution of levels[i] completes (or fails the sweep) before any
+        -- execution of levels[i+1] starts.
+
+    @guarantee IterationIdentityAlwaysAvailable
+        -- Every captured execution's iteration is recoverable by
+        -- post-processing without parsing names: the marker file travels
+        -- with the results. Captured results without a marker are iteration 1.
+
+    @guarantee IterationsNeverMergedAsReplicas
+        -- The correctness crux: iterations must never be conflated with
+        -- guidellm replicas. Replica aggregation (throughput summed, latency
+        -- averaged) applies within one execution only; results of different
+        -- iterations of the same level stay distinct samples. Without this,
+        -- N iterations of level c would be read as N replicas with c*N
+        -- total throughput.
+}
+
+------------------------------------------------------------
+-- Open Questions
+------------------------------------------------------------
+
+-- Resolved during elicitation (2026-12-10):
+--   - Config key: test.benchmark_iterations (not workloads.*).
+--   - Iteration index appears in the job/artifact-name suffix when
+--     iterations > 1.
+--   - Marker file name: `iteration_id`.
+--   - Iterations run back-to-back, no settling delay.
+--
+-- Remaining open questions for the post-processing phase:
+open question "Variability report scope: one report per endpoint test, or one per test scope (matrix combination directory) covering all its endpoints side by side?"
+open question "With fail-fast, a partially-captured level has sample_count < iterations: is mean/std over k samples acceptable everywhere, or should existing reports/KPIs (not just the variability report) also disclose the sample count?"

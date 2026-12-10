@@ -68,7 +68,13 @@ def _resolve_benchmark_config(benchmark_key: str) -> dict:
 
 
 def _execute_benchmark(
-    test_namespace, endpoint_url, benchmark, artifact_suffix, api_key_file_path=None, ep_name=None
+    test_namespace,
+    endpoint_url,
+    benchmark,
+    artifact_suffix,
+    api_key_file_path=None,
+    ep_name=None,
+    iteration=None,
 ):
     """Run a resolved benchmark config."""
     from projects.guidellm.library import benchconf as benchconf_lib
@@ -105,6 +111,7 @@ def _execute_benchmark(
         replica_count=_validated_replica_count(benchmark),
         artifact_dirname_suffix=artifact_suffix,
         api_key_file_path=api_key_file_path,
+        iteration=iteration,
         validate_backend=config.project.get_config("workloads.validate_backend"),
         keep_full_benchmark_file=config.project.get_config("workloads.keep_full_benchmark_file"),
         drop_request_details=config.project.get_config("workloads.drop_request_details"),
@@ -192,21 +199,30 @@ def _write_benchmark_dry_run(endpoint_url):
 
     payload_name = config.project.get_config("test.payload")
     sweep_name = config.project.get_config("test.sweep")
+    iterations = _benchmark_iteration_count()
     benchmark = _build_benchmark_config(payload_name, sweep_name)
 
     replica_count = _validated_replica_count(benchmark)
-    replica_scaling = []
-    for rate in benchmark.get("rate", []):
-        per_replica_rate = round(rate / replica_count)
-        replica_scaling.append(
-            {"rate": rate, "replica_count": replica_count, "per_replica_rate": per_replica_rate}
-        )
+
+    # The true run plan: one entry per (rate x iteration) execution, in
+    # execution order (level-outer, iteration-inner).
+    benchmark_plan = [
+        {
+            "rate": rate,
+            "iteration": iteration,
+            "replica_count": replica_count,
+            "per_replica_rate": round(rate / replica_count),
+        }
+        for rate in benchmark.get("rate", [])
+        for iteration in range(1, iterations + 1)
+    ]
 
     dry_run = {
         "payload": payload_name,
         "sweep": sweep_name,
+        "iterations": iterations,
         "endpoint_url": endpoint_url,
-        "replica_scaling": replica_scaling,
+        "benchmark_plan": benchmark_plan,
         "guidellm_args": build_guidellm_args(benchmark),
         "benchmark": benchmark,
     }
@@ -243,8 +259,26 @@ def _validated_replica_count(benchmark):
     return replica_count
 
 
+def _benchmark_iteration_count() -> int:
+    """Number of capture iterations per rate level (test.benchmark_iterations)."""
+    iterations = config.project.get_config("test.benchmark_iterations")
+    # bool is a subclass of int: `benchmark_iterations: true` must not pass as 1
+    if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 1:
+        raise ValueError(
+            f"Invalid test.benchmark_iterations {iterations!r}: must be an integer >= 1"
+        )
+    return iterations
+
+
 def _run_guidellm(test_namespace: str, endpoint_url: str, api_key_file_path=None, ep_name=None):
-    """Run the warmup (if enabled) then the main GuideLLM benchmark."""
+    """Run the warmup (if enabled) then the main GuideLLM benchmark sweep.
+
+    Each rate level is captured test.benchmark_iterations times, back to
+    back: all the iterations of a level complete before the next level
+    starts, so post-processing can compute the run-to-run variability per
+    level (each run's results carry their iteration via the iteration_id
+    marker).
+    """
     if config.project.get_config("test.run_warmup"):
         warmup_key = config.project.get_config("workloads.warmup_benchmark_key")
         if warmup_key:
@@ -260,7 +294,13 @@ def _run_guidellm(test_namespace: str, endpoint_url: str, api_key_file_path=None
 
     payload_name = config.project.get_config("test.payload")
     sweep_name = config.project.get_config("test.sweep")
-    logger.info("Running benchmark: payload=%s sweep=%s", payload_name, sweep_name)
+    iterations = _benchmark_iteration_count()
+    logger.info(
+        "Running benchmark: payload=%s sweep=%s iterations=%s",
+        payload_name,
+        sweep_name,
+        iterations,
+    )
     benchmark = _build_benchmark_config(payload_name, sweep_name)
 
     rates = benchmark.pop("rate")
@@ -271,18 +311,26 @@ def _run_guidellm(test_namespace: str, endpoint_url: str, api_key_file_path=None
         run_benchmark = dict(benchmark)
         run_benchmark["rate"] = per_replica_rate
         run_benchmark["replica_count"] = replica_count
-        suffix = f"{payload_name}_{sweep_name}_rate{replica_count}x{per_replica_rate}"
-        logger.info(
-            "Running rate=%s (per_replica=%s, replicas=%s)", rate, per_replica_rate, replica_count
-        )
-        _execute_benchmark(
-            test_namespace,
-            endpoint_url,
-            run_benchmark,
-            suffix,
-            api_key_file_path=api_key_file_path,
-            ep_name=ep_name,
-        )
+        rate_suffix = f"{payload_name}_{sweep_name}_rate{replica_count}x{per_replica_rate}"
+        for iteration in range(1, iterations + 1):
+            suffix = rate_suffix if iterations == 1 else f"{rate_suffix}_iter{iteration}"
+            logger.info(
+                "Running rate=%s (per_replica=%s, replicas=%s), iteration %s/%s",
+                rate,
+                per_replica_rate,
+                replica_count,
+                iteration,
+                iterations,
+            )
+            _execute_benchmark(
+                test_namespace,
+                endpoint_url,
+                run_benchmark,
+                suffix,
+                api_key_file_path=api_key_file_path,
+                ep_name=ep_name,
+                iteration=iteration,
+            )
 
 
 def _smoke_test(test_namespace, endpoint_url, suffix, served_model_name, api_key_file_path=None):
