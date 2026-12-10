@@ -39,7 +39,7 @@ from projects.guidellm.toolbox.run_smoke_request import main as run_smoke_reques
 from projects.kserve.toolbox.capture_llmisvc_state import main as capture_llmisvc_state
 from projects.kserve.toolbox.deploy_llmisvc import main as deploy_llmisvc
 from projects.kserve.toolbox.wait_kserve_ready import main as wait_kserve_ready
-from projects.llm_d.orchestration import runtime_config
+from projects.llm_d.orchestration import profiler_phase, runtime_config
 from projects.llm_d.orchestration.prepare_phase import prepare_model_cache
 from projects.llm_d.orchestration.render_inference_service import (
     render_inference_service_from_parts,
@@ -660,6 +660,10 @@ def do_test() -> int:
     namespace = runtime_config.get_namespace()
     dry_run = config.project.get_config("runtime.kserve.dry_run", False)
 
+    # Fail fast on missing profiler upload prerequisites, before deploying.
+    if profiler_phase.is_enabled():
+        profiler_phase.validate_config()
+
     if not dry_run:
         # Ensure namespace exists before starting any deployments
         ensure_namespace(
@@ -734,7 +738,17 @@ def do_test() -> int:
 
         run_smoke_request(endpoint_url=endpoint_url)
 
-        # Run burn-in phase if enabled (primes KV cache and CUDA kernels)
+        # Run the PyTorch profiler phase if enabled (collects traces before
+        # the benchmark; failures are non-fatal and only notify).
+        profiler_phase.run_profiler_phase(
+            endpoint_url=endpoint_url,
+            llmisvc_name=actual_llmisvc_name,
+            namespace=namespace,
+        )
+
+        # Run burn-in phase if enabled (primes KV cache and CUDA kernels).
+        # Skipped when the profiler ran: the profiler drive already primed
+        # the model, mirroring the rhaiis warmup/profiler interplay.
         _run_burnin_if_enabled(endpoint_url=endpoint_url)
 
         benchmark_start = datetime.now(UTC)
@@ -1085,6 +1099,10 @@ def _should_run_burnin() -> bool:
     """Determine if burn-in phase should run based on the burnin config."""
     burnin_cfg = runtime_config.get_burnin_config()
     if not burnin_cfg.get("enabled", False):
+        return False
+
+    if profiler_phase.workload_completed():
+        logger.info("Burn-in phase skipped: the profiler phase already drove the model")
         return False
 
     return True

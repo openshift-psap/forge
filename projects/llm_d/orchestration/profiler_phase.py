@@ -1,0 +1,387 @@
+"""PyTorch profiler phase for the llm_d project.
+
+Runs the vLLM profiler against the deployed LLMInferenceService before the
+main benchmark: verify the env-injector prerequisites, open the profiler
+gate, drive a short GuideLLM run at the profiler rate, close the gate, and
+transfer the rank-0 traces out of the pod into the test artifacts.
+
+The test phase only captures data: the S3 export of the captured traces
+runs from the CI entrypoint after the tests (upload_captured_traces), like
+the other post-test exports. Mirrors the rhaiis profiler phase, on top of
+the shared kserve profiler toolbox. Failures are non-fatal: a notification
+file is created and the benchmark phase proceeds.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from projects.core.library import config
+from projects.guidellm.toolbox.run_guidellm_benchmark import build_guidellm_args
+from projects.guidellm.toolbox.run_guidellm_benchmark.main import run as run_guidellm_benchmark
+from projects.kserve.toolbox.copy_profiler_traces.main import run as copy_profiler_traces
+from projects.kserve.toolbox.enable_profiler_gate.main import run as enable_profiler_gate
+from projects.kserve.toolbox.verify_profiler_prereqs.main import run as verify_profiler_prereqs
+from projects.llm_d.orchestration import runtime_config
+from projects.llm_d.orchestration.runtime_config import get_model_name
+
+logger = logging.getLogger(__name__)
+
+# The LLMISVC workload pods carry these labels (set by the KServe controller).
+WORKLOAD_COMPONENT_LABEL = "app.kubernetes.io/component=llminferenceservice-workload"
+SERVING_CONTAINER = "main"
+
+
+def is_enabled() -> bool:
+    """Return whether the profiler phase is enabled."""
+    return bool(config.project.get_config("profiler.enabled", default_value=False))
+
+
+def validate_config() -> None:
+    """Fail fast on missing upload prerequisites, before anything is deployed."""
+    if not config.project.get_config("profiler.version", default_value=""):
+        raise ValueError(
+            "profiler.version is required to upload profiler traces "
+            "(e.g. 'vLLM-0.24.0'); set it in the profiler config or via /var"
+        )
+
+
+def _pod_selector(llmisvc_name: str) -> str:
+    return f"app.kubernetes.io/name={llmisvc_name},{WORKLOAD_COMPONENT_LABEL}"
+
+
+def _benchconf_spec(benchmark_cfg: dict[str, Any]) -> dict[str, Any] | None:
+    """Resolve and parse the benchconf config referenced by the benchmark."""
+    benchconf_ref = benchmark_cfg.get("benchconf")
+    if not benchconf_ref:
+        return None
+
+    from projects.guidellm.library import benchconf as benchconf_lib
+
+    if not benchconf_lib._is_enabled():
+        return None
+    config_path = benchconf_lib.resolve_config_path(benchconf_ref)
+    with open(config_path) as f:
+        return yaml.safe_load(f)
+
+
+def derive_gate_label(benchconf_spec: dict[str, Any]) -> str:
+    """Derive the profiler gate label (islN_oslM) from the benchconf data spec."""
+    data = benchconf_spec.get("spec", {}).get("data", [])
+    if not data:
+        raise ValueError(
+            "benchconf spec has no data entries; cannot derive the profiler gate label"
+        )
+    first = data[0]
+    isl = first.get("prompt_tokens")
+    osl = first.get("output_tokens")
+    if isl is None or osl is None:
+        raise ValueError(
+            f"benchconf data entry has no prompt_tokens/output_tokens: {first}; "
+            "set profiler.labels explicitly instead"
+        )
+    return f"isl{isl}_osl{osl}"
+
+
+def _data_arg(benchconf_spec: dict[str, Any]) -> str:
+    """Build the GuideLLM --data argument from the benchconf data spec.
+
+    Scalar fields are passed through; nested structures (e.g. prefix_buckets)
+    are flattened with the [i].key syntax GuideLLM understands. Only the
+    prompt/output token counts matter for gate matching.
+    """
+    data = benchconf_spec["spec"]["data"][0]
+    parts: list[str] = [f"kind={data.get('kind', 'synthetic_text')}"]
+
+    def _flatten(value: Any, prefix: str = "") -> None:
+        for key, item in value.items():
+            if key == "kind":
+                continue
+            name = f"{prefix}.{key}" if prefix else key
+            if isinstance(item, dict):
+                _flatten(item, name)
+            elif isinstance(item, list):
+                for index, element in enumerate(item):
+                    if isinstance(element, dict):
+                        _flatten(element, f"{name}[{index}]")
+                    else:
+                        parts.append(f"{name}[{index}]={element}")
+            else:
+                parts.append(f"{name}={item}")
+
+    _flatten(data)
+    return ",".join(parts)
+
+
+def build_profiler_args(
+    benchmark_cfg: dict[str, Any], benchconf_spec: dict[str, Any] | None
+) -> list[str]:
+    """Build the GuideLLM arguments for the short profiler run.
+
+    benchconf_spec may be None when profiler.labels are configured
+    explicitly: the benchmark's own --backend/--data arguments are then
+    used as-is, and a value that cannot be derived fails with a clear
+    error instead of a None dereference.
+    """
+    profiler_cfg = config.project.get_config("profiler", print=False)
+
+    args = build_guidellm_args(benchmark_cfg)
+    if not any(arg.startswith("--backend=") for arg in args):
+        if benchconf_spec is None:
+            raise ValueError(
+                "Cannot derive the profiler --backend argument: the benchmark "
+                "has no benchconf reference and no explicit --backend argument"
+            )
+        backend = benchconf_spec.get("spec", {}).get("backend", {})
+        backend_parts = [f"kind={backend.get('kind', 'openai_http')}"]
+        if backend.get("request_format"):
+            backend_parts.append(f"request_format={backend['request_format']}")
+        args.append("--backend=" + ",".join(backend_parts))
+
+    if not any(arg.startswith("--data=") for arg in args):
+        if benchconf_spec is None:
+            raise ValueError(
+                "Cannot derive the profiler --data argument: the benchmark "
+                "has no benchconf reference and no explicit --data argument"
+            )
+        args.append(f"--data={_data_arg(benchconf_spec)}")
+
+    rates = profiler_cfg.get("rates", [1])
+    rendered_rates = ",".join(str(rate) for rate in rates)
+    args.append(f"--rate={rendered_rates}")
+    args.append(f"--max-seconds={profiler_cfg.get('max_seconds', 60)}")
+
+    if not any(arg.startswith(("--tokenizer=", "--processor=")) for arg in args):
+        args.append(f"--tokenizer=kind=huggingface_auto,model={get_model_name()}")
+
+    return args
+
+
+# Whether the profiler phase drove the model in this process. Burn-in is
+# redundant only when the workload actually ran, not merely when it was
+# configured: a prerequisite failure leaves the model cold and burn-in
+# must still prime it.
+_profiler_workload_completed = False
+
+
+def workload_completed() -> bool:
+    """Return whether the profiler phase drove the model in this process."""
+    return _profiler_workload_completed
+
+
+def run_profiler_phase(*, endpoint_url: str, llmisvc_name: str, namespace: str) -> None:
+    """Run the profiler phase; failures are reported and do not stop the test.
+
+    No-op when the profiler is disabled: do_test calls this unconditionally,
+    and a disabled run must not verify prerequisites or emit failure
+    notifications.
+    """
+    # Reset per run_spec: run_all_tests drives several do_test calls in this
+    # process, and a workload-completed flag left over from a previous
+    # run_spec would skip this run_spec's burn-in even when its own profiler
+    # phase failed before driving the (different, cold) model.
+    global _profiler_workload_completed
+    _profiler_workload_completed = False
+
+    if not is_enabled():
+        return
+
+    from projects.core.library.ci import add_notification_file
+
+    try:
+        _run_profiler_phase(
+            endpoint_url=endpoint_url, llmisvc_name=llmisvc_name, namespace=namespace
+        )
+    except Exception:
+        logger.exception("Profiler phase failed")
+        add_notification_file(
+            "profiler-failed",
+            "Profiler trace collection or upload failed; the benchmark phase "
+            "continues. See the profiler task logs.",
+        )
+
+
+def _run_profiler_phase(*, endpoint_url: str, llmisvc_name: str, namespace: str) -> None:
+    global _profiler_workload_completed
+    profiler_cfg = config.project.get_config("profiler", print=False)
+    benchmark_cfg = runtime_config.get_benchmark_config() or {}
+    benchmark_key = runtime_config.get_benchmark_keys()[0]
+
+    logger.info("Verifying profiler prerequisites")
+    verify_profiler_prereqs(namespace=namespace)
+
+    benchconf_spec = _benchconf_spec(benchmark_cfg)
+    labels = list(profiler_cfg.get("labels") or [])
+    if not labels:
+        if benchconf_spec is None:
+            raise ValueError(
+                "Cannot derive the profiler gate label: the benchmark has no "
+                "benchconf reference; set profiler.labels explicitly"
+            )
+        labels = [derive_gate_label(benchconf_spec)]
+        logger.info("Derived profiler gate label from benchconf: %s", labels[0])
+
+    guidellm_args = build_profiler_args(benchmark_cfg, benchconf_spec)
+    pod_selector = _pod_selector(llmisvc_name)
+
+    from projects.core.library import env
+
+    with env.NextArtifactDir(f"profiler_{benchmark_key}"):
+        for label_index, gate_value in enumerate(labels):
+            logger.info("Profiling label=%s", gate_value)
+            enable_profiler_gate(
+                pod_selector=pod_selector,
+                namespace=namespace,
+                container=SERVING_CONTAINER,
+                gate_value=gate_value,
+                clear_traces=label_index == 0,
+            )
+            try:
+                run_guidellm_benchmark(
+                    endpoint_url=endpoint_url,
+                    name=f"guidellm-profiler-{llmisvc_name}",
+                    namespace=namespace,
+                    image=benchmark_cfg.get("image"),
+                    timeout=profiler_cfg.get("max_seconds", 60) * 10,
+                    guidellm_args=guidellm_args,
+                    # The profiler run drives the model to fill the profiling
+                    # window; its results must not be ingested as benchmark
+                    # measurements (same treatment as the burn-in run).
+                    skip_from_postprocessing=True,
+                )
+            finally:
+                enable_profiler_gate(
+                    pod_selector=pod_selector,
+                    namespace=namespace,
+                    container=SERVING_CONTAINER,
+                    disable=True,
+                )
+
+        # The workload ran; a later trace-copy or metadata failure must not
+        # un-prime the model for the benchmark (burn-in stays skipped).
+        _profiler_workload_completed = True
+
+        logger.info("Copying profiler traces from pod")
+        copy_result = copy_profiler_traces(
+            pod_selector=pod_selector,
+            namespace=namespace,
+            container=SERVING_CONTAINER,
+            transfer_timeout_seconds=profiler_cfg.get("transfer_timeout_seconds", 300),
+        )
+        trace_files = [Path(path) for path in copy_result.copied_traces]
+
+    _write_upload_metadata(profiler_cfg, trace_files, profile_labels=labels)
+
+
+# Written next to the captured traces by the test phase; the post-test
+# export (upload_captured_traces) reads it back.
+UPLOAD_METADATA_FILENAME = "profiler_upload.yaml"
+
+
+def _write_upload_metadata(
+    profiler_cfg: dict[str, Any],
+    trace_files: list[Path],
+    *,
+    profile_labels: list[str],
+) -> None:
+    """Persist what the post-test export needs to upload the captured traces.
+
+    The test phase captures data into the artifacts; the S3 export runs from
+    the CI entrypoint after the tests, so its parameters (model, labels, S3
+    destination, ...) must survive next to the traces — per run_spec, which
+    the post-test config no longer resolves.
+    """
+    if not trace_files:
+        raise RuntimeError("No rank-0 profiler traces captured to upload")
+
+    deployment_profile = runtime_config.get_deployment_profile()
+    metadata = {
+        "model_name": get_model_name(),
+        "accelerator": profiler_cfg.get("accelerator") or "unknown",
+        "tp_size": int(deployment_profile.get("tensor_parallelism", 1)),
+        "version": profiler_cfg.get("version", ""),
+        "profile_labels": profile_labels,
+        "s3_bucket": profiler_cfg.get("s3_bucket", ""),
+        "s3_prefix": profiler_cfg.get("s3_prefix", ""),
+        "vault": profiler_cfg.get("vault", ""),
+        "credentials_file": profiler_cfg.get("credentials_file", "aws.credentials"),
+    }
+    metadata_path = trace_files[0].parent / UPLOAD_METADATA_FILENAME
+    metadata_path.write_text(yaml.safe_dump(metadata, sort_keys=False))
+    logger.info("Wrote profiler upload metadata: %s", metadata_path)
+
+
+def upload_captured_traces(base_artifact_dir: Path) -> None:
+    """Upload the profiler traces captured by the test phase to S3.
+
+    Runs from the CI entrypoint after the tests: the test phase captures the
+    traces and their upload metadata into the artifacts, and the export
+    happens here with the other post-test exports (like the dashboard CSV
+    sync). Local traces are removed after a verified upload. No-op when no
+    traces were captured.
+    """
+    metadata_files = sorted(base_artifact_dir.rglob(UPLOAD_METADATA_FILENAME))
+    if not metadata_files:
+        return
+
+    from projects.core.library.ci import add_notification_file
+    from projects.kserve.library.profiler_upload import (
+        select_rank0_profiler_traces,
+        upload_profiler_traces_to_s3,
+    )
+
+    dry_run = config.project.get_config("caliper.export.dry_run", False)
+    failures = []
+
+    for metadata_path in metadata_files:
+        metadata = yaml.safe_load(metadata_path.read_text(encoding="utf-8"))
+        trace_files = select_rank0_profiler_traces(metadata_path.parent.iterdir())
+        if not trace_files:
+            logger.warning("No rank-0 traces left next to %s, skipping", metadata_path)
+            continue
+
+        logger.info("Uploading %d rank-0 profiler trace files", len(trace_files))
+        try:
+            result = upload_profiler_traces_to_s3(
+                trace_files,
+                model_name=metadata["model_name"],
+                accelerator=metadata["accelerator"],
+                tp_size=int(metadata["tp_size"]),
+                version=metadata["version"],
+                profile_labels=metadata["profile_labels"],
+                s3_bucket=metadata["s3_bucket"],
+                s3_prefix=metadata["s3_prefix"],
+                vault_name=metadata["vault"],
+                credentials_file=metadata["credentials_file"],
+                dry_run=dry_run,
+            )
+            logger.info("Profiler trace upload result: %s", result)
+            if result.get("status") != "success":
+                raise RuntimeError("Profiler trace upload did not complete successfully")
+            if not result.get("dry_run") and result.get("uploaded") != len(trace_files):
+                raise RuntimeError(
+                    f"Profiler trace upload incomplete: {result.get('uploaded', 0)} "
+                    f"of {len(trace_files)} files uploaded"
+                )
+            if not result.get("dry_run"):
+                for trace_file in trace_files:
+                    trace_file.unlink()
+                logger.info("Removed local profiler traces after verified S3 upload")
+        except Exception:
+            logger.exception("Profiler trace upload failed for %s", metadata_path)
+            failures.append(metadata_path)
+
+    if failures:
+        add_notification_file(
+            "profiler-trace-upload-failed",
+            "Uploading the captured profiler traces to S3 failed; the traces "
+            "remain in the test artifacts. See the CI log.",
+        )
+        raise RuntimeError(
+            f"Profiler trace upload failed for {len(failures)} capture(s): "
+            + ", ".join(str(path) for path in failures)
+        )
