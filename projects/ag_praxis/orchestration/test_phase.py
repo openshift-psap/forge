@@ -1,5 +1,6 @@
 import contextlib
 import logging
+import os
 import sys
 from datetime import UTC, datetime
 
@@ -261,7 +262,13 @@ def _benchmark_iteration_count() -> int:
     return iterations
 
 
-def _run_guidellm(test_namespace: str, endpoint_url: str, api_key_file_path=None, ep_name=None):
+def _run_guidellm(
+    test_namespace: str,
+    endpoint_url: str,
+    api_key_file_path=None,
+    ep_name=None,
+    refresh_api_key=None,
+):
     """Run the warmup (if enabled) then the main GuideLLM benchmark sweep.
 
     Each rate level is captured test.benchmark_iterations times, back to
@@ -269,6 +276,10 @@ def _run_guidellm(test_namespace: str, endpoint_url: str, api_key_file_path=None
     starts, so post-processing can compute the run-to-run variability per
     level (each run's results carry their iteration via the iteration_id
     marker).
+
+    refresh_api_key, when set, is called with the previous key file path at
+    the start of every iteration after the first: ephemeral MaaS keys expire
+    after 1h, so each iteration beyond the first begins with a fresh key.
     """
     if config.project.get_config("test.run_warmup"):
         warmup_key = config.project.get_config("workloads.warmup_benchmark_key")
@@ -304,6 +315,9 @@ def _run_guidellm(test_namespace: str, endpoint_url: str, api_key_file_path=None
         run_benchmark["replica_count"] = replica_count
         rate_suffix = f"{payload_name}_{sweep_name}_rate{replica_count}x{per_replica_rate}"
         for iteration in range(1, iterations + 1):
+            if iteration != 1 and refresh_api_key is not None:
+                api_key_file_path = refresh_api_key(api_key_file_path)
+                logger.info("API key refreshed for iteration %s/%s", iteration, iterations)
             suffix = rate_suffix if iterations == 1 else f"{rate_suffix}_iter{iteration}"
             logger.info(
                 "Running rate=%s (per_replica=%s, replicas=%s), iteration %s/%s",
@@ -383,7 +397,7 @@ def _resolve_maas_gateway_url():
     return gateway_url, curl_connect_to
 
 
-def _create_maas_api_key(namespace, maas_gateway_url, curl_connect_to, maas_cfg, subscription_name):
+def _create_maas_api_key(namespace, maas_gateway_url, curl_connect_to, subscription_name):
     """Create an ephemeral MaaS API key via a short-lived pod."""
     from projects.ag_praxis.toolbox.create_maas_token import main as create_maas_token_command
 
@@ -392,10 +406,35 @@ def _create_maas_api_key(namespace, maas_gateway_url, curl_connect_to, maas_cfg,
         gateway_url=maas_gateway_url,
         curl_connect_to=curl_connect_to,
         subscription_name=subscription_name,
-        expires_in=maas_cfg["api_key_expires_in"],
     )
 
     return context.api_key_file_path
+
+
+def _make_api_key_refresher(namespace, maas_gateway_url, curl_connect_to, subscription_name):
+    """Build the callback refreshing the ephemeral MaaS API key between iterations.
+
+    The gateway caps ephemeral keys at 1h, so a multi-iteration sweep cannot
+    rely on a single key: every iteration after the first starts with a fresh
+    one. The previous key file is deleted once superseded -- it is a live
+    secret on disk, and nothing reads it after its iteration completed (the
+    benchmark copies it into a namespaced Secret at job start, then cleans
+    the Secret up).
+    """
+
+    def _refresh(previous_path):
+        new_path = _create_maas_api_key(
+            namespace, maas_gateway_url, curl_connect_to, subscription_name
+        )
+        try:
+            os.remove(previous_path)
+        except OSError:
+            logger.warning(
+                "Could not remove the superseded API key file %s", previous_path, exc_info=True
+            )
+        return new_path
+
+    return _refresh
 
 
 def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
@@ -593,12 +632,16 @@ def _test_endpoint(
     try:
         _prepare_endpoint_state(ep_name, test_namespace, maas_cfg, model_name)
 
+        refresh_api_key = None
         if ep_name.startswith("maas"):
             maas_gateway_url, maas_curl_connect_to = _resolve_maas_gateway_url()
             llmisvc_name = maas_cfg["llmisvc_name"]
             subscription_name = f"{test_namespace}-{llmisvc_name}-subscription"
             api_key_path = _create_maas_api_key(
-                test_namespace, maas_gateway_url, maas_curl_connect_to, maas_cfg, subscription_name
+                test_namespace, maas_gateway_url, maas_curl_connect_to, subscription_name
+            )
+            refresh_api_key = _make_api_key_refresher(
+                test_namespace, maas_gateway_url, maas_curl_connect_to, subscription_name
             )
 
         _smoke_test(
@@ -612,7 +655,11 @@ def _test_endpoint(
         if run_benchmark:
             with env.NextArtifactDir("benchmarking"):
                 _run_guidellm(
-                    test_namespace, ep_url, api_key_file_path=api_key_path, ep_name=ep_name
+                    test_namespace,
+                    ep_url,
+                    api_key_file_path=api_key_path,
+                    ep_name=ep_name,
+                    refresh_api_key=refresh_api_key,
                 )
     except Exception as e:
         primary_exc = sys.exc_info()
