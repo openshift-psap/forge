@@ -51,6 +51,16 @@ postprocess:
       # includes them. The focused reports built from the same captures
       # (resource usage vs limits, auth saturation, 500-cliff) are not affected.
       skip_prometheus_report: false
+      # GuideLLM performance plots (report_performance_analysis,
+      # report_deployment_profile): error-ratio thresholds, as a fraction of
+      # requests. null means "use the default value defined in the plugin"
+      # (ERROR_RATIO_TEXT_THRESHOLD / ERROR_RATIO_CUTOFF in
+      # projects/guidellm/postprocess/guidellm/plotting/performance_analysis.py).
+      # error_ratio_text_threshold: ratio above which a rate point is labeled 'err X%'
+      # error_ratio_cutoff: ratio above which the line stops at the first failing
+      #   rate point (marked with an ✕) and later points are not drawn
+      error_ratio_text_threshold: null
+      error_ratio_cutoff: null
       # Red-flag thresholds for the test status report (report_test_status).
       # All values are null: null means "use the preferred value defined in
       # the plugin" (PRAXIS_STATUS_THRESHOLDS in
