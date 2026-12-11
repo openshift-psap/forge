@@ -71,10 +71,13 @@ auth_timeout:
 # Prometheus capture stays ON so each step also gets the auth_saturation view
 # (200-rate ceiling, instant-rejection regime) next to the success counts.
 sim_inter_token_latency:
+  platform.praxis.auth_timeout: "10s"
+  platform.praxis.extproc_max_requests: 1024
+
   test.endpoints: [maas/praxis]
   test.sweep: large
   workloads.replica_count: 4
-  workloads.sweeps.large: [128, 256, 512, 1024]
+  workloads.sweeps.large: [128, 256, 512, 768, 1024]
   test.matrix_benchmarking.deployment_level.dimensions:
     platform.sim.inter_token_latency: ["5ms", "15ms", "30ms", "60ms"]
 
