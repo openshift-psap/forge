@@ -32,7 +32,6 @@ no_optim:
   platform.praxis.auth_evaluator_cache_size: null
   platform.praxis.identity_metrics: true
 
-
 large_sweep:
   test.sweep: large
 
@@ -43,3 +42,6 @@ cutoff_sweep:
 limit_sweep:
   test.sweep: limit
   workloads.replica_count: 5
+
+no_prom:
+  prom.capture.enabled: false
