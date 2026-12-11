@@ -65,6 +65,15 @@ class AgPraxisPlugin(GuideLLMPlugin):
         visualize_config: dict[str, Any] | None,
         plugin_settings: dict[str, Any] | None = None,
     ) -> list[ReportFile]:
+        """Generate the ag_praxis visualization reports.
+
+        Accepted plugin_settings keys:
+            skip_prometheus_report: bool
+                When true, skip the generic Prometheus metrics reports
+                (``report_prometheus_metrics``) even when requested. The
+                focused reports built from the same captures (resource usage
+                vs limits, auth saturation, 500-cliff) are not affected.
+        """
         wanted = list(dict.fromkeys(report_ids or ()))
         our_ids = {
             PROMETHEUS_REPORT_ID,
@@ -109,10 +118,16 @@ class AgPraxisPlugin(GuideLLMPlugin):
                 logger.info("No test status data found in test artifacts")
 
         if prom_requested:
-            prom_reports = _generate_prometheus_reports(model, output_dir)
-            reports.extend(prom_reports)
-            if not prom_reports:
-                logger.info("No Prometheus capture data found in test artifacts")
+            if _skip_prometheus_report(plugin_settings):
+                logger.info(
+                    "Skipping the Prometheus metrics reports (plugin setting "
+                    "'skip_prometheus_report')"
+                )
+            else:
+                prom_reports = _generate_prometheus_reports(model, output_dir)
+                reports.extend(prom_reports)
+                if not prom_reports:
+                    logger.info("No Prometheus capture data found in test artifacts")
 
         if resource_requested:
             resource_reports = _generate_resource_reports(model, output_dir)
@@ -357,6 +372,11 @@ def _generate_resource_reports(model: UnifiedRunModel, output_dir: Path) -> list
             logger.info("Generated resource report: %s", report_path)
 
     return reports
+
+
+def _skip_prometheus_report(plugin_settings: dict[str, Any] | None) -> bool:
+    """Honor the ``skip_prometheus_report`` plugin setting (default: false)."""
+    return bool((plugin_settings or {}).get("skip_prometheus_report", False))
 
 
 def _generate_prometheus_reports(model: UnifiedRunModel, output_dir: Path) -> list[ReportFile]:
