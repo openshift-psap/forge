@@ -670,12 +670,57 @@ def test_extract_results_writes_skip_from_postprocessing_marker(
     from projects.guidellm.toolbox.run_guidellm_benchmark import main
 
     monkeypatch.setattr(main, "extract_results_from_sidecar", lambda args, ctx, results_dir: [])
-    args = SimpleNamespace(artifact_dir=tmp_path, use_pvc=False, skip_from_postprocessing=skip)
+    args = SimpleNamespace(
+        artifact_dir=tmp_path, use_pvc=False, skip_from_postprocessing=skip, iteration=None
+    )
 
     main.extract_results.__wrapped__(args, SimpleNamespace())
 
     marker = tmp_path / "results" / main.SKIP_FROM_POSTPROCESSING_MARKER
     assert marker.exists() is skip
+
+
+@pytest.mark.parametrize("iteration", [1, 2])
+def test_extract_results_writes_iteration_id_marker(tmp_path, monkeypatch, iteration: int) -> None:
+    from types import SimpleNamespace
+
+    from projects.guidellm.toolbox.run_guidellm_benchmark import main
+    from projects.guidellm.toolbox.run_guidellm_benchmark.utils import ITERATION_ID_MARKER
+
+    monkeypatch.setattr(main, "extract_results_from_sidecar", lambda args, ctx, results_dir: [])
+    args = SimpleNamespace(
+        artifact_dir=tmp_path, use_pvc=False, skip_from_postprocessing=False, iteration=iteration
+    )
+
+    main.extract_results.__wrapped__(args, SimpleNamespace())
+
+    marker = tmp_path / "results" / ITERATION_ID_MARKER
+    assert marker.exists()
+    assert marker.read_text() == f"{iteration}\n"
+
+
+def test_extract_results_no_iteration_id_marker_by_default(tmp_path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from projects.guidellm.toolbox.run_guidellm_benchmark import main
+    from projects.guidellm.toolbox.run_guidellm_benchmark.utils import ITERATION_ID_MARKER
+
+    monkeypatch.setattr(main, "extract_results_from_sidecar", lambda args, ctx, results_dir: [])
+    args = SimpleNamespace(
+        artifact_dir=tmp_path, use_pvc=False, skip_from_postprocessing=False, iteration=None
+    )
+
+    main.extract_results.__wrapped__(args, SimpleNamespace())
+
+    assert not (tmp_path / "results" / ITERATION_ID_MARKER).exists()
+
+
+@pytest.mark.parametrize("iteration", [0, -1, 1.5, "2"])
+def test_run_rejects_invalid_iteration(iteration) -> None:
+    from projects.guidellm.toolbox.run_guidellm_benchmark import main
+
+    with pytest.raises(ValueError, match="iteration"):
+        main.run(endpoint_url="http://endpoint", iteration=iteration)
 
 
 def test_validate_parameters_rejects_conflicting_retention_flags() -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import logging
 from pathlib import Path
 from typing import Any
@@ -242,6 +243,14 @@ def _safe_get_curve_value(curves: dict, metric_name: str, index: int, default: A
 # Error-ratio threshold above which the ratio is printed as text on plot markers.
 ERROR_RATIO_TEXT_THRESHOLD = 0.05
 
+# Error-ratio threshold above which a curve is considered broken: the line is
+# truncated at the first rate point exceeding it and the point is marked with an ✕.
+ERROR_RATIO_CUTOFF = 0.05
+
+# Both thresholds can be overridden per report through the plugin settings
+# (GuideLLMPlugin.visualize: keys "error_ratio_text_threshold" and
+# "error_ratio_cutoff"). The values defined here are the defaults.
+
 
 def _error_ratio_at_point(curves: dict, index: int) -> float | None:
     """Compute errored / (errored + successful) at a rate point.
@@ -260,20 +269,53 @@ def _error_ratio_at_point(curves: dict, index: int) -> float | None:
     return errored / total
 
 
-def _error_ratio_marker_text(error_ratios: pd.Series) -> list[str]:
+def _error_ratio_marker_text(
+    error_ratios: pd.Series,
+    threshold: float = ERROR_RATIO_TEXT_THRESHOLD,
+) -> list[str]:
     """Return an 'err X%' label per point, empty below the display threshold."""
     return [
-        f"err {ratio:.1%}" if pd.notna(ratio) and ratio > ERROR_RATIO_TEXT_THRESHOLD else ""
+        f"err {ratio:.1%}" if pd.notna(ratio) and ratio > threshold else ""
         for ratio in error_ratios
     ]
 
 
-def _marker_text(source_df: pd.DataFrame) -> list[str] | None:
+def _marker_text(
+    source_df: pd.DataFrame,
+    threshold: float = ERROR_RATIO_TEXT_THRESHOLD,
+) -> list[str] | None:
     """Error-ratio labels aligned with source_df rows, or None when unavailable."""
     if "error_ratio" not in source_df.columns:
         return None
 
-    return _error_ratio_marker_text(source_df["error_ratio"])
+    return _error_ratio_marker_text(source_df["error_ratio"], threshold)
+
+
+def _split_at_error_cutoff(
+    source_df: pd.DataFrame,
+    cutoff: float = ERROR_RATIO_CUTOFF,
+) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+    """Split a rate-point series at the first point whose error ratio exceeds the cutoff.
+
+    Args:
+        source_df: rows sorted by x value, one row per rate point
+        cutoff: error ratio above which the curve is considered broken
+
+    Returns:
+        (kept, failure): kept holds the rate points before the first point whose
+        error_ratio exceeds the cutoff; failure is that point as a
+        single-row DataFrame, or None when no point exceeds the cutoff (points
+        with an unavailable error ratio never trigger the cutoff).
+    """
+    if "error_ratio" not in source_df.columns or source_df.empty:
+        return source_df, None
+
+    failing = (source_df["error_ratio"] > cutoff).to_numpy()
+    if not failing.any():
+        return source_df, None
+
+    first = int(failing.argmax())
+    return source_df.iloc[:first], source_df.iloc[first : first + 1]
 
 
 def _custom_configuration_sort_key(config_name: str) -> tuple[int, str]:
@@ -318,6 +360,7 @@ def create_dataframe_from_records(
     """
     logger.info(f"📊 Converting {len(records)} records to analysis dataframe...")
     data = []
+    replica_merged_percentiles = False
 
     logger.info("🔍 Analyzing parameter variations for meaningful legend names...")
     varying_params = get_varying_parameters(records, priority_keys=legend_keys)
@@ -335,6 +378,7 @@ def create_dataframe_from_records(
 
         # Extract performance curves data
         request_rates = record.metrics.get("request_rate", [])
+        replica_merged_percentiles |= bool(record.metrics.get("performance_curves_replica_merged"))
 
         if not (
             isinstance(request_rates, list)
@@ -394,6 +438,9 @@ def create_dataframe_from_records(
                 "request_latency_median_s": _safe_get_curve_value(
                     curves, "request_latency_median", i, 0.0
                 ),
+                "request_latency_max_s": _safe_get_curve_value(
+                    curves, "request_latency_max", i, 0.0
+                ),
                 "request_latency_p95_s": _safe_get_curve_value(
                     curves, "request_latency_p95", i, 0.0
                 ),
@@ -413,6 +460,7 @@ def create_dataframe_from_records(
                     curves, "request_latency_p90", i, 0.0
                 ),
                 "ttft_median_s": _safe_get_curve_value(curves, "ttft_median", i, 0.0),
+                "ttft_max_s": _safe_get_curve_value(curves, "ttft_max", i, 0.0),
                 "ttft_p10_s": _safe_get_curve_value(curves, "ttft_p10", i, 0.0),
                 "ttft_p25_s": _safe_get_curve_value(curves, "ttft_p25", i, 0.0),
                 "ttft_p50_s": _safe_get_curve_value(curves, "ttft_p50", i, 0.0),
@@ -428,6 +476,9 @@ def create_dataframe_from_records(
                 "itl_p95_s": _safe_get_curve_value(curves, "itl_p95", i, 0.0),
                 "tpot_median_s": _safe_get_curve_value(curves, "tpot_median", i, 0.0),
                 "tpot_p95_s": _safe_get_curve_value(curves, "tpot_p95", i, 0.0),
+                "output_tokens_per_second_max": _safe_get_curve_value(
+                    curves, "output_tokens_per_second_max", i, 0.0
+                ),
                 "output_tokens_per_second_p10": _safe_get_curve_value(
                     curves, "output_tokens_per_second_p10", i, 0.0
                 ),
@@ -443,6 +494,12 @@ def create_dataframe_from_records(
                 "output_tokens_per_second_p90": _safe_get_curve_value(
                     curves, "output_tokens_per_second_p90", i, 0.0
                 ),
+                "request_rate_max": _safe_get_curve_value(curves, "request_rate_max", i, 0.0),
+                "request_rate_p10": _safe_get_curve_value(curves, "request_rate_p10", i, 0.0),
+                "request_rate_p25": _safe_get_curve_value(curves, "request_rate_p25", i, 0.0),
+                "request_rate_p50": _safe_get_curve_value(curves, "request_rate_p50", i, 0.0),
+                "request_rate_p75": _safe_get_curve_value(curves, "request_rate_p75", i, 0.0),
+                "request_rate_p90": _safe_get_curve_value(curves, "request_rate_p90", i, 0.0),
             }
             data.append(row)
 
@@ -453,6 +510,10 @@ def create_dataframe_from_records(
     logger.info(f"✅ Successfully processed {len(data)} data points from {len(records)} records")
     df = pd.DataFrame(data)
     df.attrs["legend_title"] = create_legend_title(varying_params)
+    # Set when a record collapsed multiple replicas per concurrency level:
+    # its percentile values are averages of per-replica percentiles, and plots
+    # must disclose that instead of presenting them as combined percentiles.
+    df.attrs["percentiles_averaged_across_replicas"] = replica_merged_percentiles
 
     # Sort for consistent ordering
     logger.info("📋 Organizing data by configuration, concurrency, and request rate...")
@@ -520,62 +581,53 @@ def create_dataframe_from_records(
 
 
 # Core plotting functions that return figures
-def create_throughput_scaling_plot(df: pd.DataFrame, title_context: str = ""):
-    """Create throughput scaling scatter plot."""
+def create_throughput_scaling_plot(
+    df: pd.DataFrame,
+    title_context: str = "",
+    *,
+    error_ratio_text_threshold: float = ERROR_RATIO_TEXT_THRESHOLD,
+    error_ratio_cutoff: float = ERROR_RATIO_CUTOFF,
+):
+    """Create RPS scaling plot: measured request rate vs requested concurrency."""
     try:
-        logger.info("📈 Creating throughput scaling scatter plot...")
-        import plotly.express as px
+        logger.info("📈 Creating RPS scaling plot...")
 
         if df.empty:
-            logger.info("⚠️  No data available for throughput scaling plot")
+            logger.info("⚠️  No data available for RPS scaling plot")
             return None
 
-        title = f"Request Throughput vs Concurrency by Configuration{title_context}"
+        has_replicas = "replica_index" in df.columns and (df["replica_index"] > 0).any()
+        x_label = (
+            "Cumulated Concurrency Level (Requested)"
+            if has_replicas
+            else "Concurrency Level (Requested)"
+        )
 
-        # Get ordered configuration list to maintain consistent legend order
-        config_names = df["test_configuration"].drop_duplicates().tolist()
-        config_order = sorted_config_names(config_names)
-
-        fig = px.scatter(
+        fig = _build_line_with_replica_scatter(
             df,
-            x="intended_concurrency",
-            y="request_rate",
-            color="test_configuration",
-            color_discrete_map=config_color_map(config_names),
-            size="tokens_per_second",
-            text=_marker_text(df),
-            hover_data={
-                "strategy": True,
+            x_col="intended_concurrency",
+            y_col="request_rate",
+            title=f"RPS Scaling by Configuration{title_context}",
+            x_label=x_label,
+            y_label="Request Rate (req/s)",
+            extra_hover_cols={
                 "request_latency_median_s": ":.3f",
                 "ttft_median_s": ":.3f",
                 "tokens_per_second": ":.0f",
                 "request_concurrency": ":.1f",
                 "error_ratio": ":.1%",
-                "replica_index": True,
             },
-            title=title,
-            labels={
-                "intended_concurrency": "Concurrency Level (Requested)",
-                "request_rate": "Request Rate (req/s)",
-                "test_configuration": "Configuration",
-                "request_concurrency": "Achieved Concurrency",
-            },
-            category_orders={"test_configuration": config_order},
+            error_ratio_text_threshold=error_ratio_text_threshold,
+            error_ratio_cutoff=error_ratio_cutoff,
         )
 
-        fig.update_traces(textposition="top center", textfont={"size": 10})
-        fig.update_layout(
-            showlegend=True,
-            legend_title_text=df.attrs.get("legend_title"),
-            **PLOT_CONFIG,
-        )
         fig.update_yaxes(rangemode="tozero")
 
-        logger.info("✅ Throughput scaling plot created successfully")
+        logger.info("✅ RPS scaling plot created successfully")
         return fig
 
     except Exception as e:
-        logger.info(f"❌ Failed to create throughput scaling plot: {e}")
+        logger.info(f"❌ Failed to create RPS scaling plot: {e}")
         return None
 
 
@@ -585,6 +637,9 @@ def create_latency_vs_concurrency_plot(
     y_col: str = "request_latency_median_s",
     y_label: str = "Request Latency (median, s)",
     title_suffix: str = "",
+    *,
+    error_ratio_text_threshold: float = ERROR_RATIO_TEXT_THRESHOLD,
+    error_ratio_cutoff: float = ERROR_RATIO_CUTOFF,
 ):
     """Create request latency vs requested concurrency line plot."""
     try:
@@ -618,6 +673,8 @@ def create_latency_vs_concurrency_plot(
                 "error_ratio": ":.1%",
             },
             y_hover_format=":.3f",
+            error_ratio_text_threshold=error_ratio_text_threshold,
+            error_ratio_cutoff=error_ratio_cutoff,
         )
 
         logger.info("✅ Latency vs concurrency plot created successfully")
@@ -628,75 +685,123 @@ def create_latency_vs_concurrency_plot(
         return None
 
 
-def create_request_latency_percentiles_plot(df: pd.DataFrame, title_context: str = ""):
-    """Create request latency percentiles plot showing P10-P90 per concurrency level."""
+# Line style and opacity per series label in the percentile plots.
+# "Max" uses a distinct dash so it reads apart from the P50 solid line.
+_PERCENTILE_STYLES: dict[str, tuple[dict, float]] = {
+    "P10": ({"width": 2, "dash": "longdash"}, 0.6),
+    "P25": ({"width": 2, "dash": "dot"}, 0.7),
+    "P50": ({"width": 4, "dash": "solid"}, 1.0),
+    "P75": ({"width": 3, "dash": "dash"}, 0.9),
+    "P90": ({"width": 2, "dash": "dashdot"}, 0.8),
+    "Max": ({"width": 2, "dash": "longdashdot"}, 0.55),
+}
+
+
+def _create_percentiles_plot(
+    df: pd.DataFrame,
+    *,
+    columns: dict[str, str],
+    title: str,
+    yaxis_title: str,
+    log_y: bool = False,
+):
+    """Build a percentile line plot: one line per series label per configuration.
+
+    Args:
+        df: dataframe from create_dataframe_from_records, one row per rate point
+        columns: series label -> dataframe column (e.g. "P50" -> "ttft_p50_s")
+        title: full plot title, including the higher/lower-is-better subtitle
+        yaxis_title: y-axis label
+        log_y: use a logarithmic y-axis. Needed when the Max series is orders of
+            magnitude above the percentiles (per-update rate metrics). Zero
+            values cannot appear on a log axis and are dropped by plotly.
+    """
     try:
         import plotly.graph_objects as go
 
         if df.empty:
             return None
 
-        percentile_cols = [
-            "request_latency_p10_s",
-            "request_latency_p25_s",
-            "request_latency_p50_s",
-            "request_latency_p75_s",
-            "request_latency_p90_s",
-        ]
-        available_cols = [col for col in percentile_cols if col in df.columns]
-        if not available_cols:
+        if df.attrs.get("percentiles_averaged_across_replicas"):
+            # Multi-replica levels were merged; their percentile values are
+            # averages of per-replica percentiles (see
+            # _merge_replica_performance_curves), not combined percentiles.
+            title += (
+                "<br><sup>Levels merged across replicas show averages "
+                "of per-replica percentiles</sup>"
+            )
+
+        available = {label: col for label, col in columns.items() if col in df.columns}
+        if not available:
+            logger.warning(f"⚠️  None of the percentile columns {sorted(columns.values())} found")
             return None
 
-        has_data = any((df[col] > 0).any() for col in available_cols)
-        if not has_data:
+        if not any((df[col] > 0).any() for col in available.values()):
             return None
-
-        title = f"Request Latency Percentiles vs Concurrency{title_context}<br><sub>Lower is better</sub>"
 
         fig = go.Figure()
 
-        configurations = sorted_config_names(df["test_configuration"].drop_duplicates().tolist())
-        color_map = config_color_map(df["test_configuration"].drop_duplicates().tolist())
-
-        percentiles = [
-            ("P10", "request_latency_p10_s", {"width": 2, "dash": "longdash"}, 0.6),
-            ("P25", "request_latency_p25_s", {"width": 2, "dash": "dot"}, 0.7),
-            ("P50", "request_latency_p50_s", {"width": 4, "dash": "solid"}, 1.0),
-            ("P75", "request_latency_p75_s", {"width": 3, "dash": "dash"}, 0.9),
-            ("P90", "request_latency_p90_s", {"width": 2, "dash": "dashdot"}, 0.8),
-        ]
+        config_names = df["test_configuration"].drop_duplicates().tolist()
+        configurations = sorted_config_names(config_names)
+        color_map = config_color_map(config_names)
 
         for config in configurations:
             config_df = df[df["test_configuration"] == config].sort_values("intended_concurrency")
 
-            for perc_name, perc_col, line_style, opacity in percentiles:
-                if perc_col in config_df.columns and not config_df[perc_col].isna().all():
-                    fig.add_trace(
-                        go.Scatter(
-                            x=config_df["intended_concurrency"],
-                            y=config_df[perc_col],
-                            mode="lines+markers",
-                            name=f"{config} - {perc_name}",
-                            line=dict(color=color_map[config], **line_style),
-                            opacity=opacity,
-                        )
+            for label, col in available.items():
+                if col not in config_df.columns or config_df[col].isna().all():
+                    continue
+
+                line_style, opacity = _PERCENTILE_STYLES.get(
+                    label, ({"width": 2, "dash": "solid"}, 0.8)
+                )
+                fig.add_trace(
+                    go.Scatter(
+                        x=config_df["intended_concurrency"],
+                        y=config_df[col],
+                        mode="lines+markers",
+                        name=f"{config} - {label}",
+                        line=dict(color=color_map[config], **line_style),
+                        opacity=opacity,
                     )
+                )
 
         fig.update_layout(
             title=title,
             xaxis_title="Concurrency Level (Requested)",
-            yaxis_title="Request Latency (s)",
+            yaxis_title=yaxis_title,
             showlegend=True,
             legend_title_text=df.attrs.get("legend_title"),
             **PLOT_CONFIG_LARGE,
         )
-        fig.update_yaxes(rangemode="tozero")
+        if log_y:
+            fig.update_yaxes(type="log")
+        else:
+            fig.update_yaxes(rangemode="tozero")
 
         return fig
 
     except Exception as e:
-        logger.info(f"Failed to create request latency percentiles plot: {e}")
+        logger.info(f"Failed to create percentiles plot '{title}': {e}")
         return None
+
+
+def create_request_latency_percentiles_plot(df: pd.DataFrame, title_context: str = ""):
+    """Create request latency percentiles plot showing P10-P90 and max per concurrency level."""
+    return _create_percentiles_plot(
+        df,
+        columns={
+            "P10": "request_latency_p10_s",
+            "P25": "request_latency_p25_s",
+            "P50": "request_latency_p50_s",
+            "P75": "request_latency_p75_s",
+            "P90": "request_latency_p90_s",
+            "Max": "request_latency_max_s",
+        },
+        title=f"Request Latency Percentiles vs Concurrency{title_context}"
+        "<br><sub>Lower is better</sub>",
+        yaxis_title="Request Latency (s)",
+    )
 
 
 def _build_line_with_replica_scatter(
@@ -709,11 +814,18 @@ def _build_line_with_replica_scatter(
     y_label: str,
     extra_hover_cols: dict[str, str],
     y_hover_format: str = ":.1f",
+    error_ratio_text_threshold: float = ERROR_RATIO_TEXT_THRESHOLD,
+    error_ratio_cutoff: float = ERROR_RATIO_CUTOFF,
 ):
     """Build a plotly figure with mean trend line and individual replica markers.
 
     When only one replica exists per concurrency level, behaves identically to
     a plain ``px.line`` call.
+
+    Args:
+        error_ratio_text_threshold: error ratio above which a point is labeled 'err X%'
+        error_ratio_cutoff: error ratio above which the line is truncated, the
+            failing point marked with an ✕ and the later points not drawn
     """
     import plotly.graph_objects as go
 
@@ -734,7 +846,59 @@ def _build_line_with_replica_scatter(
             return None
         return source_df[hover_col_names].values
 
+    def _cutoff_scatter(failure_df, *, color, name, legendgroup, hovertemplate):
+        """✕ marker at the first rate point with an excessive error ratio."""
+        ratio = float(failure_df["error_ratio"].iloc[0])
+        return go.Scatter(
+            x=failure_df[x_col],
+            y=failure_df[y_col],
+            mode="markers+text",
+            text=[f"err {ratio:.0%}"],
+            textposition="top center",
+            textfont={"size": 10},
+            name=name,
+            legendgroup=legendgroup,
+            showlegend=False,
+            marker=dict(symbol="x", color=color, size=11, line=dict(width=2, color=color)),
+            customdata=_customdata(failure_df),
+            hovertemplate=hovertemplate,
+        )
+
+    def _cutoff_connector_scatter(kept_df, failure_df, *, color, name, legendgroup):
+        """Dashed segment joining the last healthy point to the ✕ marker."""
+        return go.Scatter(
+            x=[kept_df[x_col].iloc[-1], failure_df[x_col].iloc[0]],
+            y=[kept_df[y_col].iloc[-1], failure_df[y_col].iloc[0]],
+            mode="lines",
+            line=dict(color=color, width=2, dash="dash"),
+            name=name,
+            legendgroup=legendgroup,
+            showlegend=False,
+            hoverinfo="skip",
+        )
+
+    def _add_cutoff_traces(kept_df, failure_df, *, color, name, legendgroup, hovertemplate):
+        """✕ marker, joined to the line's last healthy point by a dashed segment."""
+        if failure_df is None:
+            return
+        if not kept_df.empty:
+            fig.add_trace(
+                _cutoff_connector_scatter(
+                    kept_df, failure_df, color=color, name=name, legendgroup=legendgroup
+                )
+            )
+        fig.add_trace(
+            _cutoff_scatter(
+                failure_df,
+                color=color,
+                name=name,
+                legendgroup=legendgroup,
+                hovertemplate=hovertemplate,
+            )
+        )
+
     fig = go.Figure()
+    any_cutoff = False
 
     for cfg in config_order:
         cfg_df = df[df["test_configuration"] == cfg].sort_values(x_col)
@@ -745,40 +909,65 @@ def _build_line_with_replica_scatter(
         if cfg_has_reps:
             mean_df = cfg_df.groupby(x_col, as_index=False).mean(numeric_only=True)
             mean_df = mean_df.sort_values(x_col)
+            mean_df, mean_fail = _split_at_error_cutoff(mean_df, error_ratio_cutoff)
+            if mean_fail is not None:
+                any_cutoff = True
 
+            mean_hover = (
+                f"<b>{cfg} (mean)</b><br>"
+                f"{x_label}: %{{x}}<br>"
+                f"{y_label}: %{{y{y_hover_format}}}"
+                f"{hover_suffix}<extra></extra>"
+            )
             fig.add_trace(
                 go.Scatter(
                     x=mean_df[x_col],
                     y=mean_df[y_col],
                     mode="lines+markers+text"
-                    if _marker_text(mean_df) is not None
+                    if _marker_text(mean_df, error_ratio_text_threshold) is not None
                     else "lines+markers",
-                    text=_marker_text(mean_df),
+                    text=_marker_text(mean_df, error_ratio_text_threshold),
                     textposition="top center",
                     textfont={"size": 10},
                     name=f"{cfg} (mean)",
                     line=dict(color=color, width=2),
                     marker=dict(size=8, symbol="diamond"),
                     customdata=_customdata(mean_df),
-                    hovertemplate=(
-                        f"<b>{cfg} (mean)</b><br>"
-                        f"{x_label}: %{{x}}<br>"
-                        f"{y_label}: %{{y{y_hover_format}}}"
-                        f"{hover_suffix}<extra></extra>"
-                    ),
+                    hovertemplate=mean_hover,
                 )
             )
+            if mean_fail is not None:
+                _add_cutoff_traces(
+                    mean_df,
+                    mean_fail,
+                    color=color,
+                    name=f"{cfg} (mean)",
+                    legendgroup=f"{cfg} (mean)",
+                    hovertemplate=mean_hover,
+                )
 
             replica_indices = sorted(cfg_df["replica_index"].unique())
             replicas_legend = f"{cfg} ({len(replica_indices)} replicas)"
             for ri in replica_indices:
                 ri_df = cfg_df[cfg_df["replica_index"] == ri].sort_values(x_col)
+                ri_df, ri_fail = _split_at_error_cutoff(ri_df, error_ratio_cutoff)
+                if ri_fail is not None:
+                    any_cutoff = True
+
+                replica_hover = (
+                    f"<b>{cfg} replica {ri}</b><br>"
+                    f"{x_label}: %{{x}}<br>"
+                    f"{y_label}: %{{y{y_hover_format}}}"
+                    f"{hover_suffix}<extra></extra>"
+                )
                 fig.add_trace(
                     go.Scatter(
                         x=ri_df[x_col],
                         y=ri_df[y_col],
-                        mode="markers+text" if _marker_text(ri_df) is not None else "markers",
-                        text=_marker_text(ri_df),
+                        mode="markers+text"
+                        if _marker_text(ri_df, error_ratio_text_threshold) is not None
+                        else "markers",
+                        text=_marker_text(ri_df, error_ratio_text_threshold),
                         textposition="top center",
                         textfont={"size": 10},
                         name=replicas_legend,
@@ -786,37 +975,62 @@ def _build_line_with_replica_scatter(
                         showlegend=bool(ri == replica_indices[0]),
                         marker=dict(color=color, size=6, opacity=0.6),
                         customdata=_customdata(ri_df),
-                        hovertemplate=(
-                            f"<b>{cfg} replica {ri}</b><br>"
-                            f"{x_label}: %{{x}}<br>"
-                            f"{y_label}: %{{y{y_hover_format}}}"
-                            f"{hover_suffix}<extra></extra>"
-                        ),
+                        hovertemplate=replica_hover,
                     )
                 )
+                if ri_fail is not None:
+                    fig.add_trace(
+                        _cutoff_scatter(
+                            ri_fail,
+                            color=color,
+                            name=replicas_legend,
+                            legendgroup=replicas_legend,
+                            hovertemplate=replica_hover,
+                        )
+                    )
         else:
+            cfg_df, cfg_fail = _split_at_error_cutoff(cfg_df, error_ratio_cutoff)
+            if cfg_fail is not None:
+                any_cutoff = True
+
+            cfg_hover = (
+                f"<b>{cfg}</b><br>"
+                f"{x_label}: %{{x}}<br>"
+                f"{y_label}: %{{y{y_hover_format}}}"
+                f"{hover_suffix}<extra></extra>"
+            )
             fig.add_trace(
                 go.Scatter(
                     x=cfg_df[x_col],
                     y=cfg_df[y_col],
                     mode="lines+markers+text"
-                    if _marker_text(cfg_df) is not None
+                    if _marker_text(cfg_df, error_ratio_text_threshold) is not None
                     else "lines+markers",
-                    text=_marker_text(cfg_df),
+                    text=_marker_text(cfg_df, error_ratio_text_threshold),
                     textposition="top center",
                     textfont={"size": 10},
                     name=cfg,
                     line=dict(color=color, width=2),
                     marker=dict(size=8),
                     customdata=_customdata(cfg_df),
-                    hovertemplate=(
-                        f"<b>{cfg}</b><br>"
-                        f"{x_label}: %{{x}}<br>"
-                        f"{y_label}: %{{y{y_hover_format}}}"
-                        f"{hover_suffix}<extra></extra>"
-                    ),
+                    hovertemplate=cfg_hover,
                 )
             )
+            if cfg_fail is not None:
+                _add_cutoff_traces(
+                    cfg_df,
+                    cfg_fail,
+                    color=color,
+                    name=cfg,
+                    legendgroup=cfg,
+                    hovertemplate=cfg_hover,
+                )
+
+    if any_cutoff:
+        title += (
+            f"<br><sub>✕ marks the first rate point with >{error_ratio_cutoff:.0%} failed "
+            "requests — joined by a dashed line; points beyond it are not shown</sub>"
+        )
 
     fig.update_layout(
         title=title,
@@ -831,7 +1045,13 @@ def _build_line_with_replica_scatter(
     return fig
 
 
-def create_token_throughput_vs_concurrency_plot(df: pd.DataFrame, title_context: str = ""):
+def create_token_throughput_vs_concurrency_plot(
+    df: pd.DataFrame,
+    title_context: str = "",
+    *,
+    error_ratio_text_threshold: float = ERROR_RATIO_TEXT_THRESHOLD,
+    error_ratio_cutoff: float = ERROR_RATIO_CUTOFF,
+):
     """Create token throughput vs concurrency line plot."""
     try:
         logger.info("📈 Creating token throughput vs concurrency scaling plot...")
@@ -886,6 +1106,8 @@ def create_token_throughput_vs_concurrency_plot(df: pd.DataFrame, title_context:
                 "request_concurrency": ":.1f",
                 "error_ratio": ":.1%",
             },
+            error_ratio_text_threshold=error_ratio_text_threshold,
+            error_ratio_cutoff=error_ratio_cutoff,
         )
 
         logger.info("✅ Token throughput vs concurrency plot created successfully")
@@ -972,7 +1194,13 @@ def create_cumulated_throughput_vs_concurrency_plot(df: pd.DataFrame, title_cont
         return None
 
 
-def create_requested_vs_effective_concurrency_plot(df: pd.DataFrame, title_context: str = ""):
+def create_requested_vs_effective_concurrency_plot(
+    df: pd.DataFrame,
+    title_context: str = "",
+    *,
+    error_ratio_text_threshold: float = ERROR_RATIO_TEXT_THRESHOLD,
+    error_ratio_cutoff: float = ERROR_RATIO_CUTOFF,
+):
     """Create requested vs effective concurrency plot with a y=x reference line."""
     try:
         logger.info("📈 Creating requested vs effective concurrency plot...")
@@ -994,6 +1222,8 @@ def create_requested_vs_effective_concurrency_plot(df: pd.DataFrame, title_conte
                 "request_rate": ":.1f",
                 "tokens_per_second": ":.1f",
             },
+            error_ratio_text_threshold=error_ratio_text_threshold,
+            error_ratio_cutoff=error_ratio_cutoff,
         )
 
         max_val = max(df["intended_concurrency"].max(), df["request_concurrency"].max())
@@ -1018,7 +1248,13 @@ def create_requested_vs_effective_concurrency_plot(df: pd.DataFrame, title_conte
         return None
 
 
-def create_ttft_analysis_plot(df: pd.DataFrame, title_context: str = ""):
+def create_ttft_analysis_plot(
+    df: pd.DataFrame,
+    title_context: str = "",
+    *,
+    error_ratio_text_threshold: float = ERROR_RATIO_TEXT_THRESHOLD,
+    error_ratio_cutoff: float = ERROR_RATIO_CUTOFF,
+):
     """Create TTFT analysis line plot."""
     try:
         logger.info("📈 Creating TTFT (Time to First Token) analysis plot...")
@@ -1060,6 +1296,8 @@ def create_ttft_analysis_plot(df: pd.DataFrame, title_context: str = ""):
                 "error_ratio": ":.1%",
             },
             y_hover_format=":.3f",
+            error_ratio_text_threshold=error_ratio_text_threshold,
+            error_ratio_cutoff=error_ratio_cutoff,
         )
 
         logger.info("✅ TTFT analysis plot created successfully")
@@ -1071,171 +1309,58 @@ def create_ttft_analysis_plot(df: pd.DataFrame, title_context: str = ""):
 
 
 def create_ttft_percentiles_plot(df: pd.DataFrame, title_context: str = ""):
-    """Create TTFT percentiles plot showing P10-P90 distribution per concurrency level."""
-    try:
-        import plotly.graph_objects as go
-
-        if df.empty:
-            return None
-
-        percentile_cols = [
-            "ttft_p10_s",
-            "ttft_p25_s",
-            "ttft_p50_s",
-            "ttft_p75_s",
-            "ttft_p90_s",
-        ]
-        available_cols = [col for col in percentile_cols if col in df.columns]
-        if not available_cols:
-            return None
-
-        has_data = any((df[col] > 0).any() for col in available_cols if col in df.columns)
-        if not has_data:
-            return None
-
-        title = f"TTFT Percentiles vs Concurrency{title_context}<br><sub>Lower is better</sub>"
-
-        fig = go.Figure()
-
-        configurations = sorted_config_names(df["test_configuration"].drop_duplicates().tolist())
-        color_map = config_color_map(df["test_configuration"].drop_duplicates().tolist())
-
-        percentiles = [
-            ("P10", "ttft_p10_s", {"width": 2, "dash": "longdash"}, 0.6),
-            ("P25", "ttft_p25_s", {"width": 2, "dash": "dot"}, 0.7),
-            ("P50", "ttft_p50_s", {"width": 4, "dash": "solid"}, 1.0),
-            ("P75", "ttft_p75_s", {"width": 3, "dash": "dash"}, 0.9),
-            ("P90", "ttft_p90_s", {"width": 2, "dash": "dashdot"}, 0.8),
-        ]
-
-        for config in configurations:
-            config_df = df[df["test_configuration"] == config].sort_values("intended_concurrency")
-
-            for perc_name, perc_col, line_style, opacity in percentiles:
-                if perc_col in config_df.columns and not config_df[perc_col].isna().all():
-                    fig.add_trace(
-                        go.Scatter(
-                            x=config_df["intended_concurrency"],
-                            y=config_df[perc_col],
-                            mode="lines+markers",
-                            name=f"{config} - {perc_name}",
-                            line=dict(color=color_map[config], **line_style),
-                            opacity=opacity,
-                        )
-                    )
-
-        fig.update_layout(
-            title=title,
-            xaxis_title="Concurrency Level (Requested)",
-            yaxis_title="TTFT (s)",
-            showlegend=True,
-            legend_title_text=df.attrs.get("legend_title"),
-            **PLOT_CONFIG_LARGE,
-        )
-        fig.update_yaxes(rangemode="tozero")
-
-        return fig
-
-    except Exception as e:
-        logger.info(f"Failed to create TTFT percentiles plot: {e}")
-        return None
+    """Create TTFT percentiles plot showing P10-P90 and max per concurrency level."""
+    return _create_percentiles_plot(
+        df,
+        columns={
+            "P10": "ttft_p10_s",
+            "P25": "ttft_p25_s",
+            "P50": "ttft_p50_s",
+            "P75": "ttft_p75_s",
+            "P90": "ttft_p90_s",
+            "Max": "ttft_max_s",
+        },
+        title=f"TTFT Percentiles vs Concurrency{title_context}<br><sub>Lower is better</sub>",
+        yaxis_title="TTFT (s)",
+    )
 
 
 def create_token_throughput_percentiles_plot(df: pd.DataFrame, title_context: str = ""):
-    """Create token throughput percentiles plot."""
-    try:
-        logger.debug("📈 Creating token throughput percentiles distribution plot...")
-        import plotly.graph_objects as go
+    """Create token throughput percentiles plot showing P10-P90 and max per concurrency level."""
+    return _create_percentiles_plot(
+        df,
+        columns={
+            "P10": "output_tokens_per_second_p10",
+            "P25": "output_tokens_per_second_p25",
+            "P50": "output_tokens_per_second_p50",
+            "P75": "output_tokens_per_second_p75",
+            "P90": "output_tokens_per_second_p90",
+            "Max": "output_tokens_per_second_max",
+        },
+        title=f"Output Token Throughput Percentiles{title_context}"
+        "<br><sub>Per-update rates — higher is better</sub>",
+        yaxis_title="Output Tokens per Second",
+        log_y=True,
+    )
 
-        if df.empty:
-            logger.info("⚠️  No data available for token throughput percentiles plot")
-            return None
 
-        # Debug: Check percentile data availability
-        percentile_cols = [
-            "output_tokens_per_second_p10",
-            "output_tokens_per_second_p25",
-            "output_tokens_per_second_p50",
-            "output_tokens_per_second_p75",
-            "output_tokens_per_second_p90",
-        ]
-        missing_cols = [col for col in percentile_cols if col not in df.columns]
-        if missing_cols:
-            logger.warning(f"⚠️  Missing percentile columns: {missing_cols}")
-
-        available_cols = [col for col in percentile_cols if col in df.columns]
-        if not available_cols:
-            logger.warning("⚠️  No percentile columns found - cannot create percentiles plot")
-            return None
-
-        logger.info(
-            f"   Available percentile columns: {len(available_cols)}/{len(percentile_cols)}"
-        )
-
-        # Check if any percentile data is non-zero
-        has_data = False
-        for col in available_cols:
-            if col in df.columns and (df[col] > 0).any():
-                has_data = True
-                break
-
-        if not has_data:
-            logger.warning("⚠️  All percentile values are zero - plot may appear empty")
-
-        title = f"Output Token Throughput Percentiles{title_context}<br><sub>Higher is better</sub>"
-
-        fig = go.Figure()
-
-        # Get unique configurations and colors - maintain custom sort order
-        config_names = df["test_configuration"].drop_duplicates().tolist()
-        configurations = sorted_config_names(config_names)
-        logger.debug(
-            f"   Plotting {len(configurations)} configurations with percentile distributions..."
-        )
-        color_map = config_color_map(config_names)
-
-        # Percentiles to plot
-        percentiles = [
-            ("P10", "output_tokens_per_second_p10", {"width": 2, "dash": "longdash"}, 0.6),
-            ("P25", "output_tokens_per_second_p25", {"width": 2, "dash": "dot"}, 0.7),
-            ("P50", "output_tokens_per_second_p50", {"width": 4, "dash": "solid"}, 1.0),
-            ("P75", "output_tokens_per_second_p75", {"width": 3, "dash": "dash"}, 0.9),
-            ("P90", "output_tokens_per_second_p90", {"width": 2, "dash": "dashdot"}, 0.8),
-        ]
-        logger.debug(f"   Adding {len(percentiles)} percentile lines per configuration...")
-
-        for config in configurations:
-            config_df = df[df["test_configuration"] == config].sort_values("intended_concurrency")
-
-            for perc_name, perc_col, line_style, opacity in percentiles:
-                if perc_col in config_df.columns and not config_df[perc_col].isna().all():
-                    fig.add_trace(
-                        go.Scatter(
-                            x=config_df["intended_concurrency"],
-                            y=config_df[perc_col],
-                            mode="lines+markers",
-                            name=f"{config} - {perc_name}",
-                            line=dict(color=color_map[config], **line_style),
-                            opacity=opacity,
-                        )
-                    )
-
-        fig.update_layout(
-            title=title,
-            xaxis_title="Concurrency Level (Requested)",
-            yaxis_title="Output Tokens per Second",
-            showlegend=True,
-            legend_title_text=df.attrs.get("legend_title"),
-            **PLOT_CONFIG_LARGE,
-        )
-        fig.update_yaxes(rangemode="tozero")
-
-        logger.debug("✅ Token throughput percentiles plot created successfully")
-        return fig
-
-    except Exception as e:
-        logger.info(f"❌ Failed to create token throughput percentiles plot: {e}")
-        return None
+def create_rps_percentiles_plot(df: pd.DataFrame, title_context: str = ""):
+    """Create RPS percentiles plot showing P10-P90 and max per concurrency level."""
+    return _create_percentiles_plot(
+        df,
+        columns={
+            "P10": "request_rate_p10",
+            "P25": "request_rate_p25",
+            "P50": "request_rate_p50",
+            "P75": "request_rate_p75",
+            "P90": "request_rate_p90",
+            "Max": "request_rate_max",
+        },
+        title=f"RPS Percentiles vs Concurrency{title_context}"
+        "<br><sub>Per-update rates — higher is better</sub>",
+        yaxis_title="Request Rate (req/s)",
+        log_y=True,
+    )
 
 
 # Wrapper functions for backward compatibility
@@ -1344,6 +1469,57 @@ def generate_token_throughput_percentiles_analysis(
     )
 
 
+def group_comprehensive_records(
+    records: list[UnifiedResultRecord],
+    group_keys: list[str] | None,
+) -> dict[str, list[UnifiedResultRecord]]:
+    """
+    Group records into navigation sections of the comprehensive report.
+
+    Args:
+        records: unified result records
+        group_keys: None groups by guidellm_loadshape (default), an empty
+            list puts all records in a single section, and a non-empty list
+            groups by the combined values of the given label keys.
+
+    Returns:
+        Mapping of section names to the records of each section.
+    """
+    if group_keys is None:
+        groups: dict[str, list] = {}
+        for record in records:
+            loadshape = record.distinguishing_labels.get("guidellm_loadshape", "default")
+            groups.setdefault(loadshape, []).append(record)
+        logger.info(f"\n🔍 Found {len(groups)} loadshape(s): {', '.join(sorted(groups.keys()))}")
+        return groups
+
+    raw_groups: dict[tuple[str, ...], list] = {}
+    for record in records:
+        key_values = tuple(str(record.distinguishing_labels.get(k, "")) for k in group_keys)
+        raw_groups.setdefault(key_values, []).append(record)
+
+    if not group_keys:
+        logger.info("\n🔍 Single section (group_keys is an empty list)")
+        return {"All Records": records}
+
+    groups = {
+        _format_group_key(group_keys, key_values): group_records
+        for key_values, group_records in raw_groups.items()
+    }
+    logger.info(
+        f"\n🔍 Grouped by {group_keys}: {len(groups)} group(s): {', '.join(sorted(groups.keys()))}"
+    )
+    return groups
+
+
+def _format_group_key(group_keys: list[str], key_values: tuple[str, ...]) -> str:
+    """Render a group section title from the label keys and their values."""
+    if len(group_keys) == 1:
+        return key_values[0]
+
+    return ", ".join(f"{k}={v}" for k, v in zip(group_keys, key_values, strict=True))
+
+
 def _generate_shared_performance_report(
     records: list[UnifiedResultRecord],
     output_dir: Path,
@@ -1354,6 +1530,8 @@ def _generate_shared_performance_report(
     grouping_config: dict[str, Any] | None = None,
     legend_keys: list[str] | None = None,
     group_keys: list[str] | None = None,
+    error_ratio_text_threshold: float = ERROR_RATIO_TEXT_THRESHOLD,
+    error_ratio_cutoff: float = ERROR_RATIO_CUTOFF,
 ) -> str | None:
     """
     Shared function for generating performance reports with different grouping strategies.
@@ -1367,7 +1545,13 @@ def _generate_shared_performance_report(
         report_type: Either "comprehensive" (loadshape grouping) or "comparison" (comparison grouping)
         grouping_config: Configuration for grouping strategy
         legend_keys: Label keys to include in chart legends (whitelist of candidates)
-        group_keys: Label keys to group records into navigation sections
+        group_keys: Label keys to group records into navigation sections.
+            None falls back to guidellm_loadshape grouping; an empty list puts
+            all records in a single section.
+        error_ratio_text_threshold: error ratio above which a rate point is
+            labeled 'err X%' on the plots
+        error_ratio_cutoff: error ratio above which a curve is truncated at the
+            first failing rate point and marked with an ✕
 
     Returns:
         Path to generated report file
@@ -1379,13 +1563,21 @@ def _generate_shared_performance_report(
         logger.info(f"\n🚀 Starting {display_title} generation...")
         logger.info("=" * 70)
 
+        # Error-ratio thresholds bound to the plot builders that support them
+        # (see create_*_plot signatures). The percentile and cumulated plots
+        # do not display error ratios and are left unbound.
+        error_thresholds = {
+            "error_ratio_text_threshold": error_ratio_text_threshold,
+            "error_ratio_cutoff": error_ratio_cutoff,
+        }
+
         # Generate all the plots as figures
         # Each entry is (tab_name, main_plot_func, [sub_plot_funcs...])
         # Sub-plots are rendered below the main plot inside the same tab.
         plot_functions = [
             (
                 "Token Throughput vs Concurrency",
-                create_token_throughput_vs_concurrency_plot,
+                functools.partial(create_token_throughput_vs_concurrency_plot, **error_thresholds),
                 [
                     (
                         "Token Throughput Percentiles",
@@ -1399,13 +1591,17 @@ def _generate_shared_performance_report(
             ),
             (
                 "TTFT Analysis",
-                create_ttft_analysis_plot,
+                functools.partial(create_ttft_analysis_plot, **error_thresholds),
                 [("TTFT Percentiles", create_ttft_percentiles_plot)],
             ),
-            ("Throughput Scaling", create_throughput_scaling_plot, []),
+            (
+                "RPS Scaling",
+                functools.partial(create_throughput_scaling_plot, **error_thresholds),
+                [("RPS Percentiles", create_rps_percentiles_plot)],
+            ),
             (
                 "Latency vs Concurrency",
-                create_latency_vs_concurrency_plot,
+                functools.partial(create_latency_vs_concurrency_plot, **error_thresholds),
                 [
                     (
                         "Request Latency Percentiles",
@@ -1417,31 +1613,7 @@ def _generate_shared_performance_report(
 
         # Group records based on report type
         if report_type == "comprehensive":
-            if group_keys:
-                raw_groups: dict[tuple, list] = {}
-                for record in records:
-                    key_values = tuple(
-                        str(record.distinguishing_labels.get(k, "")) for k in group_keys
-                    )
-                    raw_groups.setdefault(key_values, []).append(record)
-                groups = {}
-                for key_values, group_records in raw_groups.items():
-                    group_key = ", ".join(
-                        f"{k}={v}" if len(group_keys) > 1 else str(v)
-                        for k, v in zip(group_keys, key_values, strict=True)
-                    )
-                    groups[group_key] = group_records
-                logger.info(
-                    f"\n🔍 Grouped by {group_keys}: {len(groups)} group(s): {', '.join(sorted(groups.keys()))}"
-                )
-            else:
-                groups = {}
-                for record in records:
-                    loadshape = record.distinguishing_labels.get("guidellm_loadshape", "default")
-                    groups.setdefault(loadshape, []).append(record)
-                logger.info(
-                    f"\n🔍 Found {len(groups)} loadshape(s): {', '.join(sorted(groups.keys()))}"
-                )
+            groups = group_comprehensive_records(records, group_keys)
         else:
             # Comparison grouping logic (simplified from original)
             comparison_keys = (
@@ -1646,9 +1818,8 @@ def _generate_shared_performance_report(
             f.write("-" * 30 + "\n")
             f.write("000__token_throughput_vs_concurrency.png/html\n")
             f.write("001__ttft_analysis.png/html\n")
-            f.write("002__token_throughput_percentiles.png/html\n")
-            f.write("003__throughput_scaling.png/html\n")
-            f.write("004__latency_vs_concurrency.png/html\n")
+            f.write("002__rps_scaling.png/html\n")
+            f.write("003__latency_vs_concurrency.png/html\n")
 
         logger.info(f"📋 Group mapping saved to: {mapping_file.name}")
 
@@ -1721,6 +1892,8 @@ def generate_deployment_profile_report(
     title_context: str = "",
     report_number: int | None = None,
     report_title: str = "GuideLLM Deployment Profile Analysis",
+    error_ratio_text_threshold: float = ERROR_RATIO_TEXT_THRESHOLD,
+    error_ratio_cutoff: float = ERROR_RATIO_CUTOFF,
 ) -> str | None:
     """
     Generate performance analysis report with separate plots for comparison groups.
@@ -1735,6 +1908,10 @@ def generate_deployment_profile_report(
         title_context: Additional context for titles
         report_number: Optional report number for file naming (e.g., 0 for "Report 00:")
         report_title: Title for the report (used in filename and HTML title)
+        error_ratio_text_threshold: error ratio above which a rate point is
+            labeled 'err X%' on the plots
+        error_ratio_cutoff: error ratio above which a curve is truncated at the
+            first failing rate point and marked with an ✕
     """
     return _generate_shared_performance_report(
         records=records,
@@ -1744,6 +1921,8 @@ def generate_deployment_profile_report(
         report_title=report_title,
         report_type="comparison",
         grouping_config={"comparison_keys": {"version"}},
+        error_ratio_text_threshold=error_ratio_text_threshold,
+        error_ratio_cutoff=error_ratio_cutoff,
     )
 
 
@@ -1755,6 +1934,8 @@ def generate_comprehensive_performance_report(
     report_title: str = "GuideLLM Performance Analysis",
     legend_keys: list[str] | None = None,
     group_keys: list[str] | None = None,
+    error_ratio_text_threshold: float = ERROR_RATIO_TEXT_THRESHOLD,
+    error_ratio_cutoff: float = ERROR_RATIO_CUTOFF,
 ) -> str | None:
     """
     Generate comprehensive performance analysis report with separate plots for each loadshape.
@@ -1766,7 +1947,13 @@ def generate_comprehensive_performance_report(
         report_number: Optional report number for file naming (e.g., 0 for "Report 00:")
         report_title: Title for the report (used in filename and HTML title)
         legend_keys: Label keys to include in chart legends (whitelist of candidates)
-        group_keys: Label keys to group records into navigation sections
+        group_keys: Label keys to group records into navigation sections.
+            None falls back to guidellm_loadshape grouping; an empty list puts
+            all records in a single section.
+        error_ratio_text_threshold: error ratio above which a rate point is
+            labeled 'err X%' on the plots
+        error_ratio_cutoff: error ratio above which a curve is truncated at the
+            first failing rate point and marked with an ✕
     """
     return _generate_shared_performance_report(
         records=records,
@@ -1777,6 +1964,8 @@ def generate_comprehensive_performance_report(
         report_type="comprehensive",
         legend_keys=legend_keys,
         group_keys=group_keys,
+        error_ratio_text_threshold=error_ratio_text_threshold,
+        error_ratio_cutoff=error_ratio_cutoff,
     )
 
 

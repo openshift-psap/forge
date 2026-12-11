@@ -26,7 +26,7 @@ from projects.cluster.toolbox.capture_prometheus_db.public import (
     copy_openmetrics_with_quoted_labels,
 )
 from projects.core.dsl import always, entrypoint, execute_tasks, task
-from projects.core.dsl.utils.k8s import oc, oc_exec
+from projects.core.dsl.utils.k8s import oc, oc_cp_from_pod, oc_exec
 
 logger = logging.getLogger("DSL")
 
@@ -148,63 +148,111 @@ def validate_prometheus_pod(args, ctx):
 
 @task
 def create_temp_tsdb_dir(args, ctx):
-    """Create a temp directory on the PVC with symlinks to WAL and chunks_head only.
+    """Create a temp directory on the PVC, symlinking the WAL and chunks_head when head_only.
 
     This limits promtool to scanning only recent in-memory data (~1-2 GB)
     instead of the full TSDB which can be tens of GB.
-    """
 
-    if not args.head_only:
-        logger.info("head_only isn't set, skipping.")
-        return
+    Stale directories left behind by interrupted runs are swept first so
+    nothing accumulates on the Prometheus PVC.
+    """
 
     ctx.temp_dir = f"{TSDB_PATH}/.capture-tmp-{ctx.start_ms}"
 
-    oc_exec(
-        "sh",
-        "-c",
-        f"mkdir -p {ctx.temp_dir}"
-        f" && ln -sf {TSDB_PATH}/wal {ctx.temp_dir}/wal"
-        f" && ln -sf {TSDB_PATH}/chunks_head {ctx.temp_dir}/chunks_head",
-        **_pod_kwargs(ctx),
+    # Directories untouched for more than 24h can only be from interrupted runs:
+    # a live capture (30-minute dump timeout) is never that old.
+    sweep_stale = (
+        f"find {TSDB_PATH} -maxdepth 1 -type d -name '.capture-tmp-*' -mtime +0"
+        " -exec rm -rf '{}' +"
     )
+    symlinks = (
+        f" && ln -sf {TSDB_PATH}/wal {ctx.temp_dir}/wal"
+        f" && ln -sf {TSDB_PATH}/chunks_head {ctx.temp_dir}/chunks_head"
+        if args.head_only
+        else ""
+    )
+
+    oc_exec("sh", "-c", f"{sweep_stale} && mkdir -p {ctx.temp_dir}{symlinks}", **_pod_kwargs(ctx))
 
     return f"Created temp TSDB dir at {ctx.temp_dir}"
 
 
+def _copy_raw_from_pod(
+    local_path: Path, remote_path: str, expected_size: int, *, attempts: int = 3, **pod_kwargs
+) -> None:
+    """Copy the raw dump from the pod, retrying while the transfer comes up short.
+
+    `oc cp` streams through the same exec channel as `oc exec`, which can drop
+    the tail of large transfers while still reporting success; the size check
+    makes that detectable and retryable.
+    """
+    for attempt in range(1, attempts + 1):
+        result = oc_cp_from_pod(
+            remote_path, local_path, check=False, timeout_seconds=1800, **pod_kwargs
+        )
+        transferred = local_path.stat().st_size if local_path.exists() else 0
+        if result.returncode == 0 and transferred == expected_size:
+            return
+
+        logger.warning(
+            "Raw dump transfer attempt %d/%d failed "
+            "(returncode=%d, transferred=%d bytes, expected=%d)",
+            attempt,
+            attempts,
+            result.returncode,
+            transferred,
+            expected_size,
+        )
+
+    raise RuntimeError(
+        f"Could not copy the Prometheus dump from the pod after {attempts} attempts: "
+        f"expected {expected_size} bytes from {remote_path}."
+    )
+
+
 @task
 def dump_metrics(args, ctx):
-    """Capture the compressed promtool dump and quote label names before publishing it."""
+    """Dump the TSDB on the pod, verify it, then copy it locally and quote label names."""
+
+    remote_raw = f"{ctx.temp_dir}/raw.gz"
+
+    dump_command = (
+        f"promtool tsdb dump-openmetrics"
+        f" --min-time={ctx.start_ms} --max-time={ctx.end_ms}"
+        f" {ctx.temp_dir if args.head_only else TSDB_PATH}"
+        f" | gzip > {remote_raw}"
+    )
+    result = oc_exec(
+        "sh", "-c", dump_command, check=False, timeout_seconds=1800, **_pod_kwargs(ctx)
+    )
+    if result.returncode != 0:
+        logger.warning(
+            "promtool exited with code %d (torn WAL record is expected on live Prometheus)",
+            result.returncode,
+        )
+
+    # The dump now lives on the pod filesystem: a pipeline killed mid-run
+    # leaves a truncated stream, caught here instead of surfacing locally.
+    oc_exec("gzip", "-t", remote_raw, **_pod_kwargs(ctx))
+    remote_size = int(oc_exec("stat", "-c", "%s", remote_raw, **_pod_kwargs(ctx)).stdout.strip())
 
     output_file = ctx.output_dir / "open_metrics.gz"
     with tempfile.TemporaryDirectory(dir=ctx.output_dir) as temp_dir:
-        raw_file = Path(temp_dir) / "raw.gz"
-        result = oc_exec(
-            "sh",
-            "-c",
-            f"promtool tsdb dump-openmetrics"
-            f" --min-time={ctx.start_ms} --max-time={ctx.end_ms}"
-            f" {ctx.temp_dir if args.head_only else TSDB_PATH}"
-            f" | gzip",
-            timeout_seconds=1800,
-            stdout_dest=raw_file,
-            text=False,
-            check=False,
-            **_pod_kwargs(ctx),
-        )
-
-        if result.returncode != 0:
-            logger.warning(
-                "promtool exited with code %d (torn WAL record is expected on live Prometheus)",
-                result.returncode,
-            )
+        local_raw = Path(temp_dir) / "raw.gz"
+        _copy_raw_from_pod(local_raw, remote_raw, remote_size, **_pod_kwargs(ctx))
 
         corrected_file = Path(temp_dir) / output_file.name
-        with (
-            gzip.open(raw_file, "rb") as source,
-            gzip.open(corrected_file, "wb", compresslevel=6) as destination,
-        ):
-            copy_openmetrics_with_quoted_labels(source, destination)
+        try:
+            with (
+                gzip.open(local_raw, "rb") as source,
+                gzip.open(corrected_file, "wb", compresslevel=6) as destination,
+            ):
+                copy_openmetrics_with_quoted_labels(source, destination)
+        except EOFError as exc:
+            raise RuntimeError(
+                f"The copied Prometheus dump is corrupt: expected {remote_size} bytes,"
+                f" the local file holds {local_raw.stat().st_size}."
+            ) from exc
         corrected_file.replace(output_file)
 
     ctx.archive_size_bytes = output_file.stat().st_size

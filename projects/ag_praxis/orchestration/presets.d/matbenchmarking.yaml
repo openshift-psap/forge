@@ -1,11 +1,17 @@
 __multiple: true
 
 payload_size:
+  platform.praxis.auth_timeout: "10s"
+  platform.praxis.extproc_max_requests: 1024
+  workloads.replica_count: 4
+  workloads.sweeps.large: [256, 512, 1024, 1056, 1152]
+  test.sweep: large
+
   test.matrix_benchmarking.workload_level.dimensions:
-    test.payload: [XS, default, L, XL]
+    test.payload: [1-XS, 2-M, 3-L, 4-XL]
   test.matrix_benchmarking.workload_level.labels:
     test.payload: payload
-  test.matrix_benchmarking.visualization:
+  caliper.postprocess.visualize.plugin_settings:
     legend_keys: [payload]
     group_keys: []
 
@@ -26,7 +32,7 @@ extproc_max_requests:
 
   test.matrix_benchmarking.deployment_level.labels:
     platform.praxis.extproc_max_requests: max_requests
-  test.matrix_benchmarking.visualization:
+  caliper.postprocess.visualize.plugin_settings:
     legend_keys: [max_requests]
     group_keys: []
 
@@ -41,16 +47,18 @@ auth_timeout:
   test.endpoints: [maas/praxis]
   test.sweep: large
   workloads.replica_count: 4
-  workloads.sweeps.large: [256, 512, 1024]
-  platform.praxis.extproc_max_requests: 1024
+  workloads.sweeps.large: [256, 512, 1024, 1056, 1152]
+
   test.matrix_benchmarking.deployment_level.dimensions:
-    platform.praxis.auth_timeout: ["1s", "5s", "10s", "15s"]
+    platform.praxis.auth_timeout: ["1s", "5s", "10s"]
+    platform.praxis.extproc_max_requests: [256, 512, 1024]
 
   test.matrix_benchmarking.deployment_level.labels:
     platform.praxis.auth_timeout: auth_timeout
-  test.matrix_benchmarking.visualization:
+    platform.praxis.extproc_max_requests: max_requests
+  caliper.postprocess.visualize.plugin_settings:
     legend_keys: [auth_timeout]
-    group_keys: []
+    group_keys: [max_requests]
 
 # Study the ext_proc budget-holding effect: every in-flight streaming request
 # holds an ext_proc stream for its full response, and response duration is
@@ -63,16 +71,19 @@ auth_timeout:
 # Prometheus capture stays ON so each step also gets the auth_saturation view
 # (200-rate ceiling, instant-rejection regime) next to the success counts.
 sim_inter_token_latency:
+  platform.praxis.auth_timeout: "10s"
+  platform.praxis.extproc_max_requests: 1024
+
   test.endpoints: [maas/praxis]
   test.sweep: large
   workloads.replica_count: 4
-  workloads.sweeps.large: [128, 256, 512, 1024]
+  workloads.sweeps.large: [128, 256, 512, 768, 1024]
   test.matrix_benchmarking.deployment_level.dimensions:
     platform.sim.inter_token_latency: ["5ms", "15ms", "30ms", "60ms"]
 
   test.matrix_benchmarking.deployment_level.labels:
     platform.sim.inter_token_latency: itl
-  test.matrix_benchmarking.visualization:
+  caliper.postprocess.visualize.plugin_settings:
     legend_keys: [itl]
     group_keys: []
 
@@ -91,7 +102,7 @@ cutoff_level:
     platform.praxis.extproc_max_requests: [256, 512, 1024]
   test.matrix_benchmarking.deployment_level.labels:
     platform.praxis.extproc_max_requests: max_requests
-  test.matrix_benchmarking.visualization:
+  caliper.postprocess.visualize.plugin_settings:
     legend_keys: [max_requests]
     group_keys: []
 
@@ -110,18 +121,16 @@ auth_study:
   platform.praxis.auth_timeout: "10s"
 
   workloads.replica_count: 4
-  workloads.sweeps.custom: [128, 256, 384, 512, 768, 1024]
+  workloads.sweeps.custom: [768, 1000, 1024, 1056, 1152]
   prom.capture.enabled: false
   test.matrix_benchmarking.deployment_level.dimensions:
     presets:
     - []
     - [auth_caching]
-    - [no_identity_metrics]
-    - [auth_caching, no_identity_metrics]
 
   test.matrix_benchmarking.deployment_level.labels:
     presets: scenario
-  test.matrix_benchmarking.visualization:
+  caliper.postprocess.visualize.plugin_settings:
     legend_keys: [scenario]
     group_keys: []
 
@@ -138,6 +147,6 @@ cutoff_level2:
   test.matrix_benchmarking.deployment_level.dimensions:
     platform.praxis.extproc_max_requests: [256, 512, 1024]
 
-  test.matrix_benchmarking.visualization:
+  caliper.postprocess.visualize.plugin_settings:
     legend_keys: [extproc_max_requests]
     group_keys: []

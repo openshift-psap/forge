@@ -1,10 +1,14 @@
 import logging
 import os
 import pathlib
+import sys
 import threading
 import time
+import types
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+
+logger = logging.getLogger(__name__)
 
 # ARTIFACT_DIR is accessed via __getattr__ for thread-local support
 BASE_ARTIFACT_DIR = None  # Immutable copy of the initial ARTIFACT_DIR
@@ -20,24 +24,65 @@ _tls_artifact_dir = threading.local()
 _artifact_dir_lock = threading.Lock()
 
 
-def __getattr__(name):
-    """Support thread-local ARTIFACT_DIR access."""
-    if name == "ARTIFACT_DIR":
-        # Each thread (including main) gets its own copy
-        try:
-            return _tls_artifact_dir.val
-        except AttributeError:
-            # Thread-local not set - this should not happen after proper initialization
-            # Return global as emergency fallback but warn
-            import logging
+class _EnvModule(types.ModuleType):
+    """Module type with a dynamic, thread-safe ARTIFACT_DIR attribute.
 
-            logger = logging.getLogger(__name__)
-            logger.warning(
-                f"Thread {threading.current_thread().name} accessing ARTIFACT_DIR without thread-local copy"
+    ARTIFACT_DIR is not a plain module attribute: it resolves to the
+    thread-local artifact directory, falling back to the process-global one.
+    Assignments (``env.ARTIFACT_DIR = dir``, typically from
+    ``monkeypatch.setattr`` in tests) must be routed to the thread-local
+    storage too. Storing a real module attribute would shadow the dynamic
+    resolution, and restoring a stale value on teardown would permanently
+    poison every ``env.ARTIFACT_DIR`` read in the process.
+
+    Note that an assignment made from *inside* this module through a
+    ``global ARTIFACT_DIR`` declaration compiles to a direct module-dict
+    write and bypasses ``__setattr__`` entirely, re-creating that shadowing
+    attribute. Always go through ``_set_tls_artifact_dir()`` instead.
+    """
+
+    def __getattr__(self, name):
+        """Support thread-local ARTIFACT_DIR access."""
+        if name == "ARTIFACT_DIR":
+            # Each thread (including main) gets its own copy
+            try:
+                return _tls_artifact_dir.val
+            except AttributeError:
+                # Thread-local not set - this should not happen after proper initialization
+                # Return global as emergency fallback but warn
+                logger.warning(
+                    f"Thread {threading.current_thread().name} accessing ARTIFACT_DIR without thread-local copy"
+                )
+                return globals().get("_GLOBAL_ARTIFACT_DIR")
+
+        raise AttributeError(f"module '{__name__}' has no attribute '{name}'")
+
+    def __setattr__(self, name, value):
+        if name != "ARTIFACT_DIR":
+            super().__setattr__(name, value)
+            return
+
+        if value is None:
+            # None is what a monkeypatch teardown records when no thread-local
+            # copy existed before the assignment: drop the override instead of
+            # storing a value that would shadow the dynamic resolution.
+            try:
+                del _tls_artifact_dir.val
+            except AttributeError:
+                pass
+            return
+
+        if not isinstance(value, pathlib.Path):
+            # Coercing here would silently change what a later read gives back
+            # (a str round-trips as a Path, a Mock as its __fspath__ value)
+            raise TypeError(
+                f"ARTIFACT_DIR must be a pathlib.Path, got {type(value).__name__}: {value!r}"
             )
-            return globals().get("_GLOBAL_ARTIFACT_DIR")
 
-    raise AttributeError(f"module '{__name__}' has no attribute '{name}'")
+        _set_tls_artifact_dir(value)
+
+
+sys.modules[__name__].__class__ = _EnvModule
 
 
 def get_tls_artifact_dir():
@@ -87,7 +132,9 @@ def reset_artifact_dir():
 
 
 def init(daily_artifact_dir=False):
-    global ARTIFACT_DIR, BASE_ARTIFACT_DIR, FORGE_SHARED_DIR
+    # ARTIFACT_DIR is deliberately absent here: assigning it through a global
+    # declaration would bypass _EnvModule.__setattr__ (see its docstring)
+    global BASE_ARTIFACT_DIR, FORGE_SHARED_DIR
 
     # Configure global logging to show INFO level messages
     logging.basicConfig(
@@ -201,11 +248,20 @@ class TempArtifactDir:
     def __exit__(self, ex_type, ex_value, exc_traceback):
         # Only restore environment variable in main thread to avoid parallel conflicts
         if threading.current_thread() == threading.main_thread():
-            os.environ["ARTIFACT_DIR"] = str(self.previous_dirname)
+            if self.previous_dirname is None:
+                # No previous directory: leave the environment variable unset
+                # rather than storing the literal string "None"
+                os.environ.pop("ARTIFACT_DIR", None)
+            else:
+                os.environ["ARTIFACT_DIR"] = str(self.previous_dirname)
+
             # Restore global for main thread compatibility
             _set_artifact_dir(self.previous_dirname)
 
-        # Always restore thread-local (each thread manages its own)
+        # Always restore thread-local (each thread manages its own).
+        # A None previous_dirname is restored as such, deliberately: reads then
+        # return None and NextArtifactDir raises, rather than falling back to
+        # whatever artifact dir another thread has meanwhile set globally.
         _set_tls_artifact_dir(self.previous_dirname)
 
         return False  # If we returned True here, any exception would be suppressed!

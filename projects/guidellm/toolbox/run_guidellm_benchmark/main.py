@@ -30,6 +30,7 @@ from projects.core.dsl.utils.k8s import (
     oc_get_json,
 )
 from projects.guidellm.toolbox.run_guidellm_benchmark.utils import (
+    ITERATION_ID_MARKER,
     SKIP_FROM_POSTPROCESSING_MARKER,
     expand_guidellm_runs,
     render_guidellm_copy_pod_from_parts,
@@ -165,6 +166,7 @@ def run(
     replica_count: int = 1,
     validate_backend: bool = True,
     skip_from_postprocessing: bool = False,
+    iteration: int | None = None,
 ) -> int:
     """
     Run the GuideLLM benchmark against a resolved endpoint.
@@ -203,10 +205,22 @@ def run(
         skip_from_postprocessing: Mark the results so that GuideLLM post-processing
             ignores them (e.g. a burn-in run that only primes the server). The
             results are still kept as artifacts.
+        iteration: 1-based index of this run among the repetitions of the same
+            rate level (a repeated-sweep iteration). Written next to the
+            results as the ``iteration_id`` marker, which post-processing
+            reads to attribute the results to their iteration. None leaves
+            no marker: post-processing then attributes the results to
+            iteration 1.
     """
 
     if timeout <= 0:
         raise ValueError("timeout must be greater than zero")
+
+    # bool is a subclass of int: --iteration=true must not pass as 1
+    if iteration is not None and (
+        isinstance(iteration, bool) or not isinstance(iteration, int) or iteration < 1
+    ):
+        raise ValueError(f"Invalid iteration {iteration!r}: must be an integer >= 1")
 
     # None means "no image configured": use the toolbox default
     if not image:
@@ -825,6 +839,9 @@ def extract_results(args, ctx):
             results_dir / SKIP_FROM_POSTPROCESSING_MARKER,
             "These results are excluded from GuideLLM post-processing.\n",
         )
+
+    if args.iteration is not None:
+        write_text(results_dir / ITERATION_ID_MARKER, f"{args.iteration}\n")
 
     if args.use_pvc:
         return extract_results_from_copy_pod(args, ctx, results_dir)

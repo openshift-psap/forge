@@ -22,7 +22,10 @@ from projects.caliper.engine.model import (
     UnifiedResultRecord,
     UnifiedRunModel,
 )
-from projects.guidellm.toolbox.run_guidellm_benchmark import SKIP_FROM_POSTPROCESSING_MARKER
+from projects.guidellm.toolbox.run_guidellm_benchmark import (
+    ITERATION_ID_MARKER,
+    SKIP_FROM_POSTPROCESSING_MARKER,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +115,29 @@ def is_benchmarks_artifact(path: Path) -> bool:
     )
 
 
+def read_iteration_id(results_dir: Path, problems: list[str] | None = None) -> int:
+    """Return the repetition index recorded next to results in ``results_dir``.
+
+    The benchmark toolbox writes the ``iteration_id`` marker next to each
+    run's results (the ``skip_from_postprocessing`` convention). Files
+    without the marker (runs from before the repeated-sweep feature, or
+    single-iteration sweeps) are iteration 1. A malformed marker is
+    reported through ``problems`` and treated as iteration 1, so one bad
+    marker cannot silently drop a run's results from post-processing.
+    """
+    marker = results_dir / ITERATION_ID_MARKER
+    if not marker.exists():
+        return 1
+    try:
+        return int(marker.read_text(encoding="utf-8").strip())
+    except (ValueError, OSError):
+        if problems is not None:
+            problems.append(
+                f"Malformed iteration marker {marker}: treating the results as iteration 1"
+            )
+        return 1
+
+
 def canonical_json(value: Any) -> str:
     """Serialize structured metadata deterministically for labels and CSVs."""
     return json.dumps(value, separators=(",", ":"), sort_keys=True)
@@ -182,13 +208,16 @@ def enrich_guidellm_parse_result(
     job_mlflow_destination = _read_job_mlflow_destination()
     nodes_by_path = {str(node.test_path): node for node in nodes}
     records: list[UnifiedResultRecord] = []
+    warnings = list(base_result.warnings)
     for record in base_result.records:
         node = nodes_by_path.get(record.test_base_path)
         if node is None or record.metrics.get("no_benchmarks_found"):
             records.append(record)
             continue
-        extra, curves = _extract_dashboard_metrics(node)
+        extra, curves = _extract_dashboard_metrics(node, warnings)
         metrics = {**record.metrics, **extra}
+        # Parallel to the raw curve points, consumed here and not exported
+        iteration_ids = metrics.pop("iteration_ids", [])
         if job_mlflow_destination:
             if not metrics.get("mlflow_run_id"):
                 metrics["mlflow_run_id"] = job_mlflow_destination["run_id"]
@@ -199,32 +228,61 @@ def enrich_guidellm_parse_result(
             **curves,
         }
         original_concurrencies = combined_curves.get("intended_concurrency", [])
+        # Only trust the iteration ids while they line up with the curve points:
+        # the parser and the dashboard enumerate the same files in the same
+        # order, but a half-read artifact must not shift every point's iteration.
+        repeated = len(set(iteration_ids)) > 1 and len(iteration_ids) == len(original_concurrencies)
+        parse_notes = list(record.parse_notes)
+        if len(set(iteration_ids)) > 1 and not repeated:
+            warnings.append(
+                f"{record.test_base_path}: {len(iteration_ids)} iteration ids for "
+                f"{len(original_concurrencies)} curve points; "
+                "repeated-sweep iterations were not aggregated"
+            )
+        # request_rate is a flat per-point list alongside the curves: collapse it
+        # in the same pass so it cannot drift from them.
+        collapse_input = dict(combined_curves)
+        request_rate = metrics.get("request_rate", [])
+        if request_rate and len(request_rate) == len(original_concurrencies):
+            collapse_input["request_rate"] = request_rate
+
         merged_curves, merged_breakdown, merged_scatter = _merge_replica_performance_curves(
-            combined_curves,
+            collapse_input,
             metrics.get("error_breakdown"),
             metrics.get("request_scatter"),
+            iterations=iteration_ids if repeated else None,
         )
+        merged_curves = dict(merged_curves)
+        merged_request_rate = merged_curves.pop("request_rate", None)
         metrics["performance_curves"] = merged_curves
+        if merged_request_rate is not None:
+            metrics["request_rate"] = merged_request_rate
+        merged_concurrencies = merged_curves.get("intended_concurrency", [])
+        if merged_concurrencies and len(merged_concurrencies) != len(original_concurrencies):
+            # Replica points were collapsed by _merge_replica_performance_curves:
+            # percentile curve values are averages of per-replica percentiles, not
+            # percentiles of combined observations. Reports read this flag to
+            # disclose that.
+            metrics["performance_curves_replica_merged"] = True
+        if repeated:
+            metrics["repeated_iterations"] = _iteration_samples(collapse_input, iteration_ids)
+            parse_notes.append(
+                f"Aggregated {len(set(iteration_ids))} repeated-sweep iterations per level (mean)"
+            )
         if merged_breakdown is not None:
             metrics["error_breakdown"] = merged_breakdown
         if merged_scatter is not None:
             metrics["request_scatter"] = merged_scatter
-        request_rate = metrics.get("request_rate", [])
-        if request_rate and len(request_rate) == len(original_concurrencies):
-            rate_groups: OrderedDict[float, list[float]] = OrderedDict()
-            for conc, rate in zip(original_concurrencies, request_rate, strict=True):
-                rate_groups.setdefault(conc, []).append(rate)
-            metrics["request_rate"] = [sum(rates) for rates in rate_groups.values()]
         records.append(
             UnifiedResultRecord(
                 test_base_path=record.test_base_path,
                 distinguishing_labels=record.distinguishing_labels,
                 metrics=metrics,
                 run_identity=record.run_identity,
-                parse_notes=record.parse_notes,
+                parse_notes=parse_notes,
             )
         )
-    return ParseResult(records=records, warnings=base_result.warnings)
+    return ParseResult(records=records, warnings=warnings)
 
 
 def _read_job_mlflow_destination() -> dict[str, str]:
@@ -249,9 +307,22 @@ def _read_job_mlflow_destination() -> dict[str, str]:
     }
 
 
-def _extract_dashboard_metrics(node: BaseTestNode) -> tuple[dict[str, Any], dict[str, list]]:
+def _benchmark_streams(benchmark: dict[str, Any]) -> float:
+    """Sort key shared with the parser: the benchmark's intended concurrency."""
+    strategy = benchmark.get("config", {}).get("strategy", {}) or benchmark.get(
+        "scheduler", {}
+    ).get("strategy", {})
+    return float(strategy.get("streams", 0) or 0)
+
+
+def _extract_dashboard_metrics(
+    node: BaseTestNode, problems: list[str] | None = None
+) -> tuple[dict[str, Any], dict[str, list]]:
     files = sorted(path for path in node.artifact_paths if is_benchmarks_artifact(path))
-    benchmarks: list[dict[str, Any]] = []
+    # (iteration, benchmark) pairs: the iteration_id marker lives next to the
+    # results, so every benchmark in one file shares its file's iteration.
+    entries: list[tuple[int, dict[str, Any]]] = []
+    iteration_by_dir: dict[Path, int] = {}
     metadata: dict[str, Any] = {}
     args: dict[str, Any] = {}
     spec: dict[str, Any] = {}
@@ -261,22 +332,23 @@ def _extract_dashboard_metrics(node: BaseTestNode) -> tuple[dict[str, Any], dict
         except (json.JSONDecodeError, OSError) as error:
             logger.warning("Failed to read GuideLLM benchmark artifact %s: %s", path, error)
             continue
-        benchmarks.extend(payload.get("benchmarks", []))
+        if path.parent not in iteration_by_dir:
+            # Read once per results directory: all its replica files share the
+            # marker, and a malformed one must be reported only once.
+            iteration_by_dir[path.parent] = read_iteration_id(path.parent, problems)
+        iteration = iteration_by_dir[path.parent]
+        entries.extend((iteration, benchmark) for benchmark in payload.get("benchmarks", []))
         metadata = metadata or payload.get("metadata", {})
         args = args or payload.get("args", {})
         spec = spec or payload.get("config", {}).get("spec", {})
-    if not benchmarks:
+    if not entries:
         return {}, {}
 
-    benchmarks.sort(
-        key=lambda benchmark: float(
-            (
-                benchmark.get("config", {}).get("strategy", {})
-                or benchmark.get("scheduler", {}).get("strategy", {})
-            ).get("streams", 0)
-            or 0
-        )
-    )
+    # Stable sort on the same key the parser uses, so the dashboard curve
+    # points stay index-aligned with the parser's across both halves.
+    entries.sort(key=lambda entry: _benchmark_streams(entry[1]))
+    benchmarks = [benchmark for _, benchmark in entries]
+    iteration_ids = [iteration for iteration, _ in entries]
     data_values = args.get("data", []) if isinstance(args, dict) else []
     if not data_values:
         spec_data = spec.get("data", [])
@@ -476,6 +548,9 @@ def _extract_dashboard_metrics(node: BaseTestNode) -> tuple[dict[str, Any], dict
     extra["run_uuids"] = run_uuids
     extra["error_breakdown"] = error_breakdown
     extra["request_scatter"] = request_scatter
+    # Parallel to every curve point; consumed by enrich_guidellm_parse_result
+    # to collapse repeated-sweep iterations, then dropped from the metrics.
+    extra["iteration_ids"] = iteration_ids
 
     per_turn = _extract_per_turn_curves(benchmarks)
     if per_turn:
@@ -621,6 +696,18 @@ _SUM_CURVE_KEYS = frozenset(
     }
 )
 
+# Curves reporting the highest observed value: merging replicas must keep the
+# highest replica observation. Averaging per-replica maxima would understate
+# the true maximum.
+_MAX_CURVE_KEYS = frozenset(
+    {
+        "ttft_max",
+        "request_latency_max",
+        "request_rate_max",
+        "output_tokens_per_second_max",
+    }
+)
+
 
 def _compute_x_scale(intended_concurrency: list) -> dict[float, float]:
     """Map each unique intended_concurrency value to its cumulated x based on replica count."""
@@ -638,6 +725,7 @@ def _aggregate_replica_curve(
     """Aggregate duplicate x-values from multi-replica curves.
 
     For throughput/count metrics (in _SUM_CURVE_KEYS): sum across replicas.
+    For max metrics (in _MAX_CURVE_KEYS): the highest replica observation.
     For latency/per-request metrics: mean across replicas.
     The x-axis (intended_concurrency) is always summed to represent total concurrency.
     Colliding cumulated x-values are resolved with the same aggregation rule.
@@ -655,17 +743,23 @@ def _aggregate_replica_curve(
         return curve_data
 
     use_sum = curve_key in _SUM_CURVE_KEYS
+    use_max = curve_key in _MAX_CURVE_KEYS
+
+    def _aggregate(ys: list[float]) -> float:
+        if use_max:
+            return max(ys)
+        if use_sum:
+            return sum(ys)
+        return sum(ys) / len(ys)
 
     cumulated: OrderedDict[float, list[float]] = OrderedDict()
     for x, ys in groups.items():
         cumulated_x = x_scale[x] if x_scale and x in x_scale else x * len(ys)
-        agg_y = sum(ys) if use_sum else sum(ys) / len(ys)
-        cumulated.setdefault(cumulated_x, []).append(agg_y)
+        cumulated.setdefault(cumulated_x, []).append(_aggregate(ys))
 
     result = []
     for cx, agg_ys in cumulated.items():
-        final_y = sum(agg_ys) if use_sum else sum(agg_ys) / len(agg_ys)
-        result.append([cx, final_y])
+        result.append([cx, _aggregate(agg_ys)])
 
     result.sort(key=lambda p: p[0])
     return result
@@ -680,36 +774,126 @@ _PARSER_SUM_CURVE_KEYS = frozenset(
         "errored_requests",
         "request_concurrency",
         "intended_concurrency",
+        # Not a performance_curves key: the flat request_rate list is collapsed
+        # through the same pass (see enrich_guidellm_parse_result), and the
+        # per-replica rates of one execution add up to the level's rate.
+        "request_rate",
     }
 )
+
+
+def _merge_execution_values(key: str, vals: list[float]) -> float:
+    """Collapse one execution's replica observations for ``key``."""
+    if key in _PARSER_SUM_CURVE_KEYS or key in _SUM_CURVE_KEYS:
+        return sum(vals)
+    if key in _MAX_CURVE_KEYS:
+        return max(vals)
+    return sum(vals) / len(vals)
+
+
+def _group_executions(
+    concurrencies: list, iterations: list[int] | None
+) -> OrderedDict[float, OrderedDict[int, list[int]]]:
+    """Group curve point indices by concurrency, then by repeated-sweep iteration.
+
+    Each concurrency maps to one index group per iteration — the replicas of a
+    single execution of that level. Without iteration ids (or with a single
+    iteration) every concurrency maps to exactly one group, which reproduces
+    the plain replica grouping.
+    """
+    groups: OrderedDict[float, OrderedDict[int, list[int]]] = OrderedDict()
+    for i, conc in enumerate(concurrencies):
+        iteration = iterations[i] if iterations is not None and i < len(iterations) else 1
+        groups.setdefault(conc, OrderedDict()).setdefault(iteration, []).append(i)
+
+    return OrderedDict(
+        (conc, OrderedDict((it, by_iteration[it]) for it in sorted(by_iteration)))
+        for conc, by_iteration in groups.items()
+    )
+
+
+def _iteration_samples(curves: dict[str, list], iterations: list[int]) -> dict[str, Any]:
+    """Per-iteration, per-level values behind the merged curves.
+
+    Returns ``{"iteration_ids": [...], "levels": [...], "samples": {curve_key:
+    {iteration: [value_per_level]}}}``, where each value is one execution's
+    replica-merged observation and ``None`` marks a level an iteration did not
+    capture (a sweep that stopped early). This is the raw material for the
+    run-to-run variability report; the merged curves carry only the mean.
+    """
+    concurrencies = curves.get("intended_concurrency", [])
+    groups = _group_executions(concurrencies, iterations)
+    iteration_ids = sorted(set(iterations))
+
+    levels = [
+        max(conc * len(indices) for indices in executions.values())
+        for conc, executions in groups.items()
+    ]
+
+    samples: dict[str, dict[str, list]] = {}
+    for key, values in curves.items():
+        if not values:
+            continue
+        per_iteration: dict[str, list] = {}
+        for iteration in iteration_ids:
+            row: list[float | None] = []
+            for conc, executions in groups.items():
+                indices = executions.get(iteration)
+                vals = (
+                    [values[i] for i in indices if i < len(values) and values[i] is not None]
+                    if indices
+                    else []
+                )
+                if not vals:
+                    row.append(None)
+                elif key == "intended_concurrency":
+                    row.append(conc * len(indices))
+                else:
+                    row.append(_merge_execution_values(key, vals))
+            per_iteration[str(iteration)] = row
+        samples[key] = per_iteration
+
+    return {"iteration_ids": iteration_ids, "levels": levels, "samples": samples}
 
 
 def _merge_replica_performance_curves(
     curves: dict[str, list],
     error_breakdown: list[dict[str, int]] | None = None,
     request_scatter: list[dict[str, Any]] | None = None,
+    iterations: list[int] | None = None,
 ) -> tuple[dict[str, list], list[dict[str, int]] | None, list[dict[str, Any]] | None]:
     """Merge duplicate intended_concurrency entries from replicas in performance_curves.
 
     Concurrency is multiplied by replica count. Throughput/count metrics are summed;
-    latency metrics are averaged. error_breakdown dicts at the same concurrency
-    are merged (counts summed). request_scatter lists at the same concurrency
-    are concatenated.
+    max metrics keep the highest replica observation; latency and percentile metrics
+    are averaged — the raw observations are not stored, so merged percentile values
+    are averages of per-replica percentiles, not percentiles of combined observations.
+    error_breakdown dicts at the same concurrency are merged (counts summed).
+    request_scatter lists at the same concurrency are concatenated.
+
+    ``iterations`` gives each curve point's repeated-sweep iteration (see
+    ``read_iteration_id``). When a level was captured more than once, its
+    replicas are merged *within* each iteration by the rules above and the
+    per-iteration results are then averaged, so every curve keeps exactly one
+    point per level carrying the mean across iterations. Iterations are never
+    merged as replicas — that would sum throughput once per repetition and
+    multiply the reported concurrency by the iteration count. The level's
+    concurrency is the widest execution observed, so an iteration that lost a
+    replica cannot report a fractional concurrency.
     """
     concurrencies = curves.get("intended_concurrency", [])
     if not concurrencies:
         return curves, error_breakdown, request_scatter
 
-    from collections import Counter, OrderedDict
+    from collections import Counter
 
     counts = Counter(concurrencies)
-    if all(c == 1 for c in counts.values()):
+    distinct_iterations = len(set(iterations)) if iterations else 1
+    if all(c == 1 for c in counts.values()) and distinct_iterations <= 1:
         return curves, error_breakdown, request_scatter
 
-    # Group indices by concurrency value, preserving order
-    groups: OrderedDict[float, list[int]] = OrderedDict()
-    for i, conc in enumerate(concurrencies):
-        groups.setdefault(conc, []).append(i)
+    # concurrency -> one index group per iteration (the replicas of one execution)
+    groups = _group_executions(concurrencies, iterations)
 
     merged_curves: dict[str, list] = {}
     for key, values in curves.items():
@@ -718,37 +902,47 @@ def _merge_replica_performance_curves(
             continue
 
         merged_list = []
-        use_sum = key in _PARSER_SUM_CURVE_KEYS or key in _SUM_CURVE_KEYS
-        for conc, indices in groups.items():
-            replica_count = len(indices)
-            vals = [values[i] for i in indices if i < len(values) and values[i] is not None]
-            if not vals:
+        for conc, executions in groups.items():
+            # Stage 1: collapse the replicas of each execution
+            per_execution = []
+            for indices in executions.values():
+                vals = [values[i] for i in indices if i < len(values) and values[i] is not None]
+                if not vals:
+                    continue
+                if key == "intended_concurrency":
+                    per_execution.append(conc * len(indices))
+                else:
+                    per_execution.append(_merge_execution_values(key, vals))
+            if not per_execution:
                 merged_list.append(None)
                 continue
+            # Stage 2: mean across the iterations of the level
             if key == "intended_concurrency":
-                merged_list.append(conc * replica_count)
-            elif use_sum:
-                merged_list.append(sum(vals))
+                merged_list.append(max(per_execution))
             else:
-                merged_list.append(sum(vals) / len(vals))
+                merged_list.append(sum(per_execution) / len(per_execution))
         merged_curves[key] = merged_list
 
     merged_breakdown = None
     if error_breakdown is not None:
         merged_breakdown = []
-        for _conc, indices in groups.items():
+        for _conc, executions in groups.items():
             merged_point: dict[str, int] = {}
-            for i in indices:
-                if i < len(error_breakdown):
-                    for msg, count in error_breakdown[i].items():
-                        merged_point[msg] = merged_point.get(msg, 0) + count
+            for indices in executions.values():
+                for i in indices:
+                    if i < len(error_breakdown):
+                        for msg, count in error_breakdown[i].items():
+                            merged_point[msg] = merged_point.get(msg, 0) + count
             merged_breakdown.append(merged_point)
 
     merged_scatter = None
     if request_scatter is not None:
         merged_scatter = []
-        for conc, indices in groups.items():
-            replica_count = len(indices)
+        for conc, executions in groups.items():
+            # The level's concurrency, not the number of samples behind it:
+            # the scatter concatenates every iteration's requests.
+            replica_count = max(len(indices) for indices in executions.values())
+            indices = [i for execution in executions.values() for i in execution]
             combined_times: list[float] = []
             combined_latencies: list[float] = []
             combined_output_tokens: list[Any] = []

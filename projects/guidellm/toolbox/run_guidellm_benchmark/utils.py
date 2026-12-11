@@ -20,6 +20,12 @@ from projects.core.dsl import template
 # must ignore (``skip_from_postprocessing=True``, e.g. a burn-in run).
 SKIP_FROM_POSTPROCESSING_MARKER = "skip_from_postprocessing"
 
+# Marker file written next to the results to record which repetition of the
+# same rate level the run belongs to (e.g. an iteration of a repeated sweep).
+# Post-processing reads it to attribute the results to their iteration;
+# results without the marker are attributed to iteration 1.
+ITERATION_ID_MARKER = "iteration_id"
+
 logger = logging.getLogger(__name__)
 
 _CONFIG_FILE_PATH = "/tmp/guidellm-config.yaml"

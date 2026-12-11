@@ -1,9 +1,10 @@
 import contextlib
 import logging
+import os
 import sys
 from datetime import UTC, datetime
 
-from projects.core.library import config, env
+from projects.core.library import ci, config, env
 from projects.core.library.ci import ExitCategory
 from projects.core.library.postprocess import (
     create_test_metadata,
@@ -24,15 +25,6 @@ def _sim_served_model_names():
 def test():
     """Main test function that wraps do_test_praxis() with outcome postprocessing."""
     return run_and_postprocess(do_test_praxis)
-
-
-def _configure_matrix_visualization(matrix_config: dict) -> None:
-    """Populate caliper plugin_settings from matrix visualization config."""
-    viz = matrix_config.get("visualization", {})
-    if not viz:
-        return
-
-    config.project.set_config("caliper.postprocess.visualize.plugin_settings", dict(viz))
 
 
 def _resolve_benchmark_config(benchmark_key: str) -> dict:
@@ -68,7 +60,13 @@ def _resolve_benchmark_config(benchmark_key: str) -> dict:
 
 
 def _execute_benchmark(
-    test_namespace, endpoint_url, benchmark, artifact_suffix, api_key_file_path=None, ep_name=None
+    test_namespace,
+    endpoint_url,
+    benchmark,
+    artifact_suffix,
+    api_key_file_path=None,
+    ep_name=None,
+    iteration=None,
 ):
     """Run a resolved benchmark config."""
     from projects.guidellm.library import benchconf as benchconf_lib
@@ -105,6 +103,7 @@ def _execute_benchmark(
         replica_count=_validated_replica_count(benchmark),
         artifact_dirname_suffix=artifact_suffix,
         api_key_file_path=api_key_file_path,
+        iteration=iteration,
         validate_backend=config.project.get_config("workloads.validate_backend"),
         keep_full_benchmark_file=config.project.get_config("workloads.keep_full_benchmark_file"),
         drop_request_details=config.project.get_config("workloads.drop_request_details"),
@@ -192,21 +191,30 @@ def _write_benchmark_dry_run(endpoint_url):
 
     payload_name = config.project.get_config("test.payload")
     sweep_name = config.project.get_config("test.sweep")
+    iterations = _benchmark_iteration_count()
     benchmark = _build_benchmark_config(payload_name, sweep_name)
 
     replica_count = _validated_replica_count(benchmark)
-    replica_scaling = []
-    for rate in benchmark.get("rate", []):
-        per_replica_rate = round(rate / replica_count)
-        replica_scaling.append(
-            {"rate": rate, "replica_count": replica_count, "per_replica_rate": per_replica_rate}
-        )
+
+    # The true run plan: one entry per (rate x iteration) execution, in
+    # execution order (level-outer, iteration-inner).
+    benchmark_plan = [
+        {
+            "rate": rate,
+            "iteration": iteration,
+            "replica_count": replica_count,
+            "per_replica_rate": round(rate / replica_count),
+        }
+        for rate in benchmark.get("rate", [])
+        for iteration in range(1, iterations + 1)
+    ]
 
     dry_run = {
         "payload": payload_name,
         "sweep": sweep_name,
+        "iterations": iterations,
         "endpoint_url": endpoint_url,
-        "replica_scaling": replica_scaling,
+        "benchmark_plan": benchmark_plan,
         "guidellm_args": build_guidellm_args(benchmark),
         "benchmark": benchmark,
     }
@@ -243,8 +251,36 @@ def _validated_replica_count(benchmark):
     return replica_count
 
 
-def _run_guidellm(test_namespace: str, endpoint_url: str, api_key_file_path=None, ep_name=None):
-    """Run the warmup (if enabled) then the main GuideLLM benchmark."""
+def _benchmark_iteration_count() -> int:
+    """Number of capture iterations per rate level (test.benchmark_iterations)."""
+    iterations = config.project.get_config("test.benchmark_iterations")
+    # bool is a subclass of int: `benchmark_iterations: true` must not pass as 1
+    if isinstance(iterations, bool) or not isinstance(iterations, int) or iterations < 1:
+        raise ValueError(
+            f"Invalid test.benchmark_iterations {iterations!r}: must be an integer >= 1"
+        )
+    return iterations
+
+
+def _run_guidellm(
+    test_namespace: str,
+    endpoint_url: str,
+    api_key_file_path=None,
+    ep_name=None,
+    refresh_api_key=None,
+):
+    """Run the warmup (if enabled) then the main GuideLLM benchmark sweep.
+
+    Each rate level is captured test.benchmark_iterations times, back to
+    back: all the iterations of a level complete before the next level
+    starts, so post-processing can compute the run-to-run variability per
+    level (each run's results carry their iteration via the iteration_id
+    marker).
+
+    refresh_api_key, when set, is called with the previous key file path at
+    the start of every iteration after the first: ephemeral MaaS keys expire
+    after 1h, so each iteration beyond the first begins with a fresh key.
+    """
     if config.project.get_config("test.run_warmup"):
         warmup_key = config.project.get_config("workloads.warmup_benchmark_key")
         if warmup_key:
@@ -260,7 +296,13 @@ def _run_guidellm(test_namespace: str, endpoint_url: str, api_key_file_path=None
 
     payload_name = config.project.get_config("test.payload")
     sweep_name = config.project.get_config("test.sweep")
-    logger.info("Running benchmark: payload=%s sweep=%s", payload_name, sweep_name)
+    iterations = _benchmark_iteration_count()
+    logger.info(
+        "Running benchmark: payload=%s sweep=%s iterations=%s",
+        payload_name,
+        sweep_name,
+        iterations,
+    )
     benchmark = _build_benchmark_config(payload_name, sweep_name)
 
     rates = benchmark.pop("rate")
@@ -271,18 +313,29 @@ def _run_guidellm(test_namespace: str, endpoint_url: str, api_key_file_path=None
         run_benchmark = dict(benchmark)
         run_benchmark["rate"] = per_replica_rate
         run_benchmark["replica_count"] = replica_count
-        suffix = f"{payload_name}_{sweep_name}_rate{replica_count}x{per_replica_rate}"
-        logger.info(
-            "Running rate=%s (per_replica=%s, replicas=%s)", rate, per_replica_rate, replica_count
-        )
-        _execute_benchmark(
-            test_namespace,
-            endpoint_url,
-            run_benchmark,
-            suffix,
-            api_key_file_path=api_key_file_path,
-            ep_name=ep_name,
-        )
+        rate_suffix = f"{payload_name}_{sweep_name}_rate{replica_count}x{per_replica_rate}"
+        for iteration in range(1, iterations + 1):
+            if iteration != 1 and refresh_api_key is not None:
+                api_key_file_path = refresh_api_key(api_key_file_path)
+                logger.info("API key refreshed for iteration %s/%s", iteration, iterations)
+            suffix = rate_suffix if iterations == 1 else f"{rate_suffix}_iter{iteration}"
+            logger.info(
+                "Running rate=%s (per_replica=%s, replicas=%s), iteration %s/%s",
+                rate,
+                per_replica_rate,
+                replica_count,
+                iteration,
+                iterations,
+            )
+            _execute_benchmark(
+                test_namespace,
+                endpoint_url,
+                run_benchmark,
+                suffix,
+                api_key_file_path=api_key_file_path,
+                ep_name=ep_name,
+                iteration=iteration,
+            )
 
 
 def _smoke_test(test_namespace, endpoint_url, suffix, served_model_name, api_key_file_path=None):
@@ -356,6 +409,32 @@ def _create_maas_api_key(namespace, maas_gateway_url, curl_connect_to, subscript
     )
 
     return context.api_key_file_path
+
+
+def _make_api_key_refresher(namespace, maas_gateway_url, curl_connect_to, subscription_name):
+    """Build the callback refreshing the ephemeral MaaS API key between iterations.
+
+    The gateway caps ephemeral keys at 1h, so a multi-iteration sweep cannot
+    rely on a single key: every iteration after the first starts with a fresh
+    one. The previous key file is deleted once superseded -- it is a live
+    secret on disk, and nothing reads it after its iteration completed (the
+    benchmark copies it into a namespaced Secret at job start, then cleans
+    the Secret up).
+    """
+
+    def _refresh(previous_path):
+        new_path = _create_maas_api_key(
+            namespace, maas_gateway_url, curl_connect_to, subscription_name
+        )
+        try:
+            os.remove(previous_path)
+        except OSError:
+            logger.warning(
+                "Could not remove the superseded API key file %s", previous_path, exc_info=True
+            )
+        return new_path
+
+    return _refresh
 
 
 def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
@@ -477,6 +556,34 @@ def _prepare_endpoint_state(ep_name, test_namespace, maas_cfg, model_name):
         _reensure_auth_caching(maas_cfg)
 
 
+def _capture_prom_metrics(benchmark_start, benchmark_end, ep_name):
+    """Capture the Prometheus metrics of the benchmark window for an endpoint.
+
+    A capture failure raises a visible notification and the test continues,
+    unless prom.capture.fail_on_error is set to fail the test instead.
+    """
+    from projects.cluster.library.prom.collection import capture_prometheus
+
+    try:
+        with env.NextArtifactDir("prometheus_metrics"):
+            capture_prometheus(benchmark_start, benchmark_end)
+    except Exception:
+        if config.project.get_config("prom.capture.fail_on_error"):
+            raise
+
+        logger.exception(
+            "Prometheus metrics capture failed for endpoint %s, continuing "
+            "(prom.capture.fail_on_error is false)",
+            ep_name,
+        )
+        ci.add_notification_file(
+            "prom-capture-failed",
+            f"Prometheus metrics capture failed for endpoint '{ep_name}'. "
+            "The test continues because prom.capture.fail_on_error is false. "
+            "See the 'prometheus_metrics' artifact section for the failure details.",
+        )
+
+
 def _test_endpoint(
     ep_name,
     ep_url,
@@ -489,7 +596,6 @@ def _test_endpoint(
     matrix_labels=None,
 ):
     from projects.ag_praxis.toolbox.capture_maas_praxis import main as capture_maas_praxis_command
-    from projects.cluster.library.prom.collection import capture_prometheus
     from projects.cluster.toolbox.capture_cluster_state import main as capture_cluster_state_command
     from projects.kserve.toolbox.capture_llmisvc_state import main as capture_llmisvc_state_command
 
@@ -526,11 +632,15 @@ def _test_endpoint(
     try:
         _prepare_endpoint_state(ep_name, test_namespace, maas_cfg, model_name)
 
+        refresh_api_key = None
         if ep_name.startswith("maas"):
             maas_gateway_url, maas_curl_connect_to = _resolve_maas_gateway_url()
             llmisvc_name = maas_cfg["llmisvc_name"]
             subscription_name = f"{test_namespace}-{llmisvc_name}-subscription"
             api_key_path = _create_maas_api_key(
+                test_namespace, maas_gateway_url, maas_curl_connect_to, subscription_name
+            )
+            refresh_api_key = _make_api_key_refresher(
                 test_namespace, maas_gateway_url, maas_curl_connect_to, subscription_name
             )
 
@@ -545,7 +655,11 @@ def _test_endpoint(
         if run_benchmark:
             with env.NextArtifactDir("benchmarking"):
                 _run_guidellm(
-                    test_namespace, ep_url, api_key_file_path=api_key_path, ep_name=ep_name
+                    test_namespace,
+                    ep_url,
+                    api_key_file_path=api_key_path,
+                    ep_name=ep_name,
+                    refresh_api_key=refresh_api_key,
                 )
     except Exception as e:
         primary_exc = sys.exc_info()
@@ -558,8 +672,7 @@ def _test_endpoint(
         else:
 
             def _capture_prom():
-                with env.NextArtifactDir("prometheus_metrics"):
-                    capture_prometheus(benchmark_start, benchmark_end)
+                _capture_prom_metrics(benchmark_start, benchmark_end, ep_name)
 
             _run_finalizer("capturing Prometheus metrics", _capture_prom)
 
@@ -1002,12 +1115,6 @@ def do_test_praxis():
     simulator_combos = compute_matrix(simulator_config)
     workload_combos = compute_matrix(workload_config)
     deployment_combos = compute_matrix(deployment_config)
-
-    matrix_enabled = any(
-        level.get("dimensions") for level in (simulator_config, workload_config, deployment_config)
-    )
-    if matrix_enabled:
-        _configure_matrix_visualization(matrix_cfg)
 
     primary_exc = None
     completed_endpoints = []

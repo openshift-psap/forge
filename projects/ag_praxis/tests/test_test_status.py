@@ -11,8 +11,10 @@ import yaml
 
 from projects.ag_praxis.postprocess.ag_praxis.plugin import AgPraxisPlugin
 from projects.ag_praxis.postprocess.ag_praxis.test_status import (
+    PRAXIS_STATUS_THRESHOLDS,
     build_praxis_status_sections,
     generate_composed_test_status_report,
+    resolve_praxis_thresholds,
 )
 from projects.caliper.engine.model import (
     BaseTestNode,
@@ -238,6 +240,30 @@ def test_unknown_threshold_key_raises(tmp_path: Path):
         generate_composed_test_status_report(
             model, tmp_path / "out", {"test_status_thresholds": {"error_rate_redd": 0.5}}
         )
+
+
+def test_null_thresholds_resolve_to_plugin_preferred():
+    # The project config declares every key as null: null means "use the
+    # preferred value", not "disable the red flag".
+    all_null = dict.fromkeys(PRAXIS_STATUS_THRESHOLDS)
+    resolved = resolve_praxis_thresholds(all_null)
+    assert resolved == PRAXIS_STATUS_THRESHOLDS
+
+
+def test_non_null_threshold_overrides_plugin_preferred():
+    resolved = resolve_praxis_thresholds({"error_rate_red": 0.5, "authorino_cpu_red": None})
+    assert resolved["error_rate_red"] == 0.5
+    # null does not override — the preferred value stays in force
+    assert resolved["authorino_cpu_red"] == PRAXIS_STATUS_THRESHOLDS["authorino_cpu_red"]
+
+
+def test_project_config_thresholds_are_all_null():
+    config_path = Path(__file__).parent.parent / "orchestration" / "config.d" / "caliper.yaml"
+    config = yaml.safe_load(config_path.read_text())
+    thresholds = config["postprocess"]["visualize"]["plugin_settings"]["test_status_thresholds"]
+
+    assert set(thresholds) == set(PRAXIS_STATUS_THRESHOLDS)
+    assert all(value is None for value in thresholds.values())
 
 
 def test_plugin_intercept_generates_single_report(tmp_path: Path):

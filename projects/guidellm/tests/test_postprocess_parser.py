@@ -36,15 +36,34 @@ def _write_benchmark_file(
                 "scheduler": {"state": {"start_time": 0, "end_time": 10}},
                 "request_totals": {"successful": streams * 10, "errored": 2},
                 "metrics": {
-                    "requests_per_second": {"successful": {"mean": effective_rate}},
+                    "requests_per_second": {
+                        "successful": {
+                            "mean": effective_rate,
+                            "max": 42.0,
+                            "percentiles": {
+                                "p10": 4.0,
+                                "p25": 8.0,
+                                "p50": 12.0,
+                                "p75": 16.0,
+                                "p90": 20.0,
+                            },
+                        }
+                    },
                     input_metric_name: {"successful": {"mean": input_tokens_rate}},
-                    "output_tokens_per_second": {"successful": {"mean": output_tokens_rate}},
+                    "output_tokens_per_second": {
+                        "successful": {"mean": output_tokens_rate, "max": 99.0}
+                    },
                     "request_latency": {
-                        "successful": {"median": 100.0, "percentiles": {"p95": 120.0}}
+                        "successful": {
+                            "median": 100.0,
+                            "max": 150.0,
+                            "percentiles": {"p95": 120.0},
+                        }
                     },
                     "time_to_first_token_ms": {
                         "successful": {
                             "median": 10.0,
+                            "max": 14.0,
                             "percentiles": {
                                 "p10": 8.0,
                                 "p25": 9.0,
@@ -244,3 +263,30 @@ def test_ai_eval_export_excludes_results_marked_skip_from_postprocessing(tmp_pat
 
     assert str(measured.relative_to(tmp_path)) in files
     assert str(burnin.relative_to(tmp_path)) not in files
+
+
+def test_parser_extracts_rate_percentiles_and_maxima(tmp_path: Path) -> None:
+    """RPS percentiles/max and latency/ttft/token maxima must reach the curves."""
+    test_dir = tmp_path / "run"
+    test_dir.mkdir()
+    file = test_dir / "benchmarks-rate-32.json"
+    _write_benchmark_file(file, 32)
+
+    parser = GuideLLMParser()
+    node = BaseTestNode(
+        directory=test_dir,
+        test_labels={"labels": {"guidellm_loadshape": "multi-turn"}},
+        artifact_paths=[file],
+    )
+
+    result = parser.parse([node])
+    assert result.warnings == []
+    curves = result.records[0].metrics["performance_curves"]
+
+    assert curves["request_rate_p10"] == [4.0]
+    assert curves["request_rate_p50"] == [12.0]
+    assert curves["request_rate_p90"] == [20.0]
+    assert curves["request_rate_max"] == [42.0]
+    assert curves["request_latency_max"] == [150.0]
+    assert curves["ttft_max"] == [0.014]  # reported in ms, stored in seconds
+    assert curves["output_tokens_per_second_max"] == [99.0]
