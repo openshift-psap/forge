@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import logging
 from pathlib import Path
 from typing import Any
@@ -242,6 +243,14 @@ def _safe_get_curve_value(curves: dict, metric_name: str, index: int, default: A
 # Error-ratio threshold above which the ratio is printed as text on plot markers.
 ERROR_RATIO_TEXT_THRESHOLD = 0.05
 
+# Error-ratio threshold above which a curve is considered broken: the line is
+# truncated at the first rate point exceeding it and the point is marked with an ✕.
+ERROR_RATIO_CUTOFF = 0.05
+
+# Both thresholds can be overridden per report through the plugin settings
+# (GuideLLMPlugin.visualize: keys "error_ratio_text_threshold" and
+# "error_ratio_cutoff"). The values defined here are the defaults.
+
 
 def _error_ratio_at_point(curves: dict, index: int) -> float | None:
     """Compute errored / (errored + successful) at a rate point.
@@ -260,20 +269,53 @@ def _error_ratio_at_point(curves: dict, index: int) -> float | None:
     return errored / total
 
 
-def _error_ratio_marker_text(error_ratios: pd.Series) -> list[str]:
+def _error_ratio_marker_text(
+    error_ratios: pd.Series,
+    threshold: float = ERROR_RATIO_TEXT_THRESHOLD,
+) -> list[str]:
     """Return an 'err X%' label per point, empty below the display threshold."""
     return [
-        f"err {ratio:.1%}" if pd.notna(ratio) and ratio > ERROR_RATIO_TEXT_THRESHOLD else ""
+        f"err {ratio:.1%}" if pd.notna(ratio) and ratio > threshold else ""
         for ratio in error_ratios
     ]
 
 
-def _marker_text(source_df: pd.DataFrame) -> list[str] | None:
+def _marker_text(
+    source_df: pd.DataFrame,
+    threshold: float = ERROR_RATIO_TEXT_THRESHOLD,
+) -> list[str] | None:
     """Error-ratio labels aligned with source_df rows, or None when unavailable."""
     if "error_ratio" not in source_df.columns:
         return None
 
-    return _error_ratio_marker_text(source_df["error_ratio"])
+    return _error_ratio_marker_text(source_df["error_ratio"], threshold)
+
+
+def _split_at_error_cutoff(
+    source_df: pd.DataFrame,
+    cutoff: float = ERROR_RATIO_CUTOFF,
+) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+    """Split a rate-point series at the first point whose error ratio exceeds the cutoff.
+
+    Args:
+        source_df: rows sorted by x value, one row per rate point
+        cutoff: error ratio above which the curve is considered broken
+
+    Returns:
+        (kept, failure): kept holds the rate points before the first point whose
+        error_ratio exceeds the cutoff; failure is that point as a
+        single-row DataFrame, or None when no point exceeds the cutoff (points
+        with an unavailable error ratio never trigger the cutoff).
+    """
+    if "error_ratio" not in source_df.columns or source_df.empty:
+        return source_df, None
+
+    failing = (source_df["error_ratio"] > cutoff).to_numpy()
+    if not failing.any():
+        return source_df, None
+
+    first = int(failing.argmax())
+    return source_df.iloc[:first], source_df.iloc[first : first + 1]
 
 
 def _custom_configuration_sort_key(config_name: str) -> tuple[int, str]:
@@ -539,7 +581,13 @@ def create_dataframe_from_records(
 
 
 # Core plotting functions that return figures
-def create_throughput_scaling_plot(df: pd.DataFrame, title_context: str = ""):
+def create_throughput_scaling_plot(
+    df: pd.DataFrame,
+    title_context: str = "",
+    *,
+    error_ratio_text_threshold: float = ERROR_RATIO_TEXT_THRESHOLD,
+    error_ratio_cutoff: float = ERROR_RATIO_CUTOFF,
+):
     """Create RPS scaling plot: measured request rate vs requested concurrency."""
     try:
         logger.info("📈 Creating RPS scaling plot...")
@@ -569,6 +617,8 @@ def create_throughput_scaling_plot(df: pd.DataFrame, title_context: str = ""):
                 "request_concurrency": ":.1f",
                 "error_ratio": ":.1%",
             },
+            error_ratio_text_threshold=error_ratio_text_threshold,
+            error_ratio_cutoff=error_ratio_cutoff,
         )
 
         fig.update_yaxes(rangemode="tozero")
@@ -587,6 +637,9 @@ def create_latency_vs_concurrency_plot(
     y_col: str = "request_latency_median_s",
     y_label: str = "Request Latency (median, s)",
     title_suffix: str = "",
+    *,
+    error_ratio_text_threshold: float = ERROR_RATIO_TEXT_THRESHOLD,
+    error_ratio_cutoff: float = ERROR_RATIO_CUTOFF,
 ):
     """Create request latency vs requested concurrency line plot."""
     try:
@@ -620,6 +673,8 @@ def create_latency_vs_concurrency_plot(
                 "error_ratio": ":.1%",
             },
             y_hover_format=":.3f",
+            error_ratio_text_threshold=error_ratio_text_threshold,
+            error_ratio_cutoff=error_ratio_cutoff,
         )
 
         logger.info("✅ Latency vs concurrency plot created successfully")
@@ -759,11 +814,18 @@ def _build_line_with_replica_scatter(
     y_label: str,
     extra_hover_cols: dict[str, str],
     y_hover_format: str = ":.1f",
+    error_ratio_text_threshold: float = ERROR_RATIO_TEXT_THRESHOLD,
+    error_ratio_cutoff: float = ERROR_RATIO_CUTOFF,
 ):
     """Build a plotly figure with mean trend line and individual replica markers.
 
     When only one replica exists per concurrency level, behaves identically to
     a plain ``px.line`` call.
+
+    Args:
+        error_ratio_text_threshold: error ratio above which a point is labeled 'err X%'
+        error_ratio_cutoff: error ratio above which the line is truncated, the
+            failing point marked with an ✕ and the later points not drawn
     """
     import plotly.graph_objects as go
 
@@ -784,7 +846,59 @@ def _build_line_with_replica_scatter(
             return None
         return source_df[hover_col_names].values
 
+    def _cutoff_scatter(failure_df, *, color, name, legendgroup, hovertemplate):
+        """✕ marker at the first rate point with an excessive error ratio."""
+        ratio = float(failure_df["error_ratio"].iloc[0])
+        return go.Scatter(
+            x=failure_df[x_col],
+            y=failure_df[y_col],
+            mode="markers+text",
+            text=[f"err {ratio:.0%}"],
+            textposition="top center",
+            textfont={"size": 10},
+            name=name,
+            legendgroup=legendgroup,
+            showlegend=False,
+            marker=dict(symbol="x", color=color, size=11, line=dict(width=2, color=color)),
+            customdata=_customdata(failure_df),
+            hovertemplate=hovertemplate,
+        )
+
+    def _cutoff_connector_scatter(kept_df, failure_df, *, color, name, legendgroup):
+        """Dashed segment joining the last healthy point to the ✕ marker."""
+        return go.Scatter(
+            x=[kept_df[x_col].iloc[-1], failure_df[x_col].iloc[0]],
+            y=[kept_df[y_col].iloc[-1], failure_df[y_col].iloc[0]],
+            mode="lines",
+            line=dict(color=color, width=2, dash="dash"),
+            name=name,
+            legendgroup=legendgroup,
+            showlegend=False,
+            hoverinfo="skip",
+        )
+
+    def _add_cutoff_traces(kept_df, failure_df, *, color, name, legendgroup, hovertemplate):
+        """✕ marker, joined to the line's last healthy point by a dashed segment."""
+        if failure_df is None:
+            return
+        if not kept_df.empty:
+            fig.add_trace(
+                _cutoff_connector_scatter(
+                    kept_df, failure_df, color=color, name=name, legendgroup=legendgroup
+                )
+            )
+        fig.add_trace(
+            _cutoff_scatter(
+                failure_df,
+                color=color,
+                name=name,
+                legendgroup=legendgroup,
+                hovertemplate=hovertemplate,
+            )
+        )
+
     fig = go.Figure()
+    any_cutoff = False
 
     for cfg in config_order:
         cfg_df = df[df["test_configuration"] == cfg].sort_values(x_col)
@@ -795,40 +909,65 @@ def _build_line_with_replica_scatter(
         if cfg_has_reps:
             mean_df = cfg_df.groupby(x_col, as_index=False).mean(numeric_only=True)
             mean_df = mean_df.sort_values(x_col)
+            mean_df, mean_fail = _split_at_error_cutoff(mean_df, error_ratio_cutoff)
+            if mean_fail is not None:
+                any_cutoff = True
 
+            mean_hover = (
+                f"<b>{cfg} (mean)</b><br>"
+                f"{x_label}: %{{x}}<br>"
+                f"{y_label}: %{{y{y_hover_format}}}"
+                f"{hover_suffix}<extra></extra>"
+            )
             fig.add_trace(
                 go.Scatter(
                     x=mean_df[x_col],
                     y=mean_df[y_col],
                     mode="lines+markers+text"
-                    if _marker_text(mean_df) is not None
+                    if _marker_text(mean_df, error_ratio_text_threshold) is not None
                     else "lines+markers",
-                    text=_marker_text(mean_df),
+                    text=_marker_text(mean_df, error_ratio_text_threshold),
                     textposition="top center",
                     textfont={"size": 10},
                     name=f"{cfg} (mean)",
                     line=dict(color=color, width=2),
                     marker=dict(size=8, symbol="diamond"),
                     customdata=_customdata(mean_df),
-                    hovertemplate=(
-                        f"<b>{cfg} (mean)</b><br>"
-                        f"{x_label}: %{{x}}<br>"
-                        f"{y_label}: %{{y{y_hover_format}}}"
-                        f"{hover_suffix}<extra></extra>"
-                    ),
+                    hovertemplate=mean_hover,
                 )
             )
+            if mean_fail is not None:
+                _add_cutoff_traces(
+                    mean_df,
+                    mean_fail,
+                    color=color,
+                    name=f"{cfg} (mean)",
+                    legendgroup=f"{cfg} (mean)",
+                    hovertemplate=mean_hover,
+                )
 
             replica_indices = sorted(cfg_df["replica_index"].unique())
             replicas_legend = f"{cfg} ({len(replica_indices)} replicas)"
             for ri in replica_indices:
                 ri_df = cfg_df[cfg_df["replica_index"] == ri].sort_values(x_col)
+                ri_df, ri_fail = _split_at_error_cutoff(ri_df, error_ratio_cutoff)
+                if ri_fail is not None:
+                    any_cutoff = True
+
+                replica_hover = (
+                    f"<b>{cfg} replica {ri}</b><br>"
+                    f"{x_label}: %{{x}}<br>"
+                    f"{y_label}: %{{y{y_hover_format}}}"
+                    f"{hover_suffix}<extra></extra>"
+                )
                 fig.add_trace(
                     go.Scatter(
                         x=ri_df[x_col],
                         y=ri_df[y_col],
-                        mode="markers+text" if _marker_text(ri_df) is not None else "markers",
-                        text=_marker_text(ri_df),
+                        mode="markers+text"
+                        if _marker_text(ri_df, error_ratio_text_threshold) is not None
+                        else "markers",
+                        text=_marker_text(ri_df, error_ratio_text_threshold),
                         textposition="top center",
                         textfont={"size": 10},
                         name=replicas_legend,
@@ -836,37 +975,62 @@ def _build_line_with_replica_scatter(
                         showlegend=bool(ri == replica_indices[0]),
                         marker=dict(color=color, size=6, opacity=0.6),
                         customdata=_customdata(ri_df),
-                        hovertemplate=(
-                            f"<b>{cfg} replica {ri}</b><br>"
-                            f"{x_label}: %{{x}}<br>"
-                            f"{y_label}: %{{y{y_hover_format}}}"
-                            f"{hover_suffix}<extra></extra>"
-                        ),
+                        hovertemplate=replica_hover,
                     )
                 )
+                if ri_fail is not None:
+                    fig.add_trace(
+                        _cutoff_scatter(
+                            ri_fail,
+                            color=color,
+                            name=replicas_legend,
+                            legendgroup=replicas_legend,
+                            hovertemplate=replica_hover,
+                        )
+                    )
         else:
+            cfg_df, cfg_fail = _split_at_error_cutoff(cfg_df, error_ratio_cutoff)
+            if cfg_fail is not None:
+                any_cutoff = True
+
+            cfg_hover = (
+                f"<b>{cfg}</b><br>"
+                f"{x_label}: %{{x}}<br>"
+                f"{y_label}: %{{y{y_hover_format}}}"
+                f"{hover_suffix}<extra></extra>"
+            )
             fig.add_trace(
                 go.Scatter(
                     x=cfg_df[x_col],
                     y=cfg_df[y_col],
                     mode="lines+markers+text"
-                    if _marker_text(cfg_df) is not None
+                    if _marker_text(cfg_df, error_ratio_text_threshold) is not None
                     else "lines+markers",
-                    text=_marker_text(cfg_df),
+                    text=_marker_text(cfg_df, error_ratio_text_threshold),
                     textposition="top center",
                     textfont={"size": 10},
                     name=cfg,
                     line=dict(color=color, width=2),
                     marker=dict(size=8),
                     customdata=_customdata(cfg_df),
-                    hovertemplate=(
-                        f"<b>{cfg}</b><br>"
-                        f"{x_label}: %{{x}}<br>"
-                        f"{y_label}: %{{y{y_hover_format}}}"
-                        f"{hover_suffix}<extra></extra>"
-                    ),
+                    hovertemplate=cfg_hover,
                 )
             )
+            if cfg_fail is not None:
+                _add_cutoff_traces(
+                    cfg_df,
+                    cfg_fail,
+                    color=color,
+                    name=cfg,
+                    legendgroup=cfg,
+                    hovertemplate=cfg_hover,
+                )
+
+    if any_cutoff:
+        title += (
+            f"<br><sub>✕ marks the first rate point with >{error_ratio_cutoff:.0%} failed "
+            "requests — joined by a dashed line; points beyond it are not shown</sub>"
+        )
 
     fig.update_layout(
         title=title,
@@ -881,7 +1045,13 @@ def _build_line_with_replica_scatter(
     return fig
 
 
-def create_token_throughput_vs_concurrency_plot(df: pd.DataFrame, title_context: str = ""):
+def create_token_throughput_vs_concurrency_plot(
+    df: pd.DataFrame,
+    title_context: str = "",
+    *,
+    error_ratio_text_threshold: float = ERROR_RATIO_TEXT_THRESHOLD,
+    error_ratio_cutoff: float = ERROR_RATIO_CUTOFF,
+):
     """Create token throughput vs concurrency line plot."""
     try:
         logger.info("📈 Creating token throughput vs concurrency scaling plot...")
@@ -936,6 +1106,8 @@ def create_token_throughput_vs_concurrency_plot(df: pd.DataFrame, title_context:
                 "request_concurrency": ":.1f",
                 "error_ratio": ":.1%",
             },
+            error_ratio_text_threshold=error_ratio_text_threshold,
+            error_ratio_cutoff=error_ratio_cutoff,
         )
 
         logger.info("✅ Token throughput vs concurrency plot created successfully")
@@ -1022,7 +1194,13 @@ def create_cumulated_throughput_vs_concurrency_plot(df: pd.DataFrame, title_cont
         return None
 
 
-def create_requested_vs_effective_concurrency_plot(df: pd.DataFrame, title_context: str = ""):
+def create_requested_vs_effective_concurrency_plot(
+    df: pd.DataFrame,
+    title_context: str = "",
+    *,
+    error_ratio_text_threshold: float = ERROR_RATIO_TEXT_THRESHOLD,
+    error_ratio_cutoff: float = ERROR_RATIO_CUTOFF,
+):
     """Create requested vs effective concurrency plot with a y=x reference line."""
     try:
         logger.info("📈 Creating requested vs effective concurrency plot...")
@@ -1044,6 +1222,8 @@ def create_requested_vs_effective_concurrency_plot(df: pd.DataFrame, title_conte
                 "request_rate": ":.1f",
                 "tokens_per_second": ":.1f",
             },
+            error_ratio_text_threshold=error_ratio_text_threshold,
+            error_ratio_cutoff=error_ratio_cutoff,
         )
 
         max_val = max(df["intended_concurrency"].max(), df["request_concurrency"].max())
@@ -1068,7 +1248,13 @@ def create_requested_vs_effective_concurrency_plot(df: pd.DataFrame, title_conte
         return None
 
 
-def create_ttft_analysis_plot(df: pd.DataFrame, title_context: str = ""):
+def create_ttft_analysis_plot(
+    df: pd.DataFrame,
+    title_context: str = "",
+    *,
+    error_ratio_text_threshold: float = ERROR_RATIO_TEXT_THRESHOLD,
+    error_ratio_cutoff: float = ERROR_RATIO_CUTOFF,
+):
     """Create TTFT analysis line plot."""
     try:
         logger.info("📈 Creating TTFT (Time to First Token) analysis plot...")
@@ -1110,6 +1296,8 @@ def create_ttft_analysis_plot(df: pd.DataFrame, title_context: str = ""):
                 "error_ratio": ":.1%",
             },
             y_hover_format=":.3f",
+            error_ratio_text_threshold=error_ratio_text_threshold,
+            error_ratio_cutoff=error_ratio_cutoff,
         )
 
         logger.info("✅ TTFT analysis plot created successfully")
@@ -1342,6 +1530,8 @@ def _generate_shared_performance_report(
     grouping_config: dict[str, Any] | None = None,
     legend_keys: list[str] | None = None,
     group_keys: list[str] | None = None,
+    error_ratio_text_threshold: float = ERROR_RATIO_TEXT_THRESHOLD,
+    error_ratio_cutoff: float = ERROR_RATIO_CUTOFF,
 ) -> str | None:
     """
     Shared function for generating performance reports with different grouping strategies.
@@ -1358,6 +1548,10 @@ def _generate_shared_performance_report(
         group_keys: Label keys to group records into navigation sections.
             None falls back to guidellm_loadshape grouping; an empty list puts
             all records in a single section.
+        error_ratio_text_threshold: error ratio above which a rate point is
+            labeled 'err X%' on the plots
+        error_ratio_cutoff: error ratio above which a curve is truncated at the
+            first failing rate point and marked with an ✕
 
     Returns:
         Path to generated report file
@@ -1369,13 +1563,21 @@ def _generate_shared_performance_report(
         logger.info(f"\n🚀 Starting {display_title} generation...")
         logger.info("=" * 70)
 
+        # Error-ratio thresholds bound to the plot builders that support them
+        # (see create_*_plot signatures). The percentile and cumulated plots
+        # do not display error ratios and are left unbound.
+        error_thresholds = {
+            "error_ratio_text_threshold": error_ratio_text_threshold,
+            "error_ratio_cutoff": error_ratio_cutoff,
+        }
+
         # Generate all the plots as figures
         # Each entry is (tab_name, main_plot_func, [sub_plot_funcs...])
         # Sub-plots are rendered below the main plot inside the same tab.
         plot_functions = [
             (
                 "Token Throughput vs Concurrency",
-                create_token_throughput_vs_concurrency_plot,
+                functools.partial(create_token_throughput_vs_concurrency_plot, **error_thresholds),
                 [
                     (
                         "Token Throughput Percentiles",
@@ -1389,17 +1591,17 @@ def _generate_shared_performance_report(
             ),
             (
                 "TTFT Analysis",
-                create_ttft_analysis_plot,
+                functools.partial(create_ttft_analysis_plot, **error_thresholds),
                 [("TTFT Percentiles", create_ttft_percentiles_plot)],
             ),
             (
                 "RPS Scaling",
-                create_throughput_scaling_plot,
+                functools.partial(create_throughput_scaling_plot, **error_thresholds),
                 [("RPS Percentiles", create_rps_percentiles_plot)],
             ),
             (
                 "Latency vs Concurrency",
-                create_latency_vs_concurrency_plot,
+                functools.partial(create_latency_vs_concurrency_plot, **error_thresholds),
                 [
                     (
                         "Request Latency Percentiles",
@@ -1690,6 +1892,8 @@ def generate_deployment_profile_report(
     title_context: str = "",
     report_number: int | None = None,
     report_title: str = "GuideLLM Deployment Profile Analysis",
+    error_ratio_text_threshold: float = ERROR_RATIO_TEXT_THRESHOLD,
+    error_ratio_cutoff: float = ERROR_RATIO_CUTOFF,
 ) -> str | None:
     """
     Generate performance analysis report with separate plots for comparison groups.
@@ -1704,6 +1908,10 @@ def generate_deployment_profile_report(
         title_context: Additional context for titles
         report_number: Optional report number for file naming (e.g., 0 for "Report 00:")
         report_title: Title for the report (used in filename and HTML title)
+        error_ratio_text_threshold: error ratio above which a rate point is
+            labeled 'err X%' on the plots
+        error_ratio_cutoff: error ratio above which a curve is truncated at the
+            first failing rate point and marked with an ✕
     """
     return _generate_shared_performance_report(
         records=records,
@@ -1713,6 +1921,8 @@ def generate_deployment_profile_report(
         report_title=report_title,
         report_type="comparison",
         grouping_config={"comparison_keys": {"version"}},
+        error_ratio_text_threshold=error_ratio_text_threshold,
+        error_ratio_cutoff=error_ratio_cutoff,
     )
 
 
@@ -1724,6 +1934,8 @@ def generate_comprehensive_performance_report(
     report_title: str = "GuideLLM Performance Analysis",
     legend_keys: list[str] | None = None,
     group_keys: list[str] | None = None,
+    error_ratio_text_threshold: float = ERROR_RATIO_TEXT_THRESHOLD,
+    error_ratio_cutoff: float = ERROR_RATIO_CUTOFF,
 ) -> str | None:
     """
     Generate comprehensive performance analysis report with separate plots for each loadshape.
@@ -1738,6 +1950,10 @@ def generate_comprehensive_performance_report(
         group_keys: Label keys to group records into navigation sections.
             None falls back to guidellm_loadshape grouping; an empty list puts
             all records in a single section.
+        error_ratio_text_threshold: error ratio above which a rate point is
+            labeled 'err X%' on the plots
+        error_ratio_cutoff: error ratio above which a curve is truncated at the
+            first failing rate point and marked with an ✕
     """
     return _generate_shared_performance_report(
         records=records,
@@ -1748,6 +1964,8 @@ def generate_comprehensive_performance_report(
         report_type="comprehensive",
         legend_keys=legend_keys,
         group_keys=group_keys,
+        error_ratio_text_threshold=error_ratio_text_threshold,
+        error_ratio_cutoff=error_ratio_cutoff,
     )
 
 

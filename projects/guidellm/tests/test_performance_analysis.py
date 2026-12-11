@@ -182,6 +182,166 @@ def test_error_ratio_stays_missing_without_request_totals() -> None:
     assert df["error_ratio"].isna().all()
 
 
+def _record_with_error_ratios(error_ratios: list[float]):
+    """Fixture record with one rate point per requested error ratio."""
+    record = _record("1s")
+    n_points = len(error_ratios)
+    record.metrics["request_rate"] = [10.0 * (i + 1) for i in range(n_points)]
+    record.metrics["performance_curves"]["intended_concurrency"] = [
+        256 * (i + 1) for i in range(n_points)
+    ]
+    record.metrics["performance_curves"]["request_concurrency"] = [
+        240.0 * (i + 1) for i in range(n_points)
+    ]
+    record.metrics["performance_curves"]["successful_requests"] = [
+        100 - round(ratio * 100) for ratio in error_ratios
+    ]
+    record.metrics["performance_curves"]["errored_requests"] = [
+        round(ratio * 100) for ratio in error_ratios
+    ]
+    return record
+
+
+@needs_pandas
+def test_line_stops_at_first_error_above_cutoff() -> None:
+    from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
+        ERROR_RATIO_CUTOFF,
+        create_dataframe_from_records,
+        create_throughput_scaling_plot,
+    )
+
+    # a middle point above the default cutoff, a later point far above it
+    mid_ratio = round(ERROR_RATIO_CUTOFF + 0.05, 2)
+    record = _record_with_error_ratios([0.0, mid_ratio, 0.9])
+    df = create_dataframe_from_records([record])
+    fig = create_throughput_scaling_plot(df)
+
+    assert fig is not None
+    # the line stops before the first point above the cutoff
+    assert list(fig.data[0].x) == [256]
+    assert list(fig.data[0].y) == [10.0]
+    # a dashed segment joins the last healthy point to the ✕ marker
+    connector = fig.data[1]
+    assert connector.mode == "lines"
+    assert connector.line.dash == "dash"
+    assert list(connector.x) == [256, 512]
+    assert list(connector.y) == [10.0, 20.0]
+    assert connector.showlegend is False
+    # an ✕ marker replaces that point and carries its error ratio
+    cutoff = fig.data[2]
+    assert cutoff.marker.symbol == "x"
+    assert list(cutoff.x) == [512]
+    assert list(cutoff.y) == [20.0]
+    assert list(cutoff.text) == [f"err {mid_ratio:.0%}"]
+    assert f">{ERROR_RATIO_CUTOFF:.0%}" in fig.layout.title.text
+    assert "dashed line" in fig.layout.title.text
+    assert "not shown" in fig.layout.title.text
+
+
+@needs_pandas
+def test_line_kept_when_error_ratio_at_cutoff_boundary() -> None:
+    """A point exactly at the cutoff does not cut the line."""
+    from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
+        ERROR_RATIO_CUTOFF,
+        create_dataframe_from_records,
+        create_throughput_scaling_plot,
+    )
+
+    record = _record_with_error_ratios([0.0, ERROR_RATIO_CUTOFF])
+    df = create_dataframe_from_records([record])
+    fig = create_throughput_scaling_plot(df)
+
+    assert fig is not None
+    assert len(fig.data) == 1
+    assert list(fig.data[0].x) == [256, 512]
+    assert "✕" not in fig.layout.title.text
+
+
+@needs_pandas
+def test_error_ratio_thresholds_are_configurable() -> None:
+    """Overrides move both the cutoff point and the text threshold."""
+    from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
+        create_dataframe_from_records,
+        create_throughput_scaling_plot,
+    )
+
+    record = _record_with_error_ratios([0.02, 0.2, 0.6])
+    df = create_dataframe_from_records([record])
+    fig = create_throughput_scaling_plot(
+        df,
+        error_ratio_text_threshold=0.01,
+        error_ratio_cutoff=0.30,
+    )
+
+    assert fig is not None
+    # 2% shows as text with the lowered threshold; 20% is below the raised cutoff
+    assert list(fig.data[0].x) == [256, 512]
+    assert list(fig.data[0].text) == ["err 2.0%", "err 20.0%"]
+    # the first point above 30% is joined by the dashed connector...
+    connector = fig.data[1]
+    assert list(connector.x) == [512, 768]
+    assert list(connector.y) == [20.0, 30.0]
+    # ...and becomes the ✕
+    cutoff = fig.data[2]
+    assert cutoff.marker.symbol == "x"
+    assert list(cutoff.x) == [768]
+    assert list(cutoff.text) == ["err 60%"]
+    assert ">30%" in fig.layout.title.text
+
+
+@needs_pandas
+def test_cutoff_at_first_rate_point_marks_x_only() -> None:
+    """When the very first point fails, the line vanishes but the ✕ remains."""
+    from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
+        create_dataframe_from_records,
+        create_throughput_scaling_plot,
+    )
+
+    record = _record_with_error_ratios([0.5])
+    df = create_dataframe_from_records([record])
+    fig = create_throughput_scaling_plot(df)
+
+    assert fig is not None
+    assert len(fig.data[0].x) == 0
+    assert fig.data[1].marker.symbol == "x"
+    assert list(fig.data[1].x) == [256]
+
+
+@needs_pandas
+def test_report_entrypoints_accept_threshold_settings() -> None:
+    """The plugin passes the settings as kwargs only when the entrypoint declares them."""
+    import inspect
+
+    from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
+        generate_comprehensive_performance_report,
+        generate_deployment_profile_report,
+    )
+
+    for entrypoint in (
+        generate_comprehensive_performance_report,
+        generate_deployment_profile_report,
+    ):
+        params = inspect.signature(entrypoint).parameters
+        assert "error_ratio_text_threshold" in params, entrypoint.__name__
+        assert "error_ratio_cutoff" in params, entrypoint.__name__
+
+
+@needs_pandas
+def test_missing_error_ratio_does_not_cut_line() -> None:
+    """No request totals → no cutoff: every point stays on the line."""
+    from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
+        create_dataframe_from_records,
+        create_throughput_scaling_plot,
+    )
+
+    df = create_dataframe_from_records([_record("1s")])
+    fig = create_throughput_scaling_plot(df)
+
+    assert fig is not None
+    assert len(fig.data) == 1
+    assert list(fig.data[0].x) == [256, 512]
+
+
 def _grouping_record(loadshape: str, payload: str):
     record = _record("1s")
     record.distinguishing_labels.update({"guidellm_loadshape": loadshape, "payload": payload})

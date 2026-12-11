@@ -222,6 +222,14 @@ class GuideLLMPlugin(PostProcessingPlugin):
                 Label keys to group records into navigation sections.
                 When None, falls back to guidellm_loadshape grouping.
                 An empty list puts all records in a single navigation section.
+            error_ratio_text_threshold: float | None
+                Error ratio above which a rate point is labeled 'err X%' on the
+                performance plots. None uses the plugin default
+                (ERROR_RATIO_TEXT_THRESHOLD).
+            error_ratio_cutoff: float | None
+                Error ratio above which a curve is truncated at the first
+                failing rate point (marked with an ✕) and later points are not
+                drawn. None uses the plugin default (ERROR_RATIO_CUTOFF).
         """
         source_dir = output_dir / "global" / "guidellm"
         source_dir.mkdir(parents=True, exist_ok=True)
@@ -265,6 +273,10 @@ class GuideLLMPlugin(PostProcessingPlugin):
                 status_thresholds = settings.get("test_status_thresholds")
                 if status_thresholds is not None and "thresholds" in sig.parameters:
                     kwargs["thresholds"] = status_thresholds
+                for setting_key in ("error_ratio_text_threshold", "error_ratio_cutoff"):
+                    setting_value = settings.get(setting_key)
+                    if setting_value is not None and setting_key in sig.parameters:
+                        kwargs[setting_key] = setting_value
 
             if plot_config["type"] == "report":
                 kwargs["report_number"] = report_counter
