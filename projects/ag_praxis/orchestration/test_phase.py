@@ -383,7 +383,7 @@ def _resolve_maas_gateway_url():
     return gateway_url, curl_connect_to
 
 
-def _create_maas_api_key(namespace, maas_gateway_url, curl_connect_to, subscription_name):
+def _create_maas_api_key(namespace, maas_gateway_url, curl_connect_to, maas_cfg, subscription_name):
     """Create an ephemeral MaaS API key via a short-lived pod."""
     from projects.ag_praxis.toolbox.create_maas_token import main as create_maas_token_command
 
@@ -392,6 +392,7 @@ def _create_maas_api_key(namespace, maas_gateway_url, curl_connect_to, subscript
         gateway_url=maas_gateway_url,
         curl_connect_to=curl_connect_to,
         subscription_name=subscription_name,
+        expires_in=maas_cfg["api_key_expires_in"],
     )
 
     return context.api_key_file_path
@@ -597,7 +598,7 @@ def _test_endpoint(
             llmisvc_name = maas_cfg["llmisvc_name"]
             subscription_name = f"{test_namespace}-{llmisvc_name}-subscription"
             api_key_path = _create_maas_api_key(
-                test_namespace, maas_gateway_url, maas_curl_connect_to, subscription_name
+                test_namespace, maas_gateway_url, maas_curl_connect_to, maas_cfg, subscription_name
             )
 
         _smoke_test(
