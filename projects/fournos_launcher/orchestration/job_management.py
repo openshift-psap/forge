@@ -80,9 +80,8 @@ def shutdown_fjobs_on_interrupt():
     try:
         logger.info("🚫 Process interrupted - shutting down running FournosJobs...")
 
-        interrupt_on_push = config.project.get_config("fournos.job.interrupt_on_push", True)
-        if not interrupt_on_push:
-            logger.info("ℹ️ fournos.job.interrupt_on_push is disabled - skipping job shutdown")
+        if config.project.get_config("fournos.job.detach", False):
+            logger.info("ℹ️ fournos.job.detach is enabled - skipping job shutdown")
             return
 
         shutdown_running_fjobs()
