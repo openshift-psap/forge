@@ -415,7 +415,7 @@ def visualize_cmd(
                     "generated_files": len(paths),
                 }
             )
-            click.echo("Wrote: " + ", ".join(rf.path for rf in paths))
+            click.echo("Wrote: " + ", ".join(str(output_dir / rf.path) for rf in paths))
 
     except Exception as e:  # noqa: BLE001
         import traceback
