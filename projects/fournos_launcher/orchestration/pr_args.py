@@ -77,11 +77,12 @@ def get_supported_fournos_directives() -> dict[str, str]:
                             /skip pre_cleanup post_cleanup
                    Valid phases: pre_cleanup, prepare, test, post_cleanup
                    Effect: Sets skip.<phase> to true in configuration.""",
-        "/interruptible": """Skip job shutdown when the CI process is interrupted.
-                             Format: /interruptible false
-                             Example: /interruptible false
-                             Effect: Sets fournos.job.interrupt_on_push to false.
-                             Note: Only 'false' is accepted. Jobs are interruptible by default.""",
+        "/detach": """Submit the job detached from the CI process: the launcher does not wait for completion.
+                      Format: /detach
+                      Example: /detach
+                      Effect: Sets fournos.job.detach to true. The job is not shut down
+                              and not cleaned up when the CI process is interrupted or terminates.
+                      Note: Jobs are waited for by default.""",
         "/help": """Show all supported FOURNOS directives.
                    Format: /help
                    Effect: Logs available directive information.""",
@@ -361,32 +362,28 @@ def handle_skip_directive(line: str) -> dict[str, str]:
     return config
 
 
-def handle_interruptible_directive(line: str) -> dict[str, str]:
+def handle_detach_directive(line: str) -> dict[str, str]:
     """
-    Handle /interruptible directive for disabling job interruption on push.
+    Handle /detach directive for submitting the job detached from the CI process.
 
-    Format: /interruptible false
+    The job is submitted without waiting for its completion, and is neither
+    shut down nor cleaned up by the launcher.
+
+    Format: /detach
 
     Args:
         line: The directive line
 
     Returns:
-        Dictionary with interrupt_on_push configuration
+        Dictionary with the detach configuration
 
     Raises:
-        ValueError: If value is not 'false'
+        ValueError: If the directive carries an argument
     """
-    value = line.removeprefix("/interruptible ").strip().lower()
+    if len(line.split()) != 1:
+        raise ValueError(f"Invalid /detach directive: no argument expected, got '{line}'")
 
-    if not value:
-        raise ValueError(f"Invalid /interruptible directive: value cannot be empty in '{line}'")
-
-    if value != "false":
-        raise ValueError(
-            f"Invalid /interruptible directive: only 'false' is accepted, got '{value}' in '{line}'"
-        )
-
-    return {"fournos.job.interrupt_on_push": False}
+    return {"fournos.job.detach": True}
 
 
 def handle_help_directive(line: str) -> dict[str, str]:
@@ -477,7 +474,7 @@ def get_fournos_directive_handlers() -> dict[str, callable]:
         "/external": handle_external_directive,
         "/replot.url": handle_replot_url_directive,
         "/skip": handle_skip_directive,
-        "/interruptible": handle_interruptible_directive,
+        "/detach": handle_detach_directive,
         "/help": handle_help_directive,
     }
 
