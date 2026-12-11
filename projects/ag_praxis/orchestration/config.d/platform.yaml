@@ -63,6 +63,10 @@ maas:
   # the response body as a single JSON document -- the limit is not enforced there
   token_rate_limit: 1000000000
   token_rate_limit_window: 1m
+  # Lifetime of the ephemeral API key requested from the MaaS gateway
+  # (payload field "expiresIn"), in MaaS duration format. Long enough to
+  # cover a full endpoint benchmark plus the finalizers that use the key.
+  api_key_expires_in: "6h"
   gateway:
     name: maas-default-gateway
     namespace: openshift-ingress
