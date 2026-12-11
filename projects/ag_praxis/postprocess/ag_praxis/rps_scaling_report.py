@@ -624,8 +624,74 @@ def _render_reading_guide(reference: str) -> str:
         "non-endpoint labels when there is one (the right product version), "
         "otherwise against the unique reference line.</li>"
         "<li>Levels the reference did not measure carry no label.</li>"
+        "<li>The tables below the figures list, per concurrency level, every "
+        "configuration against the reference — the RPS improvement table the "
+        "request-rate difference, the latency table the added latency — "
+        "configurations ordered oldest product version first, and the % "
+        "difference of the later configurations against the first one, as "
+        "the baseline.</li>"
         "</ul>"
     )
+
+
+def _compact_line_names(lines: list[dict[str, Any]]) -> dict[str, str]:
+    """Short table-column names for the lines, keyed by the full legend name.
+
+    Each line is named after its varying label values (product version first,
+    endpoint last) with the leading ``-``-separated tokens common to every
+    line stripped: ``endpoint=default, product_version=RHOAI-3.5.4`` becomes
+    ``3.5.4 default``. Label keys that do not vary across the lines are
+    dropped; lines whose short name would collide keep their full legend name.
+    """
+
+    def _label_pairs(line: dict[str, Any]) -> list[tuple[str, str]]:
+        condition = dict(line["condition"])
+        pairs = [(key, value) for key, value in line["condition"] if key != "product_version"]
+        if "product_version" in condition:
+            pairs.insert(0, ("product_version", condition["product_version"]))
+        pairs.append(("endpoint", line["endpoint"]))
+        return pairs
+
+    all_pairs = {line["name"]: _label_pairs(line) for line in lines}
+
+    values_by_key: dict[str, set[str]] = {}
+    for pairs in all_pairs.values():
+        for key, value in pairs:
+            values_by_key.setdefault(key, set()).add(str(value))
+    varying_keys = {key for key, values in values_by_key.items() if len(values) > 1}
+
+    def _shortened(key: str) -> dict[str, str]:
+        """Values of a label key with their common leading tokens stripped."""
+        token_lists = {value: str(value).split("-") for value in values_by_key[key]}
+        while (
+            all(len(tokens) > 1 for tokens in token_lists.values())
+            and len({tokens[0] for tokens in token_lists.values()}) == 1
+        ):
+            for tokens in token_lists.values():
+                tokens.pop(0)
+        return {value: "-".join(tokens) for value, tokens in token_lists.items()}
+
+    names: dict[str, str] = {}
+    for line in lines:
+        parts = [
+            _shortened(key)[str(value)]
+            for key, value in all_pairs[line["name"]]
+            if key in varying_keys
+        ]
+        names[line["name"]] = " ".join(parts) or line["name"]
+
+    # a short name shared by several lines cannot identify a column: those
+    # lines fall back to their full legend name
+    for name, short in names.items():
+        if list(names.values()).count(short) > 1:
+            names[name] = name
+    return names
+
+
+def _product_version_key(line: dict[str, Any]) -> tuple[int, ...]:
+    """Numeric sort key of a line's product version, for oldest-first ordering."""
+    version = dict(line["condition"]).get("product_version", "")
+    return tuple(int(piece) for piece in version.replace("-", ".").split(".") if piece.isdigit())
 
 
 def _render_overhead_table(
@@ -636,60 +702,92 @@ def _render_overhead_table(
     metric_label: str,
     heading: str,
     footnote: str,
-    overhead_fn: Any,
+    cell_of: Any,
+    value_of: Any,
 ) -> str:
-    """Per-configuration overhead against the reference, per shared rate point.
+    """Per-rate-point comparison table, one column per configuration.
 
-    Rows are (configuration, concurrency, overhead %, time overhead) for every
-    non-reference configuration and every rate point it shares with its
-    reference line. Points past a curve's error cutoff are not listed.
+    Rows are the shared concurrency levels; each configuration column shows
+    ``cell_of(point, ref_point)`` at that level, and each ``% difference``
+    column ``value_of`` of the second configuration against the first one,
+    as the baseline — negative when it is lower. Configurations are ordered
+    oldest product version first, so the comparison reads new against old.
+    Points past a curve's error cutoff are not listed.
     """
-    header = "".join(
-        f"<th>{html_module.escape(col)}</th>"
-        for col in ("Configuration", "Concurrency", "Overhead %", "Time overhead")
-    )
-
     reference_lines = [line for line in lines if line["endpoint"] == reference]
     kept_by_name = {
         line["name"]: _split_at_error_cutoff(line["points"], cutoff)[0] for line in lines
     }
 
-    rows: list[str] = []
+    # per configuration: concurrency -> (cell text, % difference value)
+    entries_by_line: dict[str, dict[float, tuple[str | None, float | None]]] = {}
     for line in lines:
         if line["endpoint"] == reference:
             continue  # the reference line has no overhead against itself
         reference_line = _reference_line_for(line, reference_lines)
         if reference_line is None:
             continue
-        reference_kept = kept_by_name[reference_line["name"]]
-        reference_at = {p["concurrency"]: p for p in reference_kept}
+        reference_at = {p["concurrency"]: p for p in kept_by_name[reference_line["name"]]}
+        entries: dict[float, tuple[str | None, float | None]] = {}
         for point in kept_by_name[line["name"]]:
             ref_point = reference_at.get(point["concurrency"])
             if ref_point is None:
                 continue
-            overhead_pct, overhead_ms = overhead_fn(point, ref_point)
-            if overhead_pct is None:
+            cell = cell_of(point, ref_point)
+            value = value_of(point, ref_point)
+            if cell is None and value is None:
                 continue
-            if overhead_ms is None:
-                overhead_ms_str = "—"
-            else:
-                ms_format = ".0f" if abs(overhead_ms) >= 100 else ".1f"
-                overhead_ms_str = f"{overhead_ms:{'+' + ms_format}} ms"
-            rows.append(
-                "<tr>"
-                f"<td>{html_module.escape(line['name'])}</td>"
-                f"<td>{point['concurrency']:.0f}</td>"
-                f"<td>{overhead_pct:+.1%}</td>"
-                f"<td>{overhead_ms_str}</td>"
-                "</tr>"
-            )
+            entries[point["concurrency"]] = (cell, value)
+        if entries:
+            entries_by_line[line["name"]] = entries
 
-    if not rows:
+    config_lines = [line for line in lines if line["name"] in entries_by_line]
+    # oldest product version first, whatever the endpoint order, so the
+    # % difference columns read new-against-old with the older version as
+    # the baseline
+    config_lines.sort(key=_product_version_key)
+    config_names = [line["name"] for line in config_lines]
+    if not config_names:
         return (
             f"<h2>{html_module.escape(heading)}</h2>"
             f"<p>No rate point shares a measurable {html_module.escape(metric_label)} "
             f"between a configuration and the {html_module.escape(reference)} reference.</p>"
         )
+
+    compact_names = _compact_line_names(lines)
+    concurrencies = sorted({level for entries in entries_by_line.values() for level in entries})
+    pairs = [(i, j) for i in range(len(config_names)) for j in range(i + 1, len(config_names))]
+
+    def _pair_header(first: int, second: int) -> str:
+        if len(pairs) == 1:
+            return "% difference"
+        return f"% difference {compact_names[config_names[second]]} vs {compact_names[config_names[first]]}"
+
+    header = (
+        "<th>Concurrency</th>"
+        + "".join(f"<th>{html_module.escape(compact_names[name])}</th>" for name in config_names)
+        + "".join(
+            f"<th>{html_module.escape(_pair_header(first, second))}</th>" for first, second in pairs
+        )
+    )
+
+    def _difference(first_value: float | None, second_value: float | None) -> str:
+        """Value of the second configuration against the first one."""
+        if first_value is None or second_value is None or first_value == 0:
+            return "—"
+        return f"{(second_value - first_value) / first_value * 100:+.2f}"
+
+    rows = []
+    for concurrency in concurrencies:
+        cells = [f"<td>{concurrency:.0f}</td>"]
+        for name in config_names:
+            cell = entries_by_line[name].get(concurrency, (None, None))[0]
+            cells.append(f"<td>{cell if cell is not None else '—'}</td>")
+        for first, second in pairs:
+            first_value = entries_by_line[config_names[first]].get(concurrency, (None, None))[1]
+            second_value = entries_by_line[config_names[second]].get(concurrency, (None, None))[1]
+            cells.append(f"<td>{_difference(first_value, second_value)}</td>")
+        rows.append(f"<tr>{''.join(cells)}</tr>")
 
     return (
         f"<h2>{html_module.escape(heading)}</h2>"
@@ -752,18 +850,30 @@ def generate_rps_scaling_report(
         logger.info("No drawable rate points found for the RPS scaling report")
         return None
 
-    rps_overhead_table = _render_overhead_table(
+    def _rps_gap(point: dict, ref_point: dict) -> str | None:
+        """Request rate the configuration achieves against the reference."""
+        ref_rps = ref_point["rps"]
+        if ref_rps <= 0:
+            return None
+        gap = point["rps"] - ref_rps
+        return f"{gap:+.1f} req/s ({gap / ref_rps:+.1%})"
+
+    rps_improvement_table = _render_overhead_table(
         lines,
         reference_endpoint,
         error_ratio_cutoff,
-        overhead_fn=_rps_overhead,
+        cell_of=_rps_gap,
+        value_of=lambda point, ref_point: point["rps"],
         metric_label="request rate",
-        heading=f"RPS overhead vs {reference_endpoint}, per rate point",
+        heading="RPS improvement",
         footnote=(
-            "Overhead % is the throughput lost relative to the reference request "
-            "rate at the same concurrency; time overhead is the added median "
-            "request latency in ms per request. Points past a curve's error "
-            "cutoff are not listed."
+            "Each cell gives the request rate the configuration achieves "
+            "against the reference at that concurrency: the difference to "
+            "the reference request rate, absolute and relative. % difference "
+            "is the request rate of the second configuration against the "
+            "first one, as the baseline — positive when it serves more "
+            "requests (the improvement of 3.6 over 3.5). Points past a "
+            "curve's error cutoff are not listed."
         ),
     )
 
@@ -772,7 +882,7 @@ def generate_rps_scaling_report(
         '<div class="metric-section">'
         "<h2>Measured request rate by endpoint</h2>"
         f"{rps_fig.to_html(include_plotlyjs=False, full_html=False)}"
-        f"{rps_overhead_table}"
+        f"{rps_improvement_table}"
         f"{_render_summary_table(lines, reference_endpoint, error_ratio_cutoff)}"
         f"{_render_reading_guide(reference_endpoint)}"
         "</div>"
@@ -780,18 +890,34 @@ def generate_rps_scaling_report(
 
     latency_fig = _build_figure(lines, reference_endpoint, error_ratio_cutoff, metric="latency")
     if latency_fig is not None:
+
+        def _latency_overhead_cell(point: dict, ref_point: dict) -> str | None:
+            overhead_pct, overhead_ms = _latency_overhead(point, ref_point)
+            parts: list[str] = []
+            if overhead_ms is not None:
+                ms_format = ".0f" if abs(overhead_ms) >= 100 else ".1f"
+                parts.append(f"{overhead_ms:{'+' + ms_format}} ms")
+            if overhead_pct is not None:
+                parts.append(f"({overhead_pct:+.1%})")
+            return " ".join(parts) if parts else None
+
         latency_overhead_table = _render_overhead_table(
             lines,
             reference_endpoint,
             error_ratio_cutoff,
-            overhead_fn=_latency_overhead,
+            cell_of=_latency_overhead_cell,
+            value_of=lambda point, ref_point: _latency_overhead(point, ref_point)[1],
             metric_label="median e2e latency",
             heading=f"E2E latency overhead vs {reference_endpoint}, per rate point",
             footnote=(
-                "Overhead % is relative to the reference median request latency "
-                "at the same concurrency; time overhead is the absolute "
-                "difference in ms per request. Points past a curve's error "
-                "cutoff are not listed."
+                "Each cell gives the overhead against the reference at that "
+                "concurrency: the added median request latency in ms per "
+                "request, with the latency-relative overhead in parentheses. "
+                "% difference is the added latency of the second "
+                "configuration against the first one, as the baseline — "
+                "negative when it adds less (3.6 has that much less overhead "
+                "than 3.5). Points past a curve's error cutoff are not "
+                "listed."
             ),
         )
         save_figure(latency_fig, report_dir, "endpoint_latency_scaling")
