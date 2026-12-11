@@ -46,6 +46,11 @@ postprocess:
     plugin_settings:
       group_keys: [guidellm_loadshape]
       legend_keys: [endpoint]
+      # Set to true to skip the generation of the generic Prometheus metrics
+      # reports (report_prometheus_metrics), even when the report group
+      # includes them. The focused reports built from the same captures
+      # (resource usage vs limits, auth saturation, 500-cliff) are not affected.
+      skip_prometheus_report: false
       # Red-flag thresholds for the test status report (report_test_status).
       # All values are null: null means "use the preferred value defined in
       # the plugin" (PRAXIS_STATUS_THRESHOLDS in
