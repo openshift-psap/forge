@@ -73,6 +73,29 @@ No artifact is written when `deployment.gpu_allocation` is absent. The evidence
 importer must register `allocation.json` as a checksummed run artifact and may
 cite `/deployment/total_gpus` as the declared source.
 
+## Gateway-published endpoints
+
+A gateway-routed `LLMInferenceService` advertises several addresses for the same
+run: publisher routes and model-routing roots, each on the external plane and on
+the Gateway's internal Service. Forge only accepts the internal,
+namespace-scoped per-model address,
+`https://<gateway-service>.<gateway-namespace>.svc.cluster.local/<namespace>/<name>`.
+There is no header-based selection and no publisher or external fallback; a
+missing per-model path fails with the advertised address shapes.
+
+Before the load generator runs, Forge verifies that the Gateway that published
+the address actually serves it: the endpoint hostname must match a listener
+hostname, protocol and port, the listener must not report a failing
+`ResolvedRefs`/`Accepted`/`Programmed` condition, a TLS listener must reference a
+certificate, and the host must belong to the Service KServe publishes from (the
+alphabetically first Service labelled
+`gateway.networking.k8s.io/gateway-name=<gateway>`). A mismatch fails with the
+actual listener list and the discovered Services.
+
+The Gateway is an administrator-owned platform prerequisite. The recipe does not
+create or repair it; the failure must be fixed in the platform, or the recipe
+pointed at the inference Gateway the platform actually serves.
+
 ## AIPerf concurrency sweeps
 
 Each concurrency workload invocation receives a unique `sweep_id`, persisted in

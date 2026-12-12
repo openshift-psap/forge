@@ -13,6 +13,7 @@ import yaml
 
 from projects.inference_playbooks.orchestration import gpu_allocation, test_phase
 from projects.inference_playbooks.orchestration import manifest_bundle as contract
+from projects.inference_playbooks.toolbox.wait_recipe import gateway as gateway_check
 from projects.inference_playbooks.toolbox.wait_recipe import main as waiter
 
 
@@ -1144,11 +1145,16 @@ def test_controller_url_is_not_repaired_or_given_a_guessed_port(kind):
     assert selected == {"url": url, "origin": None}
 
 
+GATEWAY_NAMESPACE = "openshift-ingress"
+GATEWAY_NAME = "openshift-ai-inference"
+GATEWAY_SERVICE = "openshift-ai-inference-openshift-ai-inference"
+INTERNAL_HOST = f"{GATEWAY_SERVICE}.{GATEWAY_NAMESPACE}.svc.cluster.local"
+
 GATEWAY_ORIGIN = {
     "group": "gateway.networking.k8s.io",
     "kind": "Gateway",
-    "name": "openshift-ai-inference",
-    "namespace": "openshift-ingress",
+    "name": GATEWAY_NAME,
+    "namespace": GATEWAY_NAMESPACE,
 }
 
 
@@ -1156,19 +1162,66 @@ def _gateway_address(url, origin=GATEWAY_ORIGIN):
     return {"url": url, "origin": dict(origin)}
 
 
+def _listener(name, hostname, *, port=443, protocol="HTTPS", tls_secret="listener-tls"):
+    listener = {
+        "name": name,
+        "protocol": protocol,
+        "port": port,
+        "hostname": hostname,
+    }
+    if tls_secret:
+        listener["tls"] = {
+            "mode": "Terminate",
+            "certificateRefs": [{"name": tls_secret}],
+        }
+    return listener
+
+
+def _listener_status(name, **overrides):
+    conditions = {"ResolvedRefs": "True", "Accepted": "True", "Programmed": "True"}
+    conditions.update(overrides)
+    return {
+        "name": name,
+        "conditions": [
+            {"type": condition, "status": status}
+            for condition, status in conditions.items()
+        ],
+    }
+
+
+def _gateway_document(listeners=None):
+    listeners = listeners or [
+        _listener("https", "inference-gateway.example", tls_secret="default-gateway-tls"),
+        _listener("internal", INTERNAL_HOST, tls_secret="internal-tls"),
+    ]
+    return {
+        "spec": {
+            "gatewayClassName": GATEWAY_NAME,
+            "listeners": listeners,
+        },
+        "status": {
+            "conditions": [{"type": "Programmed", "status": "True"}],
+            "listeners": [_listener_status(listener["name"]) for listener in listeners],
+        },
+    }
+
+
+def _backing_service(name=GATEWAY_SERVICE, namespace=GATEWAY_NAMESPACE):
+    return {"metadata": {"name": name, "namespace": namespace}}
+
+
 def _advertised_addresses(namespace="target", name="authored"):
     """The six addresses an RHOAI 3.6 gateway-routed service publishes."""
-    internal = f"{name}-kserve.{namespace}.svc.cluster.local"
     external = "https://inference-gateway.example"
     per_model = f"/{namespace}/{name}"
     publisher = f"/publishers/{namespace}/models/example/model"
     return [
-        _gateway_address(f"https://{external}{per_model}"),
-        _gateway_address(f"https://{external}{publisher}"),
-        _gateway_address(f"https://{external}/"),
-        _gateway_address(f"https://{internal}{per_model}"),
-        _gateway_address(f"https://{internal}{publisher}"),
-        _gateway_address(f"https://{internal}/"),
+        _gateway_address(f"{external}{per_model}"),
+        _gateway_address(f"{external}{publisher}"),
+        _gateway_address(f"{external}/"),
+        _gateway_address(f"https://{INTERNAL_HOST}{per_model}"),
+        _gateway_address(f"https://{INTERNAL_HOST}{publisher}"),
+        _gateway_address(f"https://{INTERNAL_HOST}/"),
     ]
 
 
@@ -1178,13 +1231,136 @@ def test_gateway_endpoint_selects_internal_per_model_route(controller_endpoint):
     ctx = SimpleNamespace()
     waiter.resolve_endpoint.original_func(fixture.args, ctx)
 
-    expected = "https://authored-kserve.target.svc.cluster.local/target/authored"
+    expected = f"https://{INTERNAL_HOST}/target/authored"
     assert ctx.endpoint_url == expected
     # Publisher routes, gateway roots and the external plane are never read back.
-    assert fixture.calls == [("llminferenceservices.serving.kserve.io", "authored", "target")]
+    assert fixture.calls == [
+        ("llminferenceservices.serving.kserve.io", "authored", "target"),
+        ("gateway", GATEWAY_NAME, GATEWAY_NAMESPACE),
+        ("services", None, GATEWAY_NAMESPACE),
+    ]
     artifacts = fixture.args.artifact_dir / "artifacts"
     assert (artifacts / "endpoint.url").read_text() == expected + "\n"
     assert not (artifacts / "endpoint-service.json").exists()
+
+
+def test_gateway_endpoint_rejects_a_host_no_listener_serves(controller_endpoint):
+    fixture = controller_endpoint
+    fixture.primary["status"] = {"addresses": _advertised_addresses()}
+    # The pre-repair janus shape: only the external listener exists.
+    fixture.gateway["spec"]["listeners"] = [
+        _listener("https", "inference-gateway.example", tls_secret="default-gateway-tls")
+    ]
+    fixture.gateway["status"]["listeners"] = [_listener_status("https")]
+    with pytest.raises(ValueError, match="no listener accepts"):
+        waiter.resolve_endpoint.original_func(fixture.args, SimpleNamespace())
+    assert not (fixture.args.artifact_dir / "artifacts/endpoint.url").exists()
+
+
+ENDPOINT = f"https://{INTERNAL_HOST}/target/authored"
+
+
+def _gateway_reader(gateway, services=(GATEWAY_SERVICE,)):
+    def get(resource, *, name=None, namespace, **kwargs):
+        assert namespace == GATEWAY_NAMESPACE
+        if resource == "gateway":
+            return gateway
+        assert resource == "services"
+        return {
+            "items": [
+                {"metadata": {"name": service, "namespace": namespace}}
+                for service in services
+            ]
+        }
+
+    return get
+
+
+def test_gateway_validation_accepts_a_served_internal_host():
+    gateway_check.validate_published_endpoint(
+        ENDPOINT, GATEWAY_ORIGIN, get_json=_gateway_reader(_gateway_document())
+    )
+
+
+def test_gateway_validation_accepts_a_wildcard_listener():
+    gateway = _gateway_document(
+        [_listener("wildcard", f"*.{GATEWAY_NAMESPACE}.svc.cluster.local")]
+    )
+    gateway_check.validate_published_endpoint(
+        ENDPOINT, GATEWAY_ORIGIN, get_json=_gateway_reader(gateway)
+    )
+
+
+def test_gateway_validation_reports_the_missing_internal_listener():
+    gateway = _gateway_document(
+        [_listener("https", "inference-gateway.example", tls_secret="default-gateway-tls")]
+    )
+    with pytest.raises(ValueError) as error:
+        gateway_check.validate_published_endpoint(
+            ENDPOINT, GATEWAY_ORIGIN, get_json=_gateway_reader(gateway)
+        )
+    message = str(error.value)
+    assert f"no listener accepts {INTERNAL_HOST} on port 443 (HTTPS)" in message
+    assert "- https: HTTPS/443 host=inference-gateway.example" in message
+    assert "administrator-owned platform prerequisite" in message
+
+
+def test_gateway_validation_reports_a_duplicate_backing_service():
+    with pytest.raises(ValueError) as error:
+        gateway_check.validate_published_endpoint(
+            ENDPOINT,
+            GATEWAY_ORIGIN,
+            get_json=_gateway_reader(
+                _gateway_document(), services=("aaa-stale", GATEWAY_SERVICE)
+            ),
+        )
+    message = str(error.value)
+    assert "2 Services carry" in message
+    assert "alphabetically first one (aaa-stale)" in message
+
+
+def test_gateway_validation_reports_a_foreign_published_service():
+    with pytest.raises(ValueError, match="KServe publishes from"):
+        gateway_check.validate_published_endpoint(
+            ENDPOINT,
+            GATEWAY_ORIGIN,
+            get_json=_gateway_reader(_gateway_document(), services=("other-service",)),
+        )
+
+
+def test_gateway_validation_reports_a_failed_listener_condition():
+    gateway = _gateway_document()
+    gateway["status"]["listeners"] = [
+        _listener_status("https"),
+        _listener_status("internal", Programmed="False"),
+    ]
+    with pytest.raises(ValueError, match="listener internal: Programmed=False"):
+        gateway_check.validate_published_endpoint(
+            ENDPOINT, GATEWAY_ORIGIN, get_json=_gateway_reader(gateway)
+        )
+
+
+def test_gateway_validation_requires_certificate_refs_for_https():
+    gateway = _gateway_document([_listener("internal", INTERNAL_HOST, tls_secret=None)])
+    with pytest.raises(ValueError, match="without a certificateRefs entry"):
+        gateway_check.validate_published_endpoint(
+            ENDPOINT, GATEWAY_ORIGIN, get_json=_gateway_reader(gateway)
+        )
+
+
+def test_gateway_validation_reports_a_missing_gateway():
+    with pytest.raises(ValueError, match="does not exist"):
+        gateway_check.validate_published_endpoint(
+            ENDPOINT, GATEWAY_ORIGIN, get_json=_gateway_reader(None)
+        )
+
+
+def test_gateway_validation_rejects_a_host_outside_the_gateway_namespace():
+    url = "https://workload.target.svc.cluster.local/target/authored"
+    with pytest.raises(ValueError, match="live in openshift-ingress"):
+        gateway_check.validate_published_endpoint(
+            url, GATEWAY_ORIGIN, get_json=_gateway_reader(_gateway_document())
+        )
 
 
 def test_gateway_endpoint_rejects_every_non_per_model_route(controller_endpoint):
@@ -1271,12 +1447,20 @@ def controller_endpoint(monkeypatch, tmp_path):
     )
     service["spec"] = {"ports": [{"name": "https", "port": 8000, "targetPort": 8443}]}
     calls = []
+    gateway = _gateway_document()
 
     def get(resource, *, name=None, namespace, **kwargs):
         calls.append((resource, name, namespace))
-        assert namespace == "target"
         if resource == waiter.PRIMARY_RESOURCES[primary["kind"]]:
+            assert namespace == "target"
             return primary
+        if namespace == GATEWAY_NAMESPACE:
+            if resource == "gateway":
+                assert kwargs == {"ignore_not_found": True}
+                return gateway
+            assert resource == "services"
+            return {"items": [_backing_service()]}
+        assert namespace == "target"
         assert resource == "services"
         if name is None:
             return {"items": [service]}
@@ -1296,7 +1480,13 @@ def controller_endpoint(monkeypatch, tmp_path):
         port=9999,
         artifact_dir=tmp_path,
     )
-    return SimpleNamespace(primary=primary, service=service, args=args, calls=calls)
+    return SimpleNamespace(
+        primary=primary,
+        service=service,
+        args=args,
+        calls=calls,
+        gateway=gateway,
+    )
 
 
 @pytest.mark.parametrize(

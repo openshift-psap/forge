@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 from projects.core.dsl import entrypoint, execute_tasks, retry, task
 from projects.core.dsl.utils.k8s import oc
 from projects.core.dsl.utils.k8s import oc_get_json as _oc_get_json
+from projects.inference_playbooks.toolbox.wait_recipe import gateway
 
 
 def oc_get_json(*args, **kwargs):
@@ -149,12 +150,6 @@ def _split_url(url) -> object | None:
         return None
 
 
-def _service_dns(hostname: str | None) -> tuple[str, str] | None:
-    """Return (service, namespace) only for explicit Kubernetes Service DNS names."""
-    match = re.fullmatch(r"([^.]+)\.([^.]+)\.svc(?:\.cluster\.local)?\.?", hostname or "")
-    return match.groups() if match else None
-
-
 def _llmisvc_addresses(status: dict) -> list[dict]:
     entries = [
         entry
@@ -193,7 +188,7 @@ def _address_shapes(candidates: list[dict], expected: str) -> str:
         if parsed is None:
             key = "malformed address"
         else:
-            scope = "internal" if _service_dns(parsed.hostname) else "external"
+            scope = "internal" if gateway.service_dns(parsed.hostname) else "external"
             path = parsed.path.rstrip("/")
             if path == expected:
                 shape = "per-model route"
@@ -234,14 +229,11 @@ def _status_endpoint(primary: dict, *, namespace: str, name: str) -> dict | None
             raise ValueError("Recipe controller reports ambiguous endpoints")
         return {"url": _http_url(candidates[0]["url"]), "origin": None}
 
-    origin = next(
-        candidate["origin"] for candidate in candidates if _gateway_origin(candidate.get("origin"))
-    )
     expected = f"/{namespace}/{name}"
     matches = {}
     for candidate in candidates:
         parsed = _split_url(candidate["url"])
-        if parsed is None or _service_dns(parsed.hostname) is None:
+        if parsed is None or gateway.service_dns(parsed.hostname) is None:
             continue
         if parsed.path.rstrip("/") != expected:
             continue
@@ -291,9 +283,11 @@ def _status_service_port(service: dict, scheme: str, port: int | None) -> dict:
 
 def _resolve_status_endpoint(args, ctx, endpoint: str, *, origin: dict | None = None) -> None:
     # A gateway address lives on the controller's Gateway Service, in the
-    # gateway namespace, and has no workload Service to reconcile. Record it
-    # as-is instead of looking for a recipe-namespace Service it never owned.
+    # gateway namespace, and has no workload Service to reconcile. Validate
+    # that the Gateway actually serves it, then record it as-is instead of
+    # looking for a recipe-namespace Service it never owned.
     if _gateway_origin(origin):
+        gateway.validate_published_endpoint(endpoint, origin, get_json=oc_get_json)
         _record_endpoint(args, ctx, endpoint)
         return
     parsed = urlparse(endpoint)
