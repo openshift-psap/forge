@@ -312,18 +312,30 @@ def _router_install_command(router_config: dict) -> str:
     if configured:
         return configured
     return (
-        'export PATH="$HOME/.local/bin:$PATH"; '
-        "if ! command -v vllm-router >/dev/null 2>&1; then "
-        "if command -v uv >/dev/null 2>&1; then "
+        'ROUTER_BIN=""; '
+        "if command -v vllm-router >/dev/null 2>&1; then "
+        'ROUTER_BIN="$(command -v vllm-router)"; '
+        "fi; "
+        'if [ -z "$ROUTER_BIN" ] && command -v uv >/dev/null 2>&1; then '
         'uv pip install --system "vllm-router>=0.1.17" 2>/dev/null || true; '
         "fi; "
-        "if ! command -v vllm-router >/dev/null 2>&1; then "
+        'if [ -z "$ROUTER_BIN" ] && command -v vllm-router >/dev/null 2>&1; then '
+        'ROUTER_BIN="$(command -v vllm-router)"; '
+        "fi; "
+        'if [ -z "$ROUTER_BIN" ] && [ -x "$HOME/.local/bin/vllm-router" ]; then '
+        'ROUTER_BIN="$HOME/.local/bin/vllm-router"; '
+        "fi; "
+        'if [ -z "$ROUTER_BIN" ]; then '
         "python3 -m venv /tmp/vllm-router-venv 2>/dev/null || true; "
         '/tmp/vllm-router-venv/bin/pip install --no-cache-dir "vllm-router>=0.1.17" 2>/dev/null || true; '
-        "fi; "
         "if [ -x /tmp/vllm-router-venv/bin/vllm-router ]; then "
-        'export PATH="/tmp/vllm-router-venv/bin:$PATH"; '
-        "fi; fi"
+        "ROUTER_BIN=/tmp/vllm-router-venv/bin/vllm-router; "
+        "fi; "
+        "fi; "
+        'if [ -z "$ROUTER_BIN" ]; then '
+        'echo "vllm-router installation failed" >&2; exit 1; '
+        "fi; "
+        'echo "Using vllm-router at $ROUTER_BIN" >&2'
     )
 
 
@@ -525,7 +537,6 @@ def _wrap_container_with_split_router(
     install_command = _router_install_command(router_config)
 
     router_args = [
-        "vllm-router",
         "--host",
         "0.0.0.0",
         "--port",
@@ -541,7 +552,9 @@ def _wrap_container_with_split_router(
     ]
     if router_config.get("disable_retries", True):
         router_args.append("--disable-retries")
-    router_cmd = " ".join(shlex.quote(str(part)) for part in router_args)
+    router_cmd = '"$ROUTER_BIN" ' + " ".join(
+        shlex.quote(str(part)) for part in router_args
+    )
     wait_urls = " ".join(shlex.quote(url) for url in worker_urls)
     start_script = "\n".join(start_lines)
 
