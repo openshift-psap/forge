@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import shlex
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -20,6 +21,7 @@ def build_servingruntime(
     image_pull_secrets: list[str] | None = None,
     env_vars: dict | None = None,
     trtllm_config: dict | None = None,
+    router_config: dict | None = None,
 ) -> dict[str, Any]:
     """Build a KServe ServingRuntime manifest dict."""
     env_vars_list = [{"name": k, "value": str(v)} for k, v in (env_vars or {}).items()]
@@ -74,6 +76,14 @@ def build_servingruntime(
             manifest["spec"]["volumes"] = [
                 {"name": "shared-memory", "emptyDir": {"medium": "Memory", "sizeLimit": "64Gi"}},
             ]
+
+    if router_config and router_config.get("enabled"):
+        container = _wrap_container_with_router(
+            container,
+            engine_port=engine_port,
+            router_config=router_config,
+            engine_args=engine_args,
+        )
 
     manifest["spec"]["containers"] = [container]
     return manifest
@@ -230,15 +240,15 @@ def _build_vllm_sglang_container(
     if engine == "sglang":
         command = ["sglang", "serve"]
         if storage_source == "hf":
-            args = [f"--model-path={model_id}", "--port=8080", "--host=0.0.0.0"]
+            args = [f"--model-path={model_id}", f"--port={engine_port}", "--host=0.0.0.0"]
         else:
-            args = ["--model-path=/mnt/models", "--port=8080", "--host=0.0.0.0"]
+            args = ["--model-path=/mnt/models", f"--port={engine_port}", "--host=0.0.0.0"]
     else:
         command = ["python3", "-m", "vllm.entrypoints.cli.main", "serve"]
         if storage_source == "hf":
-            args = [f"--model={model_id}", "--port=8080"]
+            args = [f"--model={model_id}", f"--port={engine_port}"]
         else:
-            args = ["--model=/mnt/models", f"--served-model-name={model_id}", "--port=8080"]
+            args = ["--model=/mnt/models", f"--served-model-name={model_id}", f"--port={engine_port}"]
 
     for key, val in (engine_args or {}).items():
         if isinstance(val, bool):
@@ -295,6 +305,124 @@ def _build_vllm_sglang_container(
         container["volumeMounts"] = [{"name": "shared-memory", "mountPath": "/dev/shm"}]
 
     return container
+
+
+def _wrap_container_with_router(
+    container: dict[str, Any],
+    *,
+    engine_port: int,
+    router_config: dict,
+    engine_args: dict,
+) -> dict[str, Any]:
+    """Run vLLM and vllm-router in one container.
+
+    vLLM owns the per-DP-rank ports (engine_port, engine_port+1, ...) and the
+    router owns the client-facing port. The router starts only after every
+    engine rank reports healthy, so the container readiness probe on the
+    router port also implies the engine is ready.
+    """
+    router_port = int(router_config.get("port", 8000))
+    policy = str(router_config.get("policy", "sticky_least_loaded"))
+    startup_timeout = int(router_config.get("startup_timeout_seconds", 1800))
+    request_timeout = int(router_config.get("request_timeout_seconds", 14400))
+    worker_urls = [str(url) for url in (router_config.get("worker_urls") or [])]
+    if not worker_urls:
+        data_parallel_size = int(
+            engine_args.get("data-parallel-size")
+            or engine_args.get("dp-size")
+            or engine_args.get("dp_size")
+            or 1
+        )
+        worker_urls = [
+            f"http://localhost:{engine_port + rank}"
+            for rank in range(max(data_parallel_size, 1))
+        ]
+
+    vllm_cmd = " ".join(
+        shlex.quote(str(part))
+        for part in [*(container.get("command") or []), *(container.get("args") or [])]
+    )
+
+    install_command = str(router_config.get("install_command") or "").strip()
+    if not install_command:
+        install_command = (
+            'export PATH="$HOME/.local/bin:$PATH"; '
+            "if ! command -v vllm-router >/dev/null 2>&1; then "
+            "if command -v uv >/dev/null 2>&1; then "
+            'uv pip install --system "vllm-router>=0.1.17"; '
+            'else python3 -m pip install --no-cache-dir "vllm-router>=0.1.17"; '
+            "fi; fi"
+        )
+
+    router_args = [
+        "vllm-router",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        str(router_port),
+        "--policy",
+        policy,
+        "--worker-urls",
+        *worker_urls,
+        "--request-timeout-secs",
+        str(request_timeout),
+        "--worker-startup-timeout-secs",
+        str(startup_timeout),
+    ]
+    if router_config.get("disable_retries", True):
+        router_args.append("--disable-retries")
+
+    router_cmd = " ".join(shlex.quote(str(part)) for part in router_args)
+    wait_urls = " ".join(shlex.quote(url) for url in worker_urls)
+
+    script = f"""set -euo pipefail
+{install_command}
+{vllm_cmd} >/tmp/vllm-server.log 2>&1 &
+VLLM_PID=$!
+ROUTER_PID=""
+cleanup() {{
+  kill "$VLLM_PID" 2>/dev/null || true
+  if [ -n "$ROUTER_PID" ]; then kill "$ROUTER_PID" 2>/dev/null || true; fi
+}}
+trap cleanup EXIT TERM INT
+for url in {wait_urls}; do
+  ready=0
+  for _ in $(seq 1 {startup_timeout}); do
+    if curl -sf "$url/health" >/dev/null 2>&1; then ready=1; break; fi
+    if ! kill -0 "$VLLM_PID" 2>/dev/null; then
+      echo "vLLM exited before $url became ready" >&2
+      tail -n 200 /tmp/vllm-server.log >&2 || true
+      exit 1
+    fi
+    sleep 1
+  done
+  if [ "$ready" -ne 1 ]; then
+    echo "vLLM did not become ready at $url" >&2
+    tail -n 200 /tmp/vllm-server.log >&2 || true
+    exit 1
+  fi
+done
+{router_cmd} >/tmp/vllm-router.log 2>&1 &
+ROUTER_PID=$!
+while kill -0 "$VLLM_PID" 2>/dev/null && kill -0 "$ROUTER_PID" 2>/dev/null; do sleep 5; done
+echo "vLLM or vllm-router exited" >&2
+tail -n 200 /tmp/vllm-server.log /tmp/vllm-router.log >&2 || true
+exit 1
+"""
+
+    wrapped = dict(container)
+    wrapped["command"] = ["/bin/bash", "-c", script]
+    wrapped.pop("args", None)
+    wrapped["ports"] = [
+        {"name": "http1", "containerPort": router_port, "protocol": "TCP"}
+    ]
+    wrapped["readinessProbe"] = {
+        "tcpSocket": {"port": router_port},
+        "initialDelaySeconds": 10,
+        "periodSeconds": 10,
+        "failureThreshold": max(1, startup_timeout // 10),
+    }
+    return wrapped
 
 
 def _build_trtllm_launch_script(
