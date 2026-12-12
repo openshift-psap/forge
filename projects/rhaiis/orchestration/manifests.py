@@ -321,6 +321,14 @@ def _wrap_container_with_router(
     engine rank reports healthy, so the container readiness probe on the
     router port also implies the engine is ready.
     """
+    if str(router_config.get("worker_mode", "vllm")) == "split":
+        return _wrap_container_with_split_router(
+            container,
+            engine_port=engine_port,
+            router_config=router_config,
+            engine_args=engine_args,
+        )
+
     router_port = int(router_config.get("port", 8000))
     policy = str(router_config.get("policy", "sticky_least_loaded"))
     startup_timeout = int(router_config.get("startup_timeout_seconds", 1800))
@@ -408,6 +416,178 @@ ROUTER_PID=$!
 while kill -0 "$VLLM_PID" 2>/dev/null && kill -0 "$ROUTER_PID" 2>/dev/null; do sleep 5; done
 echo "vLLM or vllm-router exited" >&2
 tail -n 200 /tmp/vllm-server.log /tmp/vllm-router.log >&2 || true
+exit 1
+"""
+
+    wrapped = dict(container)
+    wrapped["command"] = ["/bin/bash", "-c", script]
+    wrapped.pop("args", None)
+    wrapped["ports"] = [
+        {"name": "http1", "containerPort": router_port, "protocol": "TCP"}
+    ]
+    wrapped["readinessProbe"] = {
+        "tcpSocket": {"port": router_port},
+        "initialDelaySeconds": 10,
+        "periodSeconds": 10,
+        "failureThreshold": max(1, startup_timeout // 10),
+    }
+    return wrapped
+
+
+def _wrap_container_with_split_router(
+    container: dict[str, Any],
+    *,
+    engine_port: int,
+    router_config: dict,
+    engine_args: dict,
+) -> dict[str, Any]:
+    """Run one independent vLLM server per DP rank, plus vllm-router.
+
+    The vLLM DP supervisor in the current image maps global CUDA ordinals
+    inside a process whose visibility is already sliced to one TP group,
+    which fails with ``CUDA error: invalid device ordinal``. Starting
+    independent TP groups with explicit CUDA_VISIBLE_DEVICES keeps the same
+    data-parallel shape without relying on that path.
+    """
+    router_port = int(router_config.get("port", 8000))
+    policy = str(router_config.get("policy", "sticky_least_loaded"))
+    startup_timeout = int(router_config.get("startup_timeout_seconds", 1800))
+    request_timeout = int(router_config.get("request_timeout_seconds", 14400))
+    data_parallel_size = int(
+        engine_args.get("data-parallel-size")
+        or engine_args.get("dp-size")
+        or engine_args.get("dp_size")
+        or 1
+    )
+    tensor_parallel_size = int(
+        engine_args.get("tensor-parallel-size")
+        or engine_args.get("tp-size")
+        or engine_args.get("tp_size")
+        or 1
+    )
+    worker_urls = [str(url) for url in (router_config.get("worker_urls") or [])]
+    if not worker_urls:
+        worker_urls = [
+            f"http://localhost:{engine_port + rank}"
+            for rank in range(max(data_parallel_size, 1))
+        ]
+
+    base_command = list(container.get("command") or [])
+    base_args = [
+        str(arg)
+        for arg in (container.get("args") or [])
+        if not str(arg).startswith(
+            (
+                "--data-parallel-size=",
+                "--data-parallel-size-local=",
+                "--data-parallel-multi-port-external-lb",
+                "--port=",
+            )
+        )
+    ]
+
+    start_lines: list[str] = []
+    for rank in range(max(data_parallel_size, 1)):
+        devices = ",".join(
+            str(device)
+            for device in range(
+                rank * tensor_parallel_size, (rank + 1) * tensor_parallel_size
+            )
+        )
+        port = engine_port + rank
+        command = [
+            "env",
+            f"CUDA_VISIBLE_DEVICES={devices}",
+            *base_command,
+            *base_args,
+            f"--port={port}",
+        ]
+        command_str = " ".join(shlex.quote(str(part)) for part in command)
+        start_lines.extend(
+            [
+                f'echo "vLLM command [rank {rank}]: {command_str}" >&2',
+                f"{command_str} >/tmp/vllm-server-{rank}.log 2>&1 &",
+                "PIDS+=($!)",
+            ]
+        )
+
+    install_command = str(router_config.get("install_command") or "").strip()
+    if not install_command:
+        install_command = (
+            'export PATH="$HOME/.local/bin:$PATH"; '
+            "if ! command -v vllm-router >/dev/null 2>&1; then "
+            "if command -v uv >/dev/null 2>&1; then "
+            'uv pip install --system "vllm-router>=0.1.17"; '
+            'else python3 -m pip install --no-cache-dir "vllm-router>=0.1.17"; '
+            "fi; fi"
+        )
+
+    router_args = [
+        "vllm-router",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        str(router_port),
+        "--policy",
+        policy,
+        "--worker-urls",
+        *worker_urls,
+        "--request-timeout-secs",
+        str(request_timeout),
+        "--worker-startup-timeout-secs",
+        str(startup_timeout),
+    ]
+    if router_config.get("disable_retries", True):
+        router_args.append("--disable-retries")
+    router_cmd = " ".join(shlex.quote(str(part)) for part in router_args)
+    wait_urls = " ".join(shlex.quote(url) for url in worker_urls)
+    start_script = "\n".join(start_lines)
+
+    script = f"""set -euo pipefail
+{install_command}
+PIDS=()
+{start_script}
+cleanup() {{
+  for p in "${{PIDS[@]:-}}"; do
+    if [ -n "$p" ]; then kill "$p" 2>/dev/null || true; fi
+  done
+  if [ -n "${{ROUTER_PID:-}}" ]; then kill "$ROUTER_PID" 2>/dev/null || true; fi
+}}
+trap cleanup EXIT TERM INT
+for url in {wait_urls}; do
+  ready=0
+  for _ in $(seq 1 {startup_timeout}); do
+    if curl -sf "$url/health" >/dev/null 2>&1; then ready=1; break; fi
+    alive=0
+    for p in "${{PIDS[@]:-}}"; do
+      if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then alive=1; fi
+    done
+    if [ "$alive" -eq 0 ]; then
+      echo "all vLLM processes exited before $url became ready" >&2
+      tail -n 2000 /tmp/vllm-server-*.log >&2 || true
+      exit 1
+    fi
+    sleep 1
+  done
+  if [ "$ready" -ne 1 ]; then
+    echo "vLLM did not become ready at $url" >&2
+    tail -n 2000 /tmp/vllm-server-*.log >&2 || true
+    exit 1
+  fi
+done
+{router_cmd} >/tmp/vllm-router.log 2>&1 &
+ROUTER_PID=$!
+while :; do
+  alive=0
+  for p in "${{PIDS[@]:-}}"; do
+    if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then alive=1; fi
+  done
+  if [ "$alive" -eq 0 ] || ! kill -0 "$ROUTER_PID" 2>/dev/null; then break; fi
+  sleep 5
+done
+echo "vLLM or vllm-router exited" >&2
+tail -n 2000 /tmp/vllm-server-*.log >&2 || true
+tail -n 2000 /tmp/vllm-router.log >&2 || true
 exit 1
 """
 

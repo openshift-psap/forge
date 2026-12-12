@@ -66,6 +66,7 @@ deploy:
   health_check_timeout: 120
   router:
     enabled: false
+    worker_mode: vllm
     port: 8000
     policy: sticky_least_loaded
     worker_urls: []

@@ -96,6 +96,38 @@ def test_build_servingruntime_router_wraps_engine_and_router() -> None:
     assert container["readinessProbe"]["tcpSocket"]["port"] == 8080
 
 
+def test_build_servingruntime_split_router_launches_independent_tp_groups() -> None:
+    manifest = build_servingruntime(
+        deployment_name="test-model",
+        namespace="test-namespace",
+        model_id="org/model",
+        serving_image="vllm/vllm-openai:test",
+        engine="vllm",
+        engine_args={
+            "tensor-parallel-size": 4,
+            "data-parallel-size": 2,
+            "data-parallel-multi-port-external-lb": True,
+        },
+        engine_port=8100,
+        storage_source="hf",
+        gpu_count=8,
+        router_config={
+            "enabled": True,
+            "worker_mode": "split",
+            "port": 8080,
+        },
+    )
+    script = manifest["spec"]["containers"][0]["command"][2]
+
+    assert "CUDA_VISIBLE_DEVICES=0,1,2,3" in script
+    assert "CUDA_VISIBLE_DEVICES=4,5,6,7" in script
+    assert "--port=8100" in script
+    assert "--port=8101" in script
+    assert "--data-parallel-size=2" not in script
+    assert "--data-parallel-multi-port-external-lb" not in script
+    assert "vllm-router" in script
+
+
 def test_build_servingruntime_without_router_keeps_engine_container() -> None:
     manifest = _build_runtime(router=False)
     container = manifest["spec"]["containers"][0]
