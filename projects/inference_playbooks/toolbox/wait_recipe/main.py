@@ -118,27 +118,8 @@ def owned_pods(namespace: str, uid: str) -> list[dict]:
     ]
 
 
-def _status_endpoint(primary: dict) -> str | None:
-    status = primary.get("status", {})
-    urls = []
-    if primary["kind"] == "InferenceService":
-        urls = [status.get("url")]
-    elif primary["kind"] == "LLMInferenceService":
-        address = status.get("address")
-        if isinstance(address, dict) and address.get("url"):
-            urls = [address["url"]]
-        else:
-            urls = [
-                address.get("url")
-                for address in status.get("addresses", [])
-                if isinstance(address, dict)
-            ]
-    urls = list(dict.fromkeys(url for url in urls if url))
-    if len(urls) > 1:
-        raise ValueError("Recipe controller reports ambiguous endpoints")
-    if not urls:
-        return None
-    url = urls[0]
+def _http_url(url) -> str:
+    """Reject values that are not a credential-free HTTP endpoint."""
     try:
         parsed = urlparse(url)
         valid = (
@@ -155,7 +136,133 @@ def _status_endpoint(primary: dict) -> str | None:
         raise ValueError(
             "Recipe controller endpoint must be an unambiguous credential-free HTTP URL"
         )
-    return url  # Port reconciliation requires ownership-verified Service metadata.
+    return url
+
+
+def _split_url(url) -> object | None:
+    """Parse a controller value without failing on malformed entries we may ignore."""
+    if not isinstance(url, str):
+        return None
+    try:
+        return urlparse(url)
+    except ValueError:
+        return None
+
+
+def _service_dns(hostname: str | None) -> tuple[str, str] | None:
+    """Return (service, namespace) only for explicit Kubernetes Service DNS names."""
+    match = re.fullmatch(r"([^.]+)\.([^.]+)\.svc(?:\.cluster\.local)?\.?", hostname or "")
+    return match.groups() if match else None
+
+
+def _llmisvc_addresses(status: dict) -> list[dict]:
+    entries = [
+        entry
+        for entry in status.get("addresses") or []
+        if isinstance(entry, dict) and entry.get("url")
+    ]
+    if entries:
+        return entries
+    address = status.get("address")
+    if isinstance(address, dict) and address.get("url"):
+        return [address]
+    return []
+
+
+def _gateway_origin(origin) -> bool:
+    """Gateway-published addresses are owned by the controller, not by this recipe."""
+    return isinstance(origin, dict) and origin.get("kind") == "Gateway"
+
+
+def _per_model_paths_dropped(primary: dict) -> str | None:
+    """Explain a controller that deliberately dropped the per-model paths."""
+    for condition in primary.get("status", {}).get("conditions") or []:
+        if condition.get("type") != "PerModelPathsDropped":
+            continue
+        if condition.get("status") != "True":
+            continue
+        return condition.get("message") or condition.get("reason") or "true"
+    return None
+
+
+def _address_shapes(candidates: list[dict], expected: str) -> str:
+    """Summarize what the controller advertised without echoing controller URLs."""
+    counts = {}
+    for candidate in candidates:
+        parsed = _split_url(candidate["url"])
+        if parsed is None:
+            key = "malformed address"
+        else:
+            scope = "internal" if _service_dns(parsed.hostname) else "external"
+            path = parsed.path.rstrip("/")
+            if path == expected:
+                shape = "per-model route"
+            elif path.startswith("/publishers/") and "/models/" in path:
+                shape = "publisher route"
+            elif path in {"", "/"}:
+                shape = "model-routing root"
+            else:
+                shape = "other path"
+            key = f"{scope} {shape}"
+        counts[key] = counts.get(key, 0) + 1
+    return ", ".join(f"{count} {key}" for key, count in sorted(counts.items()))
+
+
+def _status_endpoint(primary: dict, *, namespace: str, name: str) -> dict | None:
+    """Select the one controller address that is safe to call for this run.
+
+    Gateway-routed LLMInferenceServices must expose the internal
+    namespace-scoped per-model route. Header-based model-routing addresses,
+    publisher routes and the external plane are never substituted: a missing
+    per-model path is a controller or platform defect that has to be fixed at
+    the source.
+    """
+    status = primary.get("status", {})
+    if primary["kind"] == "InferenceService":
+        url = status.get("url")
+        return {"url": _http_url(url), "origin": None} if url else None
+    if primary["kind"] != "LLMInferenceService":
+        return None
+    candidates = _llmisvc_addresses(status)
+    if not candidates:
+        return None
+    if not any(_gateway_origin(candidate.get("origin")) for candidate in candidates):
+        # No gateway route: the controller publishes the workload Service
+        # directly, and that Service is ownership-verified by the caller.
+        urls = {candidate["url"] for candidate in candidates}
+        if len(urls) > 1:
+            raise ValueError("Recipe controller reports ambiguous endpoints")
+        return {"url": _http_url(candidates[0]["url"]), "origin": None}
+
+    origin = next(
+        candidate["origin"] for candidate in candidates if _gateway_origin(candidate.get("origin"))
+    )
+    expected = f"/{namespace}/{name}"
+    matches = {}
+    for candidate in candidates:
+        parsed = _split_url(candidate["url"])
+        if parsed is None or _service_dns(parsed.hostname) is None:
+            continue
+        if parsed.path.rstrip("/") != expected:
+            continue
+        matches.setdefault(candidate["url"], candidate)
+    if len(matches) == 1:
+        address = next(iter(matches.values()))
+        _http_url(address["url"])
+        return {"url": address["url"], "origin": address.get("origin")}
+    if not matches:
+        dropped = _per_model_paths_dropped(primary)
+        detail = (
+            f"PerModelPathsDropped: {dropped}"
+            if dropped
+            else f"reported: {_address_shapes(candidates, expected)}"
+        )
+        raise ValueError(
+            f"Recipe controller publishes no internal per-model route {expected} ({detail})"
+        )
+    raise ValueError(
+        f"Recipe controller publishes {len(matches)} internal per-model routes for {expected}"
+    )
 
 
 def _status_service_port(service: dict, scheme: str, port: int | None) -> dict:
@@ -182,7 +289,13 @@ def _status_service_port(service: dict, scheme: str, port: int | None) -> dict:
     return selected
 
 
-def _resolve_status_endpoint(args, ctx, endpoint: str) -> None:
+def _resolve_status_endpoint(args, ctx, endpoint: str, *, origin: dict | None = None) -> None:
+    # A gateway address lives on the controller's Gateway Service, in the
+    # gateway namespace, and has no workload Service to reconcile. Record it
+    # as-is instead of looking for a recipe-namespace Service it never owned.
+    if _gateway_origin(origin):
+        _record_endpoint(args, ctx, endpoint)
+        return
     parsed = urlparse(endpoint)
     # Only explicit Kubernetes Service DNS forms identify a Service. Do not map
     # external gateway hosts to status.workloads.service or guess from a prefix.
@@ -275,9 +388,9 @@ def _record_endpoint(args, ctx, endpoint: str) -> None:
 @task
 def resolve_endpoint(args, ctx):
     primary = get_primary(args.namespace, args.kind, args.name, args.uid)
-    endpoint = _status_endpoint(primary)
-    if endpoint:
-        _resolve_status_endpoint(args, ctx, endpoint)
+    selected = _status_endpoint(primary, namespace=args.namespace, name=args.name)
+    if selected:
+        _resolve_status_endpoint(args, ctx, selected["url"], origin=selected.get("origin"))
         return "Resolved controller-reported recipe endpoint"
     if args.kind not in {"Deployment", "LeaderWorkerSet"}:
         services = oc_get_json("services", namespace=args.namespace).get("items", [])

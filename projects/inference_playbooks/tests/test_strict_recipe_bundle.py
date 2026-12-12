@@ -1140,7 +1140,121 @@ def test_controller_url_is_not_repaired_or_given_a_guessed_port(kind):
     primary = _manifest(kind)
     url = "https://controller.example/v1"
     primary["status"] = {"url": url} if kind == "InferenceService" else {"address": {"url": url}}
-    assert waiter._status_endpoint(primary) == url
+    selected = waiter._status_endpoint(primary, namespace="target", name="authored")
+    assert selected == {"url": url, "origin": None}
+
+
+GATEWAY_ORIGIN = {
+    "group": "gateway.networking.k8s.io",
+    "kind": "Gateway",
+    "name": "openshift-ai-inference",
+    "namespace": "openshift-ingress",
+}
+
+
+def _gateway_address(url, origin=GATEWAY_ORIGIN):
+    return {"url": url, "origin": dict(origin)}
+
+
+def _advertised_addresses(namespace="target", name="authored"):
+    """The six addresses an RHOAI 3.6 gateway-routed service publishes."""
+    internal = f"{name}-kserve.{namespace}.svc.cluster.local"
+    external = "https://inference-gateway.example"
+    per_model = f"/{namespace}/{name}"
+    publisher = f"/publishers/{namespace}/models/example/model"
+    return [
+        _gateway_address(f"https://{external}{per_model}"),
+        _gateway_address(f"https://{external}{publisher}"),
+        _gateway_address(f"https://{external}/"),
+        _gateway_address(f"https://{internal}{per_model}"),
+        _gateway_address(f"https://{internal}{publisher}"),
+        _gateway_address(f"https://{internal}/"),
+    ]
+
+
+def test_gateway_endpoint_selects_internal_per_model_route(controller_endpoint):
+    fixture = controller_endpoint
+    fixture.primary["status"] = {"addresses": _advertised_addresses()}
+    ctx = SimpleNamespace()
+    waiter.resolve_endpoint.original_func(fixture.args, ctx)
+
+    expected = "https://authored-kserve.target.svc.cluster.local/target/authored"
+    assert ctx.endpoint_url == expected
+    # Publisher routes, gateway roots and the external plane are never read back.
+    assert fixture.calls == [("llminferenceservices.serving.kserve.io", "authored", "target")]
+    artifacts = fixture.args.artifact_dir / "artifacts"
+    assert (artifacts / "endpoint.url").read_text() == expected + "\n"
+    assert not (artifacts / "endpoint-service.json").exists()
+
+
+def test_gateway_endpoint_rejects_every_non_per_model_route(controller_endpoint):
+    fixture = controller_endpoint
+    internal = "authored-kserve.target.svc.cluster.local"
+    fixture.primary["status"] = {
+        "addresses": [
+            _gateway_address(f"https://{internal}/publishers/target/models/example/model"),
+            _gateway_address(f"https://{internal}/"),
+            _gateway_address("https://inference-gateway.example/target/authored"),
+            _gateway_address("https://inference-gateway.example/"),
+        ]
+    }
+    with pytest.raises(ValueError) as error:
+        waiter.resolve_endpoint.original_func(fixture.args, SimpleNamespace())
+    message = str(error.value)
+    assert "no internal per-model route /target/authored" in message
+    assert "1 internal publisher route" in message
+    assert "1 internal model-routing root" in message
+    assert "1 external per-model route" in message
+    # The diagnostic summarizes shapes and never echoes controller URLs.
+    assert internal not in message
+    assert "inference-gateway.example" not in message
+    assert not (fixture.args.artifact_dir / "artifacts/endpoint.url").exists()
+
+
+def test_gateway_endpoint_rejects_ambiguous_per_model_routes(controller_endpoint):
+    fixture = controller_endpoint
+    fixture.primary["status"] = {
+        "addresses": [
+            _gateway_address("https://first.target.svc.cluster.local/target/authored"),
+            _gateway_address("https://second.target.svc.cluster.local/target/authored"),
+        ]
+    }
+    with pytest.raises(ValueError, match="2 internal per-model routes"):
+        waiter.resolve_endpoint.original_func(fixture.args, SimpleNamespace())
+    assert not (fixture.args.artifact_dir / "artifacts/endpoint.url").exists()
+
+
+def test_gateway_endpoint_explains_dropped_per_model_paths(controller_endpoint):
+    fixture = controller_endpoint
+    internal = "authored-kserve.target.svc.cluster.local"
+    fixture.primary["status"] = {
+        "addresses": [_gateway_address(f"https://{internal}/")],
+        "conditions": [
+            {
+                "type": "PerModelPathsDropped",
+                "status": "True",
+                "reason": "EnabledOnService",
+                "message": "model-based-routing-only drops per-model paths",
+            }
+        ],
+    }
+    with pytest.raises(ValueError) as error:
+        waiter.resolve_endpoint.original_func(fixture.args, SimpleNamespace())
+    message = str(error.value)
+    assert "PerModelPathsDropped: model-based-routing-only drops per-model paths" in message
+    assert internal not in message
+
+
+def test_workload_service_status_needs_no_gateway_route(controller_endpoint):
+    fixture = controller_endpoint
+    # A controller without gateway routing publishes the workload Service alone.
+    fixture.primary["status"] = {
+        "addresses": [{"url": "https://workload.target.svc.cluster.local"}]
+    }
+    ctx = SimpleNamespace()
+    waiter.resolve_endpoint.original_func(fixture.args, ctx)
+    assert ctx.endpoint_url == "https://workload.target.svc.cluster.local:8000"
+    assert ("services", "workload", "target") in fixture.calls
 
 
 @pytest.fixture
@@ -1839,7 +1953,7 @@ def test_invalid_or_credentialed_status_endpoint_is_not_logged(url):
     primary = _manifest("InferenceService")
     primary["status"] = {"url": url}
     with pytest.raises(ValueError) as error:
-        waiter._status_endpoint(primary)
+        waiter._status_endpoint(primary, namespace="target", name="authored")
     assert "do-not-print" not in str(error.value)
 
 
