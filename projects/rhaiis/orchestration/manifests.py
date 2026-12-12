@@ -307,6 +307,26 @@ def _build_vllm_sglang_container(
     return container
 
 
+def _router_install_command(router_config: dict) -> str:
+    configured = str(router_config.get("install_command") or "").strip()
+    if configured:
+        return configured
+    return (
+        'export PATH="$HOME/.local/bin:$PATH"; '
+        "if ! command -v vllm-router >/dev/null 2>&1; then "
+        "if command -v uv >/dev/null 2>&1; then "
+        'uv pip install --system "vllm-router>=0.1.17" 2>/dev/null || true; '
+        "fi; "
+        "if ! command -v vllm-router >/dev/null 2>&1; then "
+        "python3 -m venv /tmp/vllm-router-venv 2>/dev/null || true; "
+        '/tmp/vllm-router-venv/bin/pip install --no-cache-dir "vllm-router>=0.1.17" 2>/dev/null || true; '
+        "fi; "
+        "if [ -x /tmp/vllm-router-venv/bin/vllm-router ]; then "
+        'export PATH="/tmp/vllm-router-venv/bin:$PATH"; '
+        "fi; fi"
+    )
+
+
 def _wrap_container_with_router(
     container: dict[str, Any],
     *,
@@ -351,16 +371,7 @@ def _wrap_container_with_router(
         for part in [*(container.get("command") or []), *(container.get("args") or [])]
     )
 
-    install_command = str(router_config.get("install_command") or "").strip()
-    if not install_command:
-        install_command = (
-            'export PATH="$HOME/.local/bin:$PATH"; '
-            "if ! command -v vllm-router >/dev/null 2>&1; then "
-            "if command -v uv >/dev/null 2>&1; then "
-            'uv pip install --system "vllm-router>=0.1.17"; '
-            'else python3 -m pip install --no-cache-dir "vllm-router>=0.1.17"; '
-            "fi; fi"
-        )
+    install_command = _router_install_command(router_config)
 
     router_args = [
         "vllm-router",
@@ -511,16 +522,7 @@ def _wrap_container_with_split_router(
             ]
         )
 
-    install_command = str(router_config.get("install_command") or "").strip()
-    if not install_command:
-        install_command = (
-            'export PATH="$HOME/.local/bin:$PATH"; '
-            "if ! command -v vllm-router >/dev/null 2>&1; then "
-            "if command -v uv >/dev/null 2>&1; then "
-            'uv pip install --system "vllm-router>=0.1.17"; '
-            'else python3 -m pip install --no-cache-dir "vllm-router>=0.1.17"; '
-            "fi; fi"
-        )
+    install_command = _router_install_command(router_config)
 
     router_args = [
         "vllm-router",
