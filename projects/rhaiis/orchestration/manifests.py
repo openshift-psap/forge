@@ -377,6 +377,7 @@ def _wrap_container_with_router(
 
     script = f"""set -euo pipefail
 {install_command}
+echo "vLLM command: {vllm_cmd}" >&2
 {vllm_cmd} >/tmp/vllm-server.log 2>&1 &
 VLLM_PID=$!
 ROUTER_PID=""
@@ -391,14 +392,14 @@ for url in {wait_urls}; do
     if curl -sf "$url/health" >/dev/null 2>&1; then ready=1; break; fi
     if ! kill -0 "$VLLM_PID" 2>/dev/null; then
       echo "vLLM exited before $url became ready" >&2
-      tail -n 200 /tmp/vllm-server.log >&2 || true
+      tail -n 2000 /tmp/vllm-server.log >&2 || true
       exit 1
     fi
     sleep 1
   done
   if [ "$ready" -ne 1 ]; then
     echo "vLLM did not become ready at $url" >&2
-    tail -n 200 /tmp/vllm-server.log >&2 || true
+    tail -n 2000 /tmp/vllm-server.log >&2 || true
     exit 1
   fi
 done
