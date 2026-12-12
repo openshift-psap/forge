@@ -6,9 +6,22 @@ metadata:
 spec:
   gatewayClassName: {{ gateway_class_name }}
   listeners:
-    - name: http
-      port: 80
-      protocol: HTTP
+{% for listener in listeners %}
+    - name: {{ listener.name }}
+      port: {{ listener.port }}
+      protocol: {{ listener.protocol }}
+{% if listener.hostname %}
+      hostname: {{ listener.hostname }}
+{% endif %}
       allowedRoutes:
         namespaces:
           from: All
+{% if listener.tls %}
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: {{ listener.certificate_secret }}
+{% endif %}
+{% endfor %}

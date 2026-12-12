@@ -178,6 +178,8 @@ def ensure_gateway() -> None:
         gateway_class_name=gateway["gateway_class_name"],
         status_address_name=gateway["status_address_name"],
         create_if_missing=gateway["create_if_missing"],
+        expected=gateway.get("expected"),
+        on_mismatch=gateway.get("on_mismatch", "fail"),
     )
 
 

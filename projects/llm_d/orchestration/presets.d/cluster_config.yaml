@@ -27,6 +27,15 @@ cluster_janus:
   model_cache.pvc.access_mode: ReadWriteMany
   model_cache.pvc.storage_class_name: nfs
 
+  # This cluster's inference Gateway terminates TLS with a service-CA
+  # certificate for the internal listener. The base config describes the
+  # plain-HTTP Gateway the harness creates on other clusters.
+  platform.gateway.gateway_class_name: openshift-ai-inference
+  platform.gateway.expected.protocol: HTTPS
+  platform.gateway.expected.port: 443
+  platform.gateway.expected.tls: true
+  platform.gateway.expected.internal_certificate_secret: openshift-ai-inference-internal-tls
+
   cpt.kpi.labels.platform: OCP
 
   deployments.pd.roce.enabled: true

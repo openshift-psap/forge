@@ -82,6 +82,24 @@ gateway:
   gateway_class_name: data-science-gateway-class
   status_address_name: gateway-internal
   create_if_missing: true
+  # fail: abort preparation when the Gateway cannot serve the endpoint
+  # warn: log the mismatch and continue (deliberate, temporary override only)
+  on_mismatch: fail
+  # Shape the benchmark requires. The inference Gateway is platform-owned; this
+  # block is validated against the live object before the run.
+  # The base values match the plain-HTTP Gateway this harness creates. Clusters
+  # with a TLS inference Gateway override them in presets.d/cluster_config.yaml.
+  expected:
+    # null derives <name>-<gateway_class_name>.<namespace>.svc.cluster.local,
+    # the host KServe publishes from the Gateway's backing Service.
+    internal_hostname: null
+    protocol: HTTP
+    port: 80
+    tls: false
+    internal_certificate_secret: null
+    # Only set these when this platform also publishes an external listener.
+    external_hostname: null
+    external_certificate_secret: null
 
 inference_service:
   name: llm-d
