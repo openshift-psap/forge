@@ -81,6 +81,38 @@ Benchmark adaptation notes:
 - plain multi-rate benchmarks (no `{rate}` expressions) stay a single GuideLLM invocation
 - expressions such as `{2*rate}` and `{10*rate}` are resolved in those expanded runs
 
+## Simulator runs (no GPUs)
+
+Any deployment profile carrying `simulator: true` deploys the
+[llm-d-inference-sim](https://github.com/llm-d/llm-d-inference-sim) instead of a real
+vLLM model: the test phase skips the llm_d manifest rendering entirely and calls the
+shared kserve `deploy_sim_llmisvc` toolbox, which owns the sim `LLMInferenceService`
+(behind the llm-d router/scheduler, like every other deployment). The rest of the
+pipeline — gateway, smoke request, GuideLLM benchmark, metrics, postprocess — is
+unchanged, so the full harness can be exercised on clusters without GPUs and without
+model-cache preparation.
+
+Entry points:
+
+- the `sim` template flavor in
+  [`orchestration/config.d/deployments.yaml`](./orchestration/config.d/deployments.yaml)
+  is the common no-frills case, with the replica count in the profile name following the
+  usual `xN` convention: `/var runtime.deployment_profile: sim-x2`. The `xN` suffix is
+  mandatory — a suffix-less `sim` profile fails at name resolution.
+- the `smoke-sim` preset wraps `sim-x2` with the smoke model, no GPU readiness, and no
+  model cache: `/test fournos llm_d smoke-sim`
+
+Simulator parameters (image, resource name, simulated latencies, `max_num_seqs`,
+`max_model_len`, …) live in the `deployments.sim` block of the same file. The simulator
+advertises `runtime.model_name` as its model name unless `deployments.sim.model_name`
+overrides it, so smoke requests and GuideLLM need no special-casing. GuideLLM still
+downloads that model's tokenizer from Hugging Face.
+
+Runs against the simulator are flagged `simulated: true` in the KPI labels so dashboards
+and regression analysis can filter them out of real-model series. Tracing, the vLLM
+profiler, and `runtime.kserve.reuse_existing` are not supported on simulator deployments
+and fail fast when enabled.
+
 ## Burn-in Phase
 
 Before performance benchmarks, a **burn-in phase** runs to prime the KV cache and CUDA kernels.
