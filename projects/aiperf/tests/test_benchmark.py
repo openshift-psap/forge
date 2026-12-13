@@ -12,6 +12,7 @@ from projects.aiperf.postprocess.results import AIPerfParser, compute_aiperf_kpi
 from projects.aiperf.toolbox.run_aiperf_benchmark import main as aiperf_command
 from projects.aiperf.toolbox.run_aiperf_benchmark.main import (
     DEFAULT_IMAGE,
+    build_copy_pod,
     build_job_manifest,
     build_profile_command,
 )
@@ -81,6 +82,101 @@ def test_wait_deadlines_are_per_invocation(monkeypatch, tmp_path):
         wait(args, SimpleNamespace(wait_deadline=90))
     assert wait(args, SimpleNamespace(wait_deadline=110)) is False
     assert aiperf_command.wait_for_completion._retry_config == config
+
+
+def test_copy_pod_mounts_results_and_pins_benchmark_node():
+    pod = build_copy_pod(
+        name="bench-copy",
+        namespace="fixture",
+        pvc_name="bench-results",
+        node_name="worker-1",
+    )
+    spec = pod["spec"]
+    assert spec["nodeName"] == "worker-1"
+    assert spec["restartPolicy"] == "Never"
+    assert spec["volumes"] == [
+        {"name": "results", "persistentVolumeClaim": {"claimName": "bench-results"}}
+    ]
+    assert spec["containers"][0]["volumeMounts"] == [{"name": "results", "mountPath": "/results"}]
+    assert (
+        "nodeName"
+        not in build_copy_pod(name="bench-copy", namespace="fixture", pvc_name="bench-results")[
+            "spec"
+        ]
+    )
+
+
+def test_failure_capture_copies_run_log_and_pod_describe(monkeypatch, tmp_path):
+    import inspect
+    from types import SimpleNamespace
+
+    run_log = "00:46:57 ERROR warmup failed\nTraceback (most recent call last):\n"
+
+    def fake_get(kind, **kwargs):
+        if kind == "pods":
+            return {
+                "items": [{"metadata": {"name": "bench-abc"}, "spec": {"nodeName": "worker-1"}}]
+            }
+        return {
+            "status": {
+                "phase": "Running",
+                "conditions": [{"type": "Ready", "status": "True"}],
+            }
+        }
+
+    def fake_oc(*args, **kwargs):
+        destination = kwargs.get("stdout_dest")
+        if destination:
+            body = run_log if args[0] == "exec" else "Name: bench-abc\n"
+            destination.write_text(body, encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(aiperf_command, "oc_get_json", fake_get)
+    monkeypatch.setattr(aiperf_command, "oc", fake_oc)
+    args = SimpleNamespace(name="bench", namespace="fixture", artifact_dir=tmp_path)
+    ctx = SimpleNamespace(pvc_name="bench-results")
+
+    result = inspect.unwrap(aiperf_command.capture_run_diagnostics)(args, ctx)
+
+    assert "aiperf.log" in result
+    assert (tmp_path / "artifacts" / "aiperf" / "aiperf.log").read_text() == run_log
+    describe = tmp_path / "artifacts" / "aiperf" / "bench-abc.describe.txt"
+    assert describe.exists()
+    assert ctx.copy_pod == "bench-copy"
+
+
+def test_failure_capture_never_masks_the_benchmark_error(monkeypatch, tmp_path):
+    import inspect
+    from types import SimpleNamespace
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("PVC is not available")
+
+    monkeypatch.setattr(aiperf_command, "benchmark_pod", lambda args: {})
+    monkeypatch.setattr(aiperf_command, "ensure_copy_pod", unavailable)
+    args = SimpleNamespace(name="bench", namespace="fixture", artifact_dir=tmp_path)
+
+    result = inspect.unwrap(aiperf_command.capture_run_diagnostics)(args, SimpleNamespace())
+
+    assert "no additional diagnostics" in result
+
+
+def test_failure_capture_skipped_after_successful_extraction(monkeypatch, tmp_path):
+    import inspect
+    from types import SimpleNamespace
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("diagnostics should not run once the summary was extracted")
+
+    monkeypatch.setattr(aiperf_command, "benchmark_pod", unexpected)
+    monkeypatch.setattr(aiperf_command, "ensure_copy_pod", unexpected)
+    args = SimpleNamespace(name="bench", namespace="fixture", artifact_dir=tmp_path)
+
+    result = inspect.unwrap(aiperf_command.capture_run_diagnostics)(
+        args, SimpleNamespace(summary_extracted=True)
+    )
+
+    assert "skipped" in result
 
 
 def test_llmd_preserves_failed_kpi_status(monkeypatch):

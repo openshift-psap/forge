@@ -16,6 +16,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_IMAGE = "quay.io/rh-ee-thibrahi/aiperf:0.12.0"
 POLL_SECONDS = 10
 SUMMARY_FILE = "profile_export_aiperf.json"
+RUN_LOG = "/results/run/logs/aiperf.log"
+COPY_POD_READY_TIMEOUT_SECONDS = 120
 
 
 def build_profile_command(
@@ -196,6 +198,81 @@ def build_job_manifest(
             },
         },
     }
+
+
+def build_copy_pod(
+    *,
+    name: str,
+    namespace: str,
+    pvc_name: str,
+    node_name: str | None = None,
+) -> dict:
+    """Render the helper Pod that mounts the results PVC for inspection.
+
+    The Pod is pinned to the benchmark node so that a ReadWriteOnce volume
+    already attached there can be mounted without a cross-node re-attach.
+    """
+    pod: dict = {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {"name": name, "namespace": namespace},
+        "spec": {
+            "restartPolicy": "Never",
+            "volumes": [{"name": "results", "persistentVolumeClaim": {"claimName": pvc_name}}],
+            "containers": [
+                {
+                    "name": "copy",
+                    "image": "busybox:1.36.1",
+                    "command": ["sleep", "3600"],
+                    "volumeMounts": [{"name": "results", "mountPath": "/results"}],
+                }
+            ],
+        },
+    }
+    if node_name:
+        pod["spec"]["nodeName"] = node_name
+    return pod
+
+
+def benchmark_pod(args) -> dict:
+    """Return the benchmark Job's Pod, or an empty mapping when it is gone."""
+    pods = oc_get_json(
+        "pods",
+        namespace=args.namespace,
+        selector=f"batch.kubernetes.io/job-name={args.name}",
+        ignore_not_found=True,
+    )
+    items = (pods or {}).get("items") or []
+    return items[0] if items else {}
+
+
+def ensure_copy_pod(args, ctx, timeout_seconds: int = COPY_POD_READY_TIMEOUT_SECONDS) -> str:
+    """Return a ready helper Pod name, creating one if collect_results never ran."""
+    name = getattr(ctx, "copy_pod", None) or f"{args.name}-copy"
+    if not oc_get_json("pod", name=name, namespace=args.namespace, ignore_not_found=True):
+        oc_apply(
+            args.artifact_dir / "src" / "aiperf-copy-pod.yaml",
+            build_copy_pod(
+                name=name,
+                namespace=args.namespace,
+                pvc_name=getattr(ctx, "pvc_name", f"{args.name}-results"),
+                node_name=benchmark_pod(args).get("spec", {}).get("nodeName"),
+            ),
+        )
+    ctx.copy_pod = name
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        pod = oc_get_json("pod", name=name, namespace=args.namespace, ignore_not_found=True) or {}
+        phase = pod.get("status", {}).get("phase")
+        if phase in ("Failed", "Succeeded"):
+            raise RuntimeError(f"helper Pod {name} is {phase}")
+        if any(
+            condition.get("type") == "Ready" and condition.get("status") == "True"
+            for condition in pod.get("status", {}).get("conditions", [])
+        ):
+            return name
+        time.sleep(2)
+    raise RuntimeError(f"helper Pod {name} did not become ready in {timeout_seconds}s")
 
 
 @entrypoint
@@ -398,33 +475,12 @@ def capture_job_state(artifact_dir: Path, namespace: str, name: str) -> None:
 def collect_results(args, ctx):
     """Read the summary through a helper Pod and validate it."""
     capture_job_state(args.artifact_dir, args.namespace, args.name)
-    pod = {
-        "apiVersion": "v1",
-        "kind": "Pod",
-        "metadata": {"name": f"{args.name}-copy", "namespace": args.namespace},
-        "spec": {
-            "restartPolicy": "Never",
-            "volumes": [{"name": "results", "persistentVolumeClaim": {"claimName": ctx.pvc_name}}],
-            "containers": [
-                {
-                    "name": "copy",
-                    "image": "busybox:1.36.1",
-                    "command": ["sleep", "3600"],
-                    "volumeMounts": [{"name": "results", "mountPath": "/results"}],
-                }
-            ],
-        },
-    }
-    benchmark_pods = oc_get_json(
-        "pods",
+    pod = build_copy_pod(
+        name=f"{args.name}-copy",
         namespace=args.namespace,
-        selector=f"batch.kubernetes.io/job-name={args.name}",
-        ignore_not_found=True,
+        pvc_name=ctx.pvc_name,
+        node_name=benchmark_pod(args).get("spec", {}).get("nodeName"),
     )
-    if benchmark_pods and benchmark_pods.get("items"):
-        node_name = benchmark_pods["items"][0].get("spec", {}).get("nodeName")
-        if node_name:
-            pod["spec"]["nodeName"] = node_name
     oc_apply(args.artifact_dir / "src" / "aiperf-copy-pod.yaml", pod)
     ctx.copy_pod = pod["metadata"]["name"]
     return f"Created AI Perf copy Pod {ctx.copy_pod}"
@@ -465,7 +521,56 @@ def extract_summary(args, ctx):
         raise ValueError("AI Perf summary is missing or malformed") from exc
     if not isinstance(summary, dict) or "request_count" not in summary:
         raise ValueError("AI Perf summary lacks request_count")
+    ctx.summary_extracted = True
     return f"Extracted AI Perf summary to {output}"
+
+
+@always
+@task
+def capture_run_diagnostics(args, ctx):
+    """Copy the detailed AI Perf log and Pod describe before cleanup deletes them."""
+    if getattr(ctx, "summary_extracted", False):
+        return "AI Perf run log capture skipped: the summary was extracted"
+    output_dir = args.artifact_dir / "artifacts" / "aiperf"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    captured = []
+    try:
+        pod_name = benchmark_pod(args).get("metadata", {}).get("name")
+        if pod_name:
+            describe = output_dir / f"{pod_name}.describe.txt"
+            oc(
+                "describe",
+                "pod",
+                pod_name,
+                "-n",
+                args.namespace,
+                check=False,
+                log_stdout=False,
+                stdout_dest=describe,
+            )
+            captured.append(describe.name)
+        copy_pod = ensure_copy_pod(args, ctx)
+        log_path = output_dir / "aiperf.log"
+        result = oc(
+            "exec",
+            "-n",
+            args.namespace,
+            copy_pod,
+            "--",
+            "cat",
+            RUN_LOG,
+            check=False,
+            log_stdout=False,
+            stdout_dest=log_path,
+        )
+        if result.returncode != 0 or not log_path.exists() or log_path.stat().st_size == 0:
+            log_path.unlink(missing_ok=True)
+            logger.warning("AI Perf run log %s was not present on the results PVC", RUN_LOG)
+        else:
+            captured.append(log_path.name)
+    except Exception as exc:  # diagnostics must never mask the benchmark outcome
+        logger.warning("Could not capture the AI Perf run log: %s", exc)
+    return f"Captured {', '.join(captured) if captured else 'no additional diagnostics'}"
 
 
 @always
