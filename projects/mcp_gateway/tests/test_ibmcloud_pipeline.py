@@ -10,6 +10,7 @@ import yaml
 from click.testing import CliRunner
 
 from projects.agentic_tools import ci_base
+from projects.core.ci_entrypoint import fournos_resolve
 from projects.core.ci_entrypoint.fournos import process_fjob_environment
 from projects.ibmcloud_cluster.orchestration import ci as ibmcloud
 from projects.ibmcloud_cluster.toolbox.public import CREATE_VAULT_FILES
@@ -18,9 +19,7 @@ from projects.mcp_gateway.orchestration.ci import main
 WORKFLOWS = Path(__file__).resolve().parents[3] / "fournos/gitops/base/workflows"
 
 
-def test_ci_app_registers_the_shared_ibmcloud_commands(tmp_path, monkeypatch):
-    resolver = Mock(wraps=ci_base.create_fournos_resolve_entrypoint)
-    monkeypatch.setattr(ci_base, "create_fournos_resolve_entrypoint", resolver)
+def test_ci_app_registers_the_shared_ibmcloud_commands(tmp_path):
     cli = ci_base.CIApp(
         project_name="another_workload",
         description="Test workload",
@@ -30,8 +29,6 @@ def test_ci_app_registers_the_shared_ibmcloud_commands(tmp_path, monkeypatch):
 
     assert cli.commands["ibmcloud-create"] is ibmcloud.create
     assert cli.commands["ibmcloud-destroy"] is ibmcloud.destroy
-
-    assert resolver.call_args.kwargs["spec_resolver_func"] is ibmcloud.resolve_spec
 
 
 def test_regular_workload_uses_the_default_config_initializer(tmp_path, monkeypatch):
@@ -46,10 +43,41 @@ def test_regular_workload_uses_the_default_config_initializer(tmp_path, monkeypa
         project_name="mcp_gateway", description="Test workload", config_dir=tmp_path, phases={}
     )
 
-    app.init("prepare")
+    app.init()
 
     config_init.assert_called_once_with(tmp_path)
     assert os.environ["KUBECONFIG"] == "/assigned/kubeconfig"
+
+
+@pytest.mark.parametrize("phase", ["ibmcloud-create", "ibmcloud-destroy"])
+def test_lifecycle_applies_cluster_preset_before_command(tmp_path, monkeypatch, phase):
+    monkeypatch.setattr(ci_base.env, "init", Mock())
+    monkeypatch.setattr(ci_base.run, "init", Mock())
+    monkeypatch.setattr(ci_base.run, "register_signal_callback", Mock())
+    monkeypatch.setattr(ci_base.env, "ARTIFACT_DIR", tmp_path)
+    monkeypatch.setattr(ci_base.config, "project", None)
+    monkeypatch.setattr(ibmcloud.ci_lib, "save_exit_status", Mock())
+    config_dir = tmp_path / "orchestration"
+    presets = config_dir / "presets.d"
+    presets.mkdir(parents=True)
+    (config_dir / "config.yaml").write_text("ibmcloud: {region: default}\n")
+    (presets / "cluster_ibmcloud.yaml").write_text("ibmcloud.region: au-syd\n")
+    overrides = tmp_path / ci_base.config.VARIABLE_OVERRIDES_FILENAME
+    overrides.parent.mkdir(exist_ok=True)
+    overrides.write_text("ci_job.cluster: ibmcloud\n")
+
+    def check_region():
+        assert ci_base.config.project.get_config("ibmcloud.region") == "au-syd"
+        return 0
+
+    operation = Mock(side_effect=check_region)
+    monkeypatch.setattr(
+        ibmcloud, "create_cluster" if phase == "ibmcloud-create" else "destroy_cluster", operation
+    )
+    app = ci_base.CIApp(project_name="test", description="Test", config_dir=config_dir, phases={})
+    result = CliRunner().invoke(app.build(), [phase])
+    assert result.exit_code == 0, result.output
+    operation.assert_called_once_with()
 
 
 def test_pipeline_uses_mcp_gateway_commands_and_private_kubeconfig():
@@ -98,18 +126,40 @@ def test_pipeline_uses_mcp_gateway_commands_and_private_kubeconfig():
         assert sorted(paths.values()) == sorted(expected_paths)
 
 
-def test_resolver_adds_ibm_vault_only_for_provisioned_pipeline():
-    spec = {"pipeline": "forge-full", "secretRefs": ["workload-vault"]}
-    ibmcloud.resolve_spec(spec)
-    assert spec["secretRefs"] == ["workload-vault"]
-
+@pytest.mark.parametrize("vaults", [["workload-vault"], {"all": ["workload-vault"]}])
+def test_resolver_adds_ibm_vault_only_for_provisioned_pipeline(tmp_path, monkeypatch, vaults):
+    app = ci_base.CIApp(project_name="test", description="Test", config_dir=tmp_path, phases={})
+    project = Mock()
+    project.get_config.side_effect = lambda key, default=None, **_: (
+        vaults if key == "vaults" else default
+    )
+    monkeypatch.setattr(ci_base.config, "project", project)
+    monkeypatch.setattr(ibmcloud.ci_lib, "save_exit_status", Mock())
+    spec = {"pipeline": "forge-full"}
+    assert app.list_vaults(spec) == ["workload-vault"]
     spec["pipeline"] = ibmcloud.PIPELINE
     with pytest.raises(ValueError, match="clusterless: true"):
-        ibmcloud.resolve_spec(spec)
+        app.list_vaults(spec)
     spec["clusterless"] = True
-    ibmcloud.resolve_spec(spec)
-    ibmcloud.resolve_spec(spec)
+    monkeypatch.setattr(fournos_resolve, "fetch_fournos_job", lambda: ("job", "ns", {"spec": spec}))
+    command = app.build().commands["resolve-fournos-config"]
+    result = CliRunner().invoke(command, ["--dry-run"])
+    assert result.exit_code == 0, result.output
     assert spec["secretRefs"] == ["workload-vault", "ibmcloud-ipi"]
+    assert app.list_vaults({"pipeline": "forge-full"}) == ["workload-vault"]
+
+
+def test_destroy_without_installation_reports_skip(tmp_path, monkeypatch):
+    monkeypatch.setattr(ibmcloud.env, "FORGE_SHARED_DIR", tmp_path)
+    monkeypatch.setattr(ibmcloud.env, "ARTIFACT_DIR", tmp_path)
+    monkeypatch.setattr(
+        ibmcloud, "destroy_cloud_cluster", Mock(return_value={"status": "not_started"})
+    )
+    assert ibmcloud.destroy_cluster() == (
+        0,
+        ibmcloud.ci_lib.ExitCategory.SKIPPED,
+        "IBMCloud installation never started",
+    )
 
 
 def test_create_hands_off_private_kubeconfig_and_workload_uses_it(tmp_path, monkeypatch, caplog):
@@ -174,7 +224,7 @@ def test_create_hands_off_private_kubeconfig_and_workload_uses_it(tmp_path, monk
     assert result.exit_code == 0, result.output
     assert credential_marker not in result.output
     assert os.environ["KUBECONFIG"] == "hub"
-    assert config_init.call_args.kwargs == {"apply_cluster_config": False}
+    config_init.assert_called_once_with(config_dir.parent)
     ibmcloud.vault.init.assert_called_once_with(mandatory_vaults=[ibmcloud.IBM_CLOUD_VAULT])
     assert list(public.iterdir()) == [public / "ibmcloud-status.json"]
     target = internal / "ibmcloud/target"
@@ -200,12 +250,12 @@ def test_create_hands_off_private_kubeconfig_and_workload_uses_it(tmp_path, monk
     assert credential_marker not in result.output
 
     config_init.reset_mock()
-    config_init.side_effect = ValueError("Invalid job overrides")
+    config_init.side_effect = None
     destroy = Mock(return_value={"status": "destroyed"})
     monkeypatch.setattr(ibmcloud, "destroy_cloud_cluster", destroy)
     result = CliRunner().invoke(main, ["ibmcloud-destroy"])
     assert result.exit_code == 0, result.output
-    config_init.assert_not_called()
+    config_init.assert_called_once_with(config_dir.parent)
     destroy.assert_called_once_with(internal / "ibmcloud")
 
     assert credential_marker not in caplog.text

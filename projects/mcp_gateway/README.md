@@ -109,6 +109,7 @@ spec:
       project: mcp_gateway
       args: [smoke]
       configOverrides:
+        ci_job.cluster: ibmcloud
         ibmcloud.base_domain: clusters.example.com
         ibmcloud.release.image: "quay.io/openshift-release-dev/ocp-release@sha256:REPLACE_ME"
         infrastructure.mcp_gateway_version: "REPLACE_ME"
@@ -116,3 +117,5 @@ spec:
 
 Set a domain configured in IBM CIS, a digest-pinned OpenShift payload, and the MCP Gateway
 version to test. The provisioning defaults are in `orchestration/config.d/ibmcloud.yaml`.
+Setting `ci_job.cluster` to `ibmcloud` lets Forge apply a `cluster_ibmcloud` preset
+if defined, including during creation before the target cluster exists.

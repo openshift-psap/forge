@@ -7,8 +7,13 @@ in artifacts before upload.
 
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
+
+import yaml
+
+logger = logging.getLogger(__name__)
 
 # Header-presence markers, e.g. in load-test request logs:
 #   "auth_headers":"Authorization=absent X-Api-Key=present"
@@ -191,20 +196,21 @@ def matches_sensitive_filename(filename: str) -> bool:
     Returns:
         bool: True if the filename indicates a sensitive file
     """
-    path_parts = Path(filename).parts
-    safe_source_artifacts = (
-        ("00__ibmcloud-create", "001__create", "scripts", "credentials-commands.sh"),
-        ("00__ibmcloud-create", "001__create", "scripts", "credentials-ref.yaml"),
-    )
-    # These are pinned upstream source files copied into the IBM Cloud job's
-    # review artifacts. They contain references/templates, not credential values.
-    # Exempt only these exact paths from the filename heuristic; ArtifactCensor
-    # still scans their contents for secret patterns and vault values.
-    if any(path_parts[-len(suffix) :] == suffix for suffix in safe_source_artifacts):
-        return False
-
-    basename = Path(filename).name
-    if any(pattern.match(basename) for pattern in _COMPILED_BASENAME_PATTERNS):
+    if any(pattern.match(filename) for pattern in _COMPILED_PATH_PATTERNS):
         return True
 
-    return any(pattern.match(filename) for pattern in _COMPILED_PATH_PATTERNS)
+    path = Path(filename)
+    if not any(pattern.match(path.name) for pattern in _COMPILED_BASENAME_PATTERNS):
+        return False
+
+    # Local exceptions only relax the basename heuristic. Content scanning still runs.
+    marker = path.parent / ".caliper_censoring"
+    if marker.is_symlink() or not marker.is_file():
+        return True
+    try:
+        rules = yaml.safe_load(marker.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, yaml.YAMLError):
+        logger.warning("Cannot read censoring rules in %s, retaining filename protection", marker)
+        return True
+    safe_files = rules.get("safe_files") if isinstance(rules, dict) else None
+    return not (isinstance(safe_files, list) and path.name in safe_files)

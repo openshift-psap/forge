@@ -37,14 +37,6 @@ def validate_spec(spec: dict) -> None:
         raise ValueError(f"Use pipeline {PIPELINE} with clusterless: true")
 
 
-def resolve_spec(spec: dict) -> None:
-    if spec.get("pipeline") != PIPELINE:
-        return
-    validate_spec(spec)
-    if IBM_CLOUD_VAULT not in spec["secretRefs"]:
-        spec["secretRefs"].append(IBM_CLOUD_VAULT)
-
-
 def shared_state_directory() -> Path:
     if env.FORGE_SHARED_DIR is None:
         raise ValueError("The shared pipeline workspace is required")
@@ -55,7 +47,7 @@ def write_status_artifact(result: dict) -> None:
     (env.ARTIFACT_DIR / "ibmcloud-status.json").write_text(json.dumps(result, indent=2) + "\n")
 
 
-def create_cluster() -> int:
+def create_cluster() -> tuple[int, ci_lib.ExitCategory, str]:
     state = shared_state_directory()
     public_dir = Path(os.environ.get("ARTIFACT_BASE_DIR") or env.ARTIFACT_DIR).resolve()
     if state.resolve().is_relative_to(public_dir):
@@ -98,7 +90,7 @@ def create_cluster() -> int:
         shutil.copyfileobj(source, destination)
 
     write_status_artifact(result)
-    return 0
+    return 0, ci_lib.ExitCategory.SUCCESS, "IBMCloud cluster successfully created"
 
 
 def destroy_cloud_cluster(state: Path) -> dict:
@@ -129,11 +121,13 @@ def destroy_cloud_cluster(state: Path) -> dict:
         raise
 
 
-def destroy_cluster() -> int:
+def destroy_cluster() -> tuple[int, ci_lib.ExitCategory, str]:
     state = shared_state_directory()
     result = destroy_cloud_cluster(state)
     write_status_artifact(result)
-    return 0
+    if result["status"] == "not_started":
+        return 0, ci_lib.ExitCategory.SKIPPED, "IBMCloud installation never started"
+    return 0, ci_lib.ExitCategory.SUCCESS, "IBMCloud cluster successfully destroyed"
 
 
 @click.group(cls=ci_lib.HelpfulGroup)
@@ -142,9 +136,7 @@ def destroy_cluster() -> int:
 def main(ctx):
     env.init()
     run.init()
-    # Teardown uses the saved configuration, even if current overrides are invalid.
-    if ctx.invoked_subcommand != "ibmcloud-destroy":
-        config.init(Path(__file__).parent, apply_cluster_config=False)
+    config.init(Path(__file__).parent)
     if ctx.invoked_subcommand == "export-artifacts":
         vault.phase_vault_init(ctx.invoked_subcommand)
         ensure_mlflow_destination_marker()

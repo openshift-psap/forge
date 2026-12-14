@@ -25,10 +25,7 @@ from projects.core.library import ci as ci_lib
 from projects.core.library import config, env, run, vault
 from projects.core.library.export import caliper_export_entrypoint
 from projects.core.orchestration.replot import caliper_replot_entrypoint
-from projects.ibmcloud_cluster.orchestration.ci import LIFECYCLE_PHASES as IBMCLOUD_PHASES
-from projects.ibmcloud_cluster.orchestration.ci import create as ibmcloud_create_entrypoint
-from projects.ibmcloud_cluster.orchestration.ci import destroy as ibmcloud_destroy_entrypoint
-from projects.ibmcloud_cluster.orchestration.ci import resolve_spec as resolve_ibmcloud_spec
+from projects.ibmcloud_cluster.orchestration import ci as ibmcloud
 
 logger = logging.getLogger(__name__)
 
@@ -97,21 +94,12 @@ class CIApp:
     # Overridable hooks
     # ------------------------------------------------------------------
 
-    def init(self, phase: str | None = None) -> None:
+    def init(self) -> None:
         """Bootstrap env, run, and config.  Override to add custom init."""
         env.init()
         run.init()
         run.register_signal_callback(self._signal_callback)
-
-        if phase == "ibmcloud-destroy":
-            # Let teardown use saved installer state even if job overrides are invalid.
-            return
-
-        if phase == "ibmcloud-create":
-            # Load project settings before the target cluster exists.
-            config.init(self.config_dir, apply_cluster_config=False)
-        else:
-            config.init(self.config_dir)
+        config.init(self.config_dir)
 
     def _signal_callback(self, sig, frame, log_file):
         env.reset_artifact_dir()
@@ -146,24 +134,27 @@ class CIApp:
 
         vault.init(mandatory_vaults=mandatory_vaults, optional_vaults=optional_vaults)
 
-    def list_vaults(self) -> list[str]:
-        """Return a flat, deduplicated list of all vault names in config.
+    def list_vaults(self, spec: dict) -> list[str]:
+        """Return a flat, deduplicated list of vault names for the job.
 
         Used by the fournos-resolve entrypoint.  Override if vault
         enumeration needs custom logic.
         """
         vault_config = config.project.get_config("vaults")
         if isinstance(vault_config, list):
-            return vault_config
-        all_vaults: list[str] = []
-        for _category, vaults in vault_config.items():
-            if isinstance(vaults, list):
-                all_vaults.extend(vaults)
+            all_vaults = list(vault_config)
+        else:
+            all_vaults = [
+                name for group in vault_config.values() if isinstance(group, list) for name in group
+            ]
+        if spec.get("pipeline") == ibmcloud.PIPELINE:
+            ibmcloud.validate_spec(spec)
+            all_vaults.append(ibmcloud.IBM_CLOUD_VAULT)
         return list(dict.fromkeys(all_vaults))
 
     def should_init_vaults(self, phase: str) -> bool:
         """Skip vault init during resolution and IBM lifecycle phases."""
-        return phase != "resolve-fournos-config" and phase not in IBMCLOUD_PHASES
+        return phase != "resolve-fournos-config" and phase not in ibmcloud.LIFECYCLE_PHASES
 
     def register_extra_commands(self, group: click.Group) -> None:
         """Hook to register additional click commands on the group.
@@ -231,7 +222,7 @@ class CIApp:
         @ci_lib.safe_ci_function
         def main(ctx):
             ctx.ensure_object(types.SimpleNamespace)
-            app.init(phase=ctx.invoked_subcommand)
+            app.init()
 
             if not app.should_init_vaults(ctx.invoked_subcommand):
                 logger.info("Skipping vault init for '%s'", ctx.invoked_subcommand)
@@ -252,15 +243,14 @@ class CIApp:
 
         main.add_command(
             create_fournos_resolve_entrypoint(
-                vault_list_func=self.list_vaults,
+                spec_vault_list_func=self.list_vaults,
                 hardware_resolver_func=self.hardware_resolver_func,
-                spec_resolver_func=resolve_ibmcloud_spec,
             )
         )
         main.add_command(caliper_export_entrypoint)
         main.add_command(caliper_replot_entrypoint)
-        main.add_command(ibmcloud_create_entrypoint)
-        main.add_command(ibmcloud_destroy_entrypoint)
+        main.add_command(ibmcloud.create)
+        main.add_command(ibmcloud.destroy)
 
         self.register_extra_commands(main)
 

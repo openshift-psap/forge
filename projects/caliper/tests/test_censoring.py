@@ -108,17 +108,18 @@ class TestMatchesSensitiveFilename:
     def test_credential_in_name(self):
         assert matches_sensitive_filename("credential_store.json")
 
-    def test_ibmcloud_credential_source_artifacts_use_content_scanning(self):
-        safe_source_artifacts = (
-            "00__ibmcloud-create/001__create/scripts/credentials-commands.sh",
-            "00__ibmcloud-create/001__create/scripts/credentials-ref.yaml",
-        )
-        for path in safe_source_artifacts:
-            assert not matches_sensitive_filename(f"/workspace/artifacts/{path}")
+    def test_safe_files_are_exact_and_directory_local(self, tmp_path):
+        marker = tmp_path / ".caliper_censoring"
+        marker.write_text("safe_files:\n- credentials.sh\n- private.key\n")
+        assert not matches_sensitive_filename(str(tmp_path / "credentials.sh"))
+        assert matches_sensitive_filename(str(tmp_path / "credentials.sh.bak"))
+        assert matches_sensitive_filename(str(tmp_path / "subdir/credentials.sh"))
+        assert matches_sensitive_filename(str(tmp_path / "private.key"))
 
-        # The same names outside the narrowly scoped source-artifact paths remain protected.
-        assert matches_sensitive_filename("other/scripts/credentials-commands.sh")
-        assert matches_sensitive_filename("other/scripts/credentials-ref.yaml")
+    def test_invalid_rules_keep_filename_protection(self, tmp_path):
+        for rules in ("safe_files: [", "safe_files: credentials.sh", "[]"):
+            (tmp_path / ".caliper_censoring").write_text(rules)
+            assert matches_sensitive_filename(str(tmp_path / "credentials.sh"))
 
     def test_password_in_name(self):
         assert matches_sensitive_filename("password_file.txt")
@@ -460,6 +461,17 @@ class TestSanitizeFileContent:
         assert "[REDACTED]" in content
         # Other content should be preserved
         assert "other_line" in content
+
+    def test_safe_file_still_scans_patterns_and_vault_values(self, tmp_path):
+        (tmp_path / ".caliper_censoring").write_text("safe_files:\n- credentials.sh\n")
+        script = tmp_path / "credentials.sh"
+        script.write_text("echo ok\npassword=hunter2\necho supersecrettoken123\n")
+        censor = ArtifactCensor(vault_secrets={"supersecrettoken123"})
+        censor._sanitize_file_content(script)
+        content = script.read_text()
+        assert "echo ok" in content
+        assert "hunter2" not in content
+        assert "supersecrettoken123" not in content
 
     def test_sensitive_filename_is_sanitized(self, tmp_path):
         f = tmp_path / "secret_config.yaml"
