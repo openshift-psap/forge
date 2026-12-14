@@ -384,5 +384,8 @@ qwen3-8-flash-next-fp8:
 nemotron3-5-super-vl-120b-nvfp4:
   tests.rhaiis.model_key: nemotron3-5-super-vl-120b-nvfp4
 
+nemotron3-5-super-vl-120b-fp8:
+  tests.rhaiis.model_key: nemotron3-5-super-vl-120b-fp8
+
 nemotron3-5-lightning-30b-nvfp4:
   tests.rhaiis.model_key: nemotron3-5-lightning-30b-nvfp4
