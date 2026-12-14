@@ -55,7 +55,15 @@ def _pod_selector(llmisvc_name: str) -> str:
 
 
 def _benchconf_spec(benchmark_cfg: dict[str, Any]) -> dict[str, Any] | None:
-    """Resolve and parse the benchconf config referenced by the benchmark."""
+    """Resolve and parse the local config_file or benchconf config referenced by the benchmark."""
+    config_file = benchmark_cfg.get("config_file")
+    if config_file:
+        config_path = runtime_config.get_config_dir() / config_file
+        if not config_path.exists():
+            raise FileNotFoundError(f"Benchmark config_file not found at {config_path}")
+        with open(config_path) as f:
+            return yaml.safe_load(f)
+
     benchconf_ref = benchmark_cfg.get("benchconf")
     if not benchconf_ref:
         return None

@@ -29,3 +29,26 @@ gemma-4-26b-fp8:
     enable_auto_tool_choice: true
   model_cache.pvc.size: 100Gi
   runtime.smoke_request_key: default
+
+qwen35-122b-a10b:
+  runtime.model_name: Qwen/Qwen3.5-122B-A10B
+  runtime.model_topology:
+    replicas: 4
+    tensor_parallelism: 4
+  runtime.model_vllm_args:
+    # Single-quoted JSON survives the shell `eval` of VLLM_ADDITIONAL_ARGS.
+    speculative_config: "'{\"method\":\"mtp\",\"num_speculative_tokens\":4}'"
+    gpu_memory_utilization: 0.90
+    seed: 42
+    enable_prefix_caching: true
+    enable_prompt_tokens_details: true
+  runtime.model_vllm_env:
+    - name: USER
+      value: benchflow
+    - name: HOME
+      value: /tmp
+    - name: PYTHONHASHSEED
+      value: "42"
+  deployments.defaults.shmem_size: 16Gi
+  model_cache.pvc.size: 300Gi
+  runtime.smoke_request_key: default

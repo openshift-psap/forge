@@ -468,6 +468,16 @@ def _render_standard_deployment(
         copy.deepcopy(deployment_profile.get("vllm_extra", {}).get("env", []))
     )
 
+    shmem_size = deployment_profile.get("shmem_size")
+    if shmem_size is not None:
+        pod_template = manifest["spec"]["template"]
+        pod_template.setdefault("volumes", []).append(
+            {"name": "shm", "emptyDir": {"medium": "Memory", "sizeLimit": str(shmem_size)}}
+        )
+        serving_container.setdefault("volumeMounts", []).append(
+            {"name": "shm", "mountPath": "/dev/shm"}
+        )
+
     # Configure router/scheduler
     has_scheduler_key = "scheduler" in deployment_profile
     is_simple_deployment = not has_scheduler_key and not has_scheduler_manifest

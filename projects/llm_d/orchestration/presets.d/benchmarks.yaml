@@ -8,3 +8,6 @@ heavy-heterogeneous:
 
 multi-turn:
   runtime.benchmark_key: multi-turn
+
+concurrent-3k-prefix-1k-100:
+  runtime.benchmark_key: concurrent-3k-prefix-1k-100

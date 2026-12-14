@@ -6,6 +6,7 @@ defaults:
   tensor_parallelism: 1
   serving_image: null
   router_image: null
+  shmem_size: null
   enable_monitors: true
   node_selector: {} # pinned onto the serving/prefill pod templates, not the scheduler
   vllm_extra:

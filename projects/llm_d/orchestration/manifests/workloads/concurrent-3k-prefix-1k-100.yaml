@@ -1,0 +1,38 @@
+metadata:
+  labels:
+    name: concurrent-3k-prefix-1k-100
+spec:
+  backend:
+    kind: openai_http
+  profile:
+    kind: concurrent
+    # Match BenchConf's PSAP inference profiles at every concurrency point.
+    warmup: 75
+    rampup_duration: 35
+  seed:
+    kind: static
+    value: 42
+  data:
+  - kind: synthetic_text
+    # Unique input is additive to the shared prefix: about 4,000 total.
+    prompt_tokens: 1000
+    output_tokens: 100
+    turns: 1
+    prefix_buckets:
+    - bucket_weight: 100
+      prefix_tokens: 3000
+      prefix_count: 1
+  constraints:
+  - kind: max_duration
+    # GuideLLM includes warmup in max_duration: retain 600 measured seconds.
+    seconds: 675
+benchmarks:
+- profile.streams: 1
+- profile.streams: 4
+- profile.streams: 8
+- profile.streams: 16
+- profile.streams: 32
+- profile.streams: 64
+- profile.streams: 128
+- profile.streams: 256
+- profile.streams: 512

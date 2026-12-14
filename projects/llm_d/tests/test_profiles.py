@@ -1238,3 +1238,151 @@ def test_render_omits_profiler_annotations_by_default() -> None:
     manifest = _render_with_profile("simple-tp1-x1")
 
     assert "vllm-profiler/enabled" not in manifest["spec"].get("labels", {})
+
+
+def test_qwen35_routing_comparison_preset_renders_expected_deployments() -> None:
+    _init_project_config()
+    core_config.project.apply_preset("qwen35-122b-a10b-routing-comparison")
+    core_config.project.set_config("model_cache.enabled", False)
+
+    assert (
+        core_config.project.get_config(
+            "caliper.export.backend.mlflow.config.experiment", print=False
+        )
+        == "qwen35-122b-a10b-routing-comparison"
+    )
+    assert (
+        core_config.project.get_config("cpt.kpi.labels.product_version", print=False)
+        == "RHOAI-3.6.0-RC2"
+    )
+
+    run_specs = runtime_config.get_run_specs()
+    assert len(run_specs) == 2
+    assert [spec.deployment_profile_name for spec in run_specs] == [
+        "intelligentrouting-tp4-x4",
+        "simple-tp4-x4",
+    ]
+    assert all(spec.model_name == "Qwen/Qwen3.5-122B-A10B" for spec in run_specs)
+    assert all(spec.benchmark_key == "concurrent-3k-prefix-1k-100" for spec in run_specs)
+
+    expected_image = (
+        "registry.redhat.io/rhaii/vllm-cuda-rhel9"
+        "@sha256:6685c88319c66c6456afd325bf4e1b97b9582fa3258aee3c9ff8cc9a230f3efa"
+    )
+
+    for run_spec in run_specs:
+        with runtime_config.activate_run_spec(run_spec):
+            profile = runtime_config.get_deployment_profile()
+            workload = runtime_config.get_workload_config()
+            manifest = render_inference_service_from_parts(
+                config_dir=PROJECT_ORCHESTRATION_DIR,
+                namespace=runtime_config.get_namespace(),
+                inference_service=runtime_config.get_platform_config()["inference_service"],
+                model_name=runtime_config.get_model_name(),
+                model_slug=runtime_config.get_model_slug(),
+                deployment_profile=profile,
+                model_cache=runtime_config.get_model_cache_config(),
+                deployment_profile_name=run_spec.deployment_profile_name,
+                workload=workload,
+            )
+
+            assert manifest["spec"]["model"]["name"] == "Qwen/Qwen3.5-122B-A10B"
+            assert manifest["spec"]["replicas"] == 4
+            assert manifest["spec"]["parallelism"]["tensor"] == 4
+
+            container = manifest["spec"]["template"]["containers"][0]
+            assert container["image"] == expected_image
+            assert container["resources"]["requests"]["nvidia.com/gpu"] == "4"
+            assert container["resources"]["limits"]["nvidia.com/gpu"] == "4"
+
+            env_map = {item["name"]: item["value"] for item in container["env"]}
+            assert env_map["USER"] == "benchflow"
+            assert env_map["HOME"] == "/tmp"
+            assert env_map["PYTHONHASHSEED"] == "42"
+
+            vllm_args = env_map["VLLM_ADDITIONAL_ARGS"]
+            for expected_arg in (
+                '--speculative-config=\'{"method":"mtp","num_speculative_tokens":4}\'',
+                "--gpu-memory-utilization=0.9",
+                "--seed=42",
+                "--enable-prefix-caching",
+                "--enable-prompt-tokens-details",
+                "--max-model-len=8192",
+            ):
+                assert expected_arg in vllm_args
+
+            volumes = manifest["spec"]["template"]["volumes"]
+            assert {"name": "shm", "emptyDir": {"medium": "Memory", "sizeLimit": "16Gi"}} in volumes
+            assert {"name": "shm", "mountPath": "/dev/shm"} in container["volumeMounts"]
+
+            if run_spec.deployment_profile_name == "intelligentrouting-tp4-x4":
+                assert "scheduler" in manifest["spec"]["router"]
+            else:
+                assert "router" not in manifest["spec"]
+
+
+def test_local_config_file_benchmark_bypasses_benchconf(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _init_project_config()
+    core_config.project.apply_preset("qwen35-122b-a10b-routing-comparison")
+    core_config.project.set_config("runtime.deployment_profile", "simple-tp4-x4")
+    core_config.project.set_config("prom.capture.enabled", False)
+
+    captured: dict[str, object] = {}
+
+    def _fake_run(**kwargs):
+        captured.update(kwargs)
+        return 0
+
+    def _fail_if_called(*_args, **_kwargs):
+        raise AssertionError("benchconf must not be called for local config_file workloads")
+
+    monkeypatch.setattr(test_phase.run_guidellm_benchmark_command, "run", _fake_run)
+    monkeypatch.setattr(test_phase.benchconf_lib, "resolve_config_path", _fail_if_called)
+    monkeypatch.setattr(
+        test_phase,
+        "update_test_labels_with_timing",
+        lambda _dir, _section, _event: datetime.now(UTC),
+    )
+
+    test_phase.run_guidellm_benchmark(None, endpoint_url="https://example.test/llm-d")
+
+    expected_path = (
+        PROJECT_ORCHESTRATION_DIR / "manifests" / "workloads" / "concurrent-3k-prefix-1k-100.yaml"
+    )
+    assert captured["config_path"] == expected_path
+    assert captured["timeout"] == 7200
+
+    config_data = yaml.safe_load(expected_path.read_text(encoding="utf-8"))
+    assert config_data["spec"]["profile"] == {
+        "kind": "concurrent",
+        "warmup": 75,
+        "rampup_duration": 35,
+    }
+    assert config_data["spec"]["seed"] == {"kind": "static", "value": 42}
+    assert config_data["spec"]["data"][0]["prompt_tokens"] == 1000
+    assert config_data["spec"]["data"][0]["output_tokens"] == 100
+    assert config_data["spec"]["data"][0]["prefix_buckets"] == [
+        {"bucket_weight": 100, "prefix_tokens": 3000, "prefix_count": 1}
+    ]
+    assert config_data["spec"]["constraints"] == [{"kind": "max_duration", "seconds": 675}]
+    assert [entry["profile.streams"] for entry in config_data["benchmarks"]] == [
+        1,
+        4,
+        8,
+        16,
+        32,
+        64,
+        128,
+        256,
+        512,
+    ]
+
+
+def test_missing_local_config_file_raises_file_not_found() -> None:
+    _init_project_config()
+    with pytest.raises(FileNotFoundError, match="Benchmark config_file not found"):
+        test_phase._resolve_benchmark_config_path(
+            {"config_file": "manifests/workloads/does-not-exist.yaml"}
+        )
