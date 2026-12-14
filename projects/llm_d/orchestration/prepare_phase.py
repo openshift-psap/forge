@@ -266,6 +266,10 @@ def prepare_model_cache() -> None:
         logger.info("Model cache disabled")
         return
 
+    if runtime_config.is_sim_deployment():
+        logger.info("Simulator deployment, no model cache to prepare")
+        return
+
     model_hostpath = config.project.get_config("runtime.model_hostpath", default_value=None)
     if model_hostpath:
         logger.info("Model available via hostpath %s, skipping cache preparation", model_hostpath)

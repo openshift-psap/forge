@@ -413,6 +413,8 @@ def test_collector_is_removed_when_finalizers_are_skipped(
         "platform.cluster.namespace.labels": {},
         # read by the profiler injector deploy in do_test; disabled → no-op
         "profiler.enabled": False,
+        # read by the DCGM validation gate in do_test
+        "platform.cluster.skip_gpu_readiness": False,
     }
     monkeypatch.setattr(test_phase.config, "project", _fake_project_config(settings))
     monkeypatch.setattr(test_phase.env, "ARTIFACT_DIR", tmp_path)
@@ -423,6 +425,9 @@ def test_collector_is_removed_when_finalizers_are_skipped(
         lambda: {"inference_service": {"name": "llmisvc"}},
     )
     monkeypatch.setattr(test_phase.runtime_config, "get_deployment_profile_name", lambda: "p")
+    # do_test branches on this; the fake project has no `deployments` config to
+    # resolve a profile from, and this test exercises a non-sim deployment.
+    monkeypatch.setattr(test_phase.runtime_config, "is_sim_deployment", lambda: False)
     for name in (
         "ensure_namespace",
         "ensure_kueue_local_queue",

@@ -227,6 +227,9 @@ def render_inference_service_from_parts(
     # Apply workload node selector if configured
     _apply_workload_node_selector(rendered_manifest, deployment_profile)
 
+    # Apply vLLM profiler label/annotation if enabled
+    _apply_profiler_annotations(rendered_manifest)
+
     # Apply hostpath model configuration if configured
     if model_hostpath:
         _apply_hostpath_model_configuration(rendered_manifest, model_hostpath, source_uri)
@@ -865,6 +868,34 @@ def _apply_workload_node_selector(
 
     for template in templates:
         template["nodeSelector"] = {**(template.get("nodeSelector") or {}), **node_selector}
+
+
+def _apply_profiler_annotations(manifest: dict[str, Any]) -> None:
+    """Label and annotate the workload pods for the vLLM profiler.
+
+    The env-injector webhook mutates pods carrying the vllm-profiler/enabled
+    label. The LLMInferenceService CRD has no spec.template.metadata field
+    (spec.template is a plain pod spec), but it does have top-level
+    spec.labels/spec.annotations, which the KServe controller propagates to
+    the Deployment pod template (single-node) and the LeaderWorkerSet leader
+    and worker pod templates (multi-node). The prefill slice carries its own
+    labels/annotations fields for the P/D decode+prefill deployments.
+
+    Args:
+        manifest: The rendered LLMInferenceService manifest to modify in-place.
+    """
+    if not config.project.get_config("profiler.enabled", default_value=False):
+        return
+
+    ranges = config.project.get_config("profiler.ranges", default_value="500-503")
+
+    sections = [manifest["spec"]]
+    if "prefill" in manifest["spec"]:
+        sections.append(manifest["spec"]["prefill"])
+
+    for section in sections:
+        section.setdefault("labels", {})["vllm-profiler/enabled"] = "true"
+        section.setdefault("annotations", {})["vllm.profiler/ranges"] = ranges
 
 
 def _apply_image_pull_secrets(
