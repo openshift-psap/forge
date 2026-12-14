@@ -1238,6 +1238,7 @@ def test_render_omits_profiler_annotations_by_default() -> None:
     manifest = _render_with_profile("simple-tp1-x1")
 
     assert "vllm-profiler/enabled" not in manifest["spec"].get("labels", {})
+    assert "startupProbe" not in manifest["spec"]["template"]["containers"][0]
 
 
 def test_qwen35_routing_comparison_preset_renders_expected_deployments() -> None:
@@ -1314,6 +1315,13 @@ def test_qwen35_routing_comparison_preset_renders_expected_deployments() -> None
             volumes = manifest["spec"]["template"]["volumes"]
             assert {"name": "shm", "emptyDir": {"medium": "Memory", "sizeLimit": "16Gi"}} in volumes
             assert {"name": "shm", "mountPath": "/dev/shm"} in container["volumeMounts"]
+            assert container["startupProbe"] == {
+                "httpGet": {"path": "/health", "port": 8000, "scheme": "HTTPS"},
+                "initialDelaySeconds": 0,
+                "periodSeconds": 10,
+                "timeoutSeconds": 5,
+                "failureThreshold": 180,
+            }
 
             if run_spec.deployment_profile_name == "intelligentrouting-tp4-x4":
                 assert "scheduler" in manifest["spec"]["router"]

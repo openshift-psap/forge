@@ -478,6 +478,10 @@ def _render_standard_deployment(
             {"name": "shm", "mountPath": "/dev/shm"}
         )
 
+    startup_probe = deployment_profile.get("startup_probe")
+    if startup_probe:
+        serving_container["startupProbe"] = copy.deepcopy(startup_probe)
+
     # Configure router/scheduler
     has_scheduler_key = "scheduler" in deployment_profile
     is_simple_deployment = not has_scheduler_key and not has_scheduler_manifest
@@ -694,6 +698,10 @@ def _build_pd_pod_template(
         )
     if serving_image:
         container["image"] = serving_image
+
+    startup_probe = deployment_profile.get("startup_probe")
+    if startup_probe:
+        container["startupProbe"] = copy.deepcopy(startup_probe)
 
     # Build pod template with anti-affinity for P/D deployments
     component_type = "prefill" if is_prefill else "decode"

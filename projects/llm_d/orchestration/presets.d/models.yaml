@@ -50,5 +50,14 @@ qwen35-122b-a10b:
     - name: PYTHONHASHSEED
       value: "42"
   deployments.defaults.shmem_size: 16Gi
+  deployments.defaults.startup_probe:
+    httpGet:
+      path: /health
+      port: 8000
+      scheme: HTTPS
+    initialDelaySeconds: 0
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 180
   model_cache.pvc.size: 300Gi
   runtime.smoke_request_key: default
