@@ -459,6 +459,7 @@ def test_gateway_conflict_precedes_writes(phase, conflict, entrypoint):
     assert not phase.writes
 
 
+@pytest.mark.usefixtures("praxis_tasks")
 def test_dependency_tasks_create_once_and_keep_credentials_out_of_artifacts(
     phase, monkeypatch, tmp_path
 ):
