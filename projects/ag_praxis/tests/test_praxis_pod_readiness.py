@@ -148,6 +148,7 @@ def test_ready_tracks_same_pod_and_rollout(cluster, fault):
         progress(ctx, ready=True)
 
 
+@pytest.mark.usefixtures("praxis_tasks")
 @pytest.mark.parametrize(
     "fault", ["unschedulable", "old-ready-current-pulling", "restarted-praxis"]
 )
