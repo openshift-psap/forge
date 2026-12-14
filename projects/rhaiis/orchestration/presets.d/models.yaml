@@ -332,6 +332,9 @@ gemma-4-31b-bf16:
 gemma-4-31b-fp8-block:
   tests.rhaiis.model_key: gemma-4-31b-fp8-block
 
+gemma-4-31b-fp8-dynamic:
+  tests.rhaiis.model_key: gemma-4-31b-fp8-dynamic
+
 gemma-4-e4b:
   tests.rhaiis.model_key: gemma-4-e4b-it
 

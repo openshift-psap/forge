@@ -523,6 +523,12 @@ gemma-4-31b-fp8-block:
   vllm_args:
     tensor-parallel-size: 1
 
+gemma-4-31b-fp8-dynamic:
+  name: Gemma-4-31B-IT-FP8-dynamic
+  hf_model_id: RedHatAI/gemma-4-31B-it-FP8-dynamic
+  vllm_args:
+    tensor-parallel-size: 1
+
 gemma-4-31b-nvfp4:
   name: Gemma-4-31B-NVFP4
   hf_model_id: RedHatAI/gemma-4-31B-it-NVFP4
