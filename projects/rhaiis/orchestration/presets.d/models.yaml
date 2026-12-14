@@ -364,3 +364,16 @@ glm-5-3-mxfp4:
 
 muse-glimmer-30b-int4:
   tests.rhaiis.model_key: muse-glimmer-30b-int4
+
+# RHAIIS 3.7 regression models
+deepseek-v4-1-flash-1017:
+  tests.rhaiis.model_key: deepseek-v4-1-flash-1017
+
+qwen3-8-flash-next-fp8:
+  tests.rhaiis.model_key: qwen3-8-flash-next-fp8
+
+nemotron3-5-super-vl-120b-nvfp4:
+  tests.rhaiis.model_key: nemotron3-5-super-vl-120b-nvfp4
+
+nemotron3-5-lightning-30b-nvfp4:
+  tests.rhaiis.model_key: nemotron3-5-lightning-30b-nvfp4
