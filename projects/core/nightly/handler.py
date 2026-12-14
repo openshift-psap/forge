@@ -18,6 +18,7 @@ from projects.core.library import ci as ci_lib
 from projects.core.library import config, env
 from projects.core.library.config import requires
 from projects.core.library.postprocess import create_test_metadata
+from projects.core.nightly.base_receiver import ResolvedImage
 
 logger = logging.getLogger(__name__)
 
@@ -70,24 +71,25 @@ def _get_forge_job_env(
     return {}
 
 
-def _receive_image(receiver_name: str, receiver_cfg: dict) -> str:
+def _receive_image(receiver_name: str, receiver_cfg: dict) -> ResolvedImage:
     """Resolve the latest available version using the selected receiver."""
     receiver_cls = _resolve_class(receiver_cfg["class"])
     receiver = receiver_cls(receiver_cfg)
 
     logger.info("Using receiver '%s': %s", receiver_name, type(receiver).__name__)
-    version = receiver.get_latest_version()
+    image = receiver.resolve()
+    version = image.version
     logger.info("Resolved version: %s", version)
 
     version_file = env.BASE_ARTIFACT_DIR / "resolved_version.txt"
     version_file.write_text(version)
 
     (env.ARTIFACT_DIR / "resolved_version.txt").write_text(version)
-    return version
+    return image
 
 
 def _confirm_nightly(
-    project: str, image_version: str, source_name: str, verifier_cfg: dict
+    project: str, image: ResolvedImage, source_name: str, verifier_cfg: dict
 ) -> dict[str, str] | None:
     """Compare resolved version against last tested, create FournosJob if new."""
     verifier_cls = _resolve_class(verifier_cfg["class"])
@@ -99,6 +101,7 @@ def _confirm_nightly(
         logger.info("No previous tested version found; this is the initial nightly run.")
     logger.info("Last tested version: '%s'", last_version or "<none>")
 
+    image_version = image.version
     if image_version == last_version:
         logger.info("Version %s already tested. No new run needed.", image_version)
         ci_lib.add_notification_file(
@@ -108,7 +111,7 @@ def _confirm_nightly(
         return None
 
     logger.info("New version detected: %s (previous: %s)", image_version, last_version or "<none>")
-    child_mlflow_run_metadata = _create_fournos_job(project, image_version, verifier_cfg, verifier)
+    child_mlflow_run_metadata = _create_fournos_job(project, image, verifier_cfg, verifier)
 
     result_msg = f"FournosJob completed for {project} version {image_version}"
     ci_lib.add_notification_file("nightly-triggered", result_msg)
@@ -118,13 +121,12 @@ def _confirm_nightly(
 
 @requires(
     cluster="nightly.cluster",
-    version_key="nightly.version_key",
     pipeline="nightly.pipeline",
     preset="nightly.preset",
     owner="nightly.owner",
 )
 def _create_fournos_job(
-    project: str, version: str, verifier_cfg: dict, verifier, _cfg
+    project: str, image: ResolvedImage, verifier_cfg: dict, verifier, _cfg
 ) -> dict[str, str] | None:
     """Create a FournosJob for the full test run using the fournos_launcher toolbox."""
     from projects.fournos_launcher.toolbox.submit_and_wait.main import run as submit_and_wait
@@ -143,7 +145,11 @@ def _create_fournos_job(
     # Fournos resolves PULL_NUMBER to its latest commit before this phase.
     job_env = _get_forge_job_env(forge_pull_sha, forge_pull_number)
 
-    overrides = {_cfg.version_key: version}
+    version = image.version
+    overrides = dict(config.project.get_config("nightly.child_overrides", {}, warn=False))
+    if version_key := config.project.get_config("nightly.version_key", None, warn=False):
+        overrides[version_key] = version
+    overrides.update(image.overrides)
     if mlflow_experiment := verifier_cfg.get("experiment"):
         overrides["caliper.export.backend.mlflow.config.experiment"] = mlflow_experiment
         logger.info("MLflow experiment override: %s", mlflow_experiment)
@@ -237,7 +243,8 @@ def run():
     child_mlflow_run_metadata: dict[str, str] | None = None
     try:
         try:
-            image_version = _receive_image(source_name, receiver_cfg)
+            image = _receive_image(source_name, receiver_cfg)
+            image_version = image.version
         except Exception as exc:
             logger.error("receive-image failed (%s); error details redacted", type(exc).__name__)
             ci_lib.add_notification_file(
@@ -249,9 +256,7 @@ def run():
             ) from None
 
         try:
-            child_mlflow_run_metadata = _confirm_nightly(
-                project, image_version, source_name, verifier_cfg
-            )
+            child_mlflow_run_metadata = _confirm_nightly(project, image, source_name, verifier_cfg)
         except Exception as exc:
             logger.error("confirm-nightly failed (%s); error details redacted", type(exc).__name__)
             ci_lib.add_notification_file(

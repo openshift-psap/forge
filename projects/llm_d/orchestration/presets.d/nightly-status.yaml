@@ -1,0 +1,9 @@
+__multiple: true
+
+nightly-status:
+  caliper.export.backend.mlflow.config.workspace: forge-sandbox
+  caliper.export.backend.mlflow.config.experiment: nightly-status
+  caliper.export.backend.mlflow.config.run_naming.prefix: llm-d-rhoai-simulator-nightly
+  caliper.export.backend.mlflow.config.run_naming.single_run: "{prefix}-{outcome}"
+  caliper.postprocess.s3.import.enabled: false
+  caliper.postprocess.s3.export.enabled: false
