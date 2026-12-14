@@ -651,6 +651,12 @@ glm-5-2-nvfp4:
     tensor-parallel-size: 4
 
 # GLM 5.3
+glm-5-3:
+  name: GLM-5.3
+  hf_model_id: zai-org/GLM-5.3
+  vllm_args:
+    tensor-parallel-size: 8
+
 glm-5-3-flash:
   name: GLM-5.3-Flash
   hf_model_id: RedHatAI/GLM-5.3-Flash
