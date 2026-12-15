@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from subprocess import CalledProcessError
 
 import pytest
 
@@ -82,6 +83,54 @@ def test_wait_deadlines_are_per_invocation(monkeypatch, tmp_path):
         wait(args, SimpleNamespace(wait_deadline=90))
     assert wait(args, SimpleNamespace(wait_deadline=110)) is False
     assert aiperf_command.wait_for_completion._retry_config == config
+
+
+_DNS_ERROR = b"Unable to connect to the server: dial tcp: lookup api.example: server misbehaving\n"
+
+
+def _job_poll(monkeypatch, responses, deadline=300):
+    import inspect
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(aiperf_command, "oc_get_json", Mock(side_effect=responses))
+    monkeypatch.setattr(aiperf_command.time, "monotonic", lambda: 100)
+    args = SimpleNamespace(name="audit", namespace="fixture")
+    ctx = SimpleNamespace(wait_deadline=deadline)
+    wait = inspect.unwrap(aiperf_command.wait_for_completion)
+    return lambda: wait(args, ctx)
+
+
+def test_wait_active_job_resets_dns_retry_budget(monkeypatch):
+    dns = CalledProcessError(1, "oc", stderr=_DNS_ERROR)
+    active = {"status": {"active": 1}}
+    poll = _job_poll(monkeypatch, [dns] * 5 + [active, dns, {"status": {"succeeded": 1}}])
+    for _ in range(7):
+        assert poll() is False
+    assert poll() == "AI Perf Job audit completed"
+
+
+@pytest.mark.parametrize(
+    "stderr, retries",
+    [
+        (_DNS_ERROR, 5),
+        (_DNS_ERROR + b"Error from server (Forbidden)", 0),
+        (b"Error from server (NotFound)", 0),
+        ("dial tcp: i/o timeout", 5),
+    ],
+)
+def test_wait_raises_after_allowed_retries(monkeypatch, stderr, retries):
+    poll = _job_poll(monkeypatch, [CalledProcessError(1, "oc", stderr=stderr)] * (retries + 1))
+    for _ in range(retries):
+        assert poll() is False
+    with pytest.raises(CalledProcessError):
+        poll()
+
+
+def test_wait_does_not_retry_past_deadline(monkeypatch):
+    poll = _job_poll(monkeypatch, [CalledProcessError(1, "oc", stderr=_DNS_ERROR)], deadline=105)
+    with pytest.raises(CalledProcessError):
+        poll()
 
 
 def test_copy_pod_mounts_results_and_pins_benchmark_node():

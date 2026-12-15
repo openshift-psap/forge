@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import subprocess
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -15,6 +16,14 @@ from projects.core.dsl.utils.k8s import oc, oc_apply, oc_get_json
 logger = logging.getLogger(__name__)
 DEFAULT_IMAGE = "quay.io/rh-ee-thibrahi/aiperf:0.12.0"
 POLL_SECONDS = 10
+MAX_POLL_RETRIES = 5
+TRANSIENT_POLL_ERRORS = (
+    "server misbehaving",
+    "temporary failure in name resolution",
+    "i/o timeout",
+    "tls handshake timeout",
+    "connection reset by peer",
+)
 SUMMARY_FILE = "profile_export_aiperf.json"
 RUN_LOG = "/results/run/logs/aiperf.log"
 COPY_POD_READY_TIMEOUT_SECONDS = 120
@@ -427,7 +436,34 @@ def create_resources(args, ctx):
 @task
 def wait_for_completion(args, ctx):
     """Wait for the AI Perf Job to succeed or fail."""
-    job = oc_get_json("job", name=args.name, namespace=args.namespace)
+    try:
+        job = oc_get_json("job", name=args.name, namespace=args.namespace)
+    except subprocess.CalledProcessError as exc:
+        stderr = exc.stderr or ""
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode(errors="replace")
+        # Ignore discovery warnings preceding the final oc error.
+        error = stderr.rstrip().lower()
+        reason = next((msg for msg in TRANSIENT_POLL_ERRORS if error.endswith(msg)), None)
+        retries = getattr(ctx, "poll_retries", 0)
+        if (
+            not reason
+            or retries >= MAX_POLL_RETRIES
+            or time.monotonic() + POLL_SECONDS >= ctx.wait_deadline
+        ):
+            raise
+        ctx.poll_retries = retries + 1
+        logger.warning(
+            "Error polling AI Perf Job %s: %s; retry %d/%d in %ds",
+            args.name,
+            reason,
+            ctx.poll_retries,
+            MAX_POLL_RETRIES,
+            POLL_SECONDS,
+        )
+        return False
+
+    ctx.poll_retries = 0
     status = job.get("status", {})
     if status.get("succeeded", 0) >= 1:
         return f"AI Perf Job {args.name} completed"
