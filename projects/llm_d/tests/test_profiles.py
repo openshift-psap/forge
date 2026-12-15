@@ -163,8 +163,9 @@ def test_smoke_presets_inherit_deployment_modes(preset: str, expected_deployment
     core_config.project.apply_preset(preset)
     assert runtime_config.get_deployment_profile_name() == expected_deployment
     assert runtime_config.get_model_name() == "Qwen/Qwen3-0.6B"
-    # All smoke presets inherit smoke-base which sets runtime.benchmark_key: short
-    assert runtime_config.get_benchmark_config() is not None
+    benchmark = runtime_config.get_benchmark_config()
+    assert benchmark["benchconf"] == "psap-inference/smoke"
+    assert benchmark["burnin_enabled"] is False
 
 
 def test_smoke_dashboard_csv_preset_enables_dry_run_sync_and_test_vault(
@@ -1029,12 +1030,64 @@ def test_smoke_preset_benchmark_behavior() -> None:
     _init_project_config()
 
     core_config.project.apply_preset("smoke")
-    # The smoke preset enables the short benchmark
-    assert runtime_config.get_benchmark_keys() == ["short"]
+    assert runtime_config.get_benchmark_keys() == ["smoke"]
 
     run_spec = runtime_config.get_run_specs()[0]
     with runtime_config.activate_run_spec(run_spec):
         assert runtime_config.get_benchmark_job_name() == "guidellm-benchmark"
+
+
+@pytest.mark.parametrize("benchmark_key", ["short", "concurrent-1k-1k"])
+def test_burnin_uses_workload_data_by_default(
+    benchmark_key: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _init_project_config()
+    core_config.project.set_config("runtime.benchmark_key", benchmark_key)
+    source = tmp_path / "benchconf.yaml"
+    data = [{"kind": "synthetic_text", "prompt_tokens": 1000}]
+    source.write_text(yaml.safe_dump({"spec": {"data": data, "profile": {"streams": 4}}}))
+    monkeypatch.setattr(test_phase.benchconf_lib, "maybe_install_custom_version", lambda: None)
+    monkeypatch.setattr(test_phase.benchconf_lib, "resolve_config_path", lambda ref: source)
+    monkeypatch.setattr(test_phase.profiler_phase, "workload_completed", lambda: False)
+    calls = []
+    monkeypatch.setattr(
+        test_phase.run_guidellm_benchmark_command, "run", lambda **kw: calls.append(kw)
+    )
+
+    test_phase._run_burnin_if_enabled(endpoint_url="https://example.test/llm-d")
+
+    (burnin_run,) = calls
+    assert "--profile=kind=concurrent,streams=200" in burnin_run["guidellm_args"]
+    assert "--constraint=kind=max_duration,seconds=60" in burnin_run["guidellm_args"]
+    assert burnin_run["skip_from_postprocessing"]
+    if benchmark_key == "short":
+        assert burnin_run["config_path"] is None
+        assert (
+            "--data=kind=synthetic_text,prompt_tokens=256,output_tokens=128"
+            in burnin_run["guidellm_args"]
+        )
+    else:
+        assert yaml.safe_load(burnin_run["config_path"].read_text()) == {"spec": {"data": data}}
+
+
+@pytest.mark.parametrize(
+    ("benchmark_key", "enabled"), [("smoke", True), (None, True), ("short", False)]
+)
+def test_burnin_skips_smoke_and_disabled_runs(
+    benchmark_key: str | None, enabled: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _init_project_config()
+    core_config.project.set_config("runtime.benchmark_key", benchmark_key)
+    core_config.project.set_config("burnin.enabled", enabled)
+    monkeypatch.setattr(test_phase.profiler_phase, "workload_completed", lambda: False)
+    calls = []
+    monkeypatch.setattr(
+        test_phase.run_guidellm_benchmark_command, "run", lambda **kw: calls.append(kw)
+    )
+
+    test_phase._run_burnin_if_enabled(endpoint_url="https://example.test/llm-d")
+
+    assert calls == []
 
 
 @pytest.mark.parametrize(

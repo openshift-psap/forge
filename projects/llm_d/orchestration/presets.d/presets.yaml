@@ -12,7 +12,7 @@ deployment-distributed-default:
 smoke-base:
   runtime.model_name: Qwen/Qwen3-0.6B
   runtime.smoke_request_key: default
-  runtime.benchmark_key: short
+  runtime.benchmark_key: smoke
 
 smoke:
   extends:
@@ -45,6 +45,15 @@ smoke-dashboard-csv:
     - smoke
   caliper.postprocess.csv_dashboard.enabled: true
   caliper.postprocess.csv_dashboard.dry_run: true
+
+gemma-nightly:
+  extends:
+    - gemma-4-26b-fp8
+  runtime.deployment_profile: default-3.6GA
+  runtime.model_topology:
+    replicas: 2
+    tensor_parallelism: 1
+  runtime.benchmark_key: nightly-llm-d
 
 benchmark-short:
   extends:
