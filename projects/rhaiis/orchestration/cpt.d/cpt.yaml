@@ -872,8 +872,8 @@ cpt-rhaiis-3.7-b200:
     gpt-oss-120b/tp1:
       rhaiis.engines.vllm.args.tensor-parallel-size: 1
       benchmarks.guidellm.args.request_type: /v1/completions
-    nemotron3-5-super-vl-120b-fp8/tp2:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 2
+    nemotron3-5-super-vl-120b-nvfp4/tp1:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
       rhaiis.engines.vllm.args.enable-expert-parallel: true
       rhaiis.engines.vllm.args.enable-prefix-caching: true
       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
@@ -929,7 +929,7 @@ cpt-rhaiis-3.7-b200:
     qwen3-8-flash-next-fp8/tp4:
       rhaiis.engines.vllm.args.tensor-parallel-size: 4
       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
-      rhaiis.engines.vllm.args.attention-config.indexer_kv_dtype: fp8
+      rhaiis.engines.vllm.args.attention-config: '{"indexer_kv_dtype":"fp8"}'
       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
       rhaiis.engines.vllm.args.tool-call-parser: qwen3_coder
       rhaiis.engines.vllm.args.reasoning-parser: qwen3
@@ -964,8 +964,8 @@ cpt-rhaiis-3.7-rust-b200:
     gpt-oss-120b/tp1:
       rhaiis.engines.vllm.args.tensor-parallel-size: 1
       benchmarks.guidellm.args.request_type: /v1/completions
-    nemotron3-5-super-vl-120b-fp8/tp2:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 2
+    nemotron3-5-super-vl-120b-nvfp4/tp1:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
       rhaiis.engines.vllm.args.enable-expert-parallel: true
       rhaiis.engines.vllm.args.enable-prefix-caching: true
       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
@@ -1021,7 +1021,7 @@ cpt-rhaiis-3.7-rust-b200:
     qwen3-8-flash-next-fp8/tp4:
       rhaiis.engines.vllm.args.tensor-parallel-size: 4
       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
-      rhaiis.engines.vllm.args.attention-config.indexer_kv_dtype: fp8
+      rhaiis.engines.vllm.args.attention-config: '{"indexer_kv_dtype":"fp8"}'
       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
       rhaiis.engines.vllm.args.tool-call-parser: qwen3_coder
       rhaiis.engines.vllm.args.reasoning-parser: qwen3
@@ -1162,6 +1162,7 @@ cpt-rhaiis-3.7-rust-mi355x:
       rhaiis.engines.vllm.args.reasoning-parser: qwen3
     qwen3-8-2-4t-mxfp4/tp8:
       rhaiis.deploy.ready_timeout: 4800
+      rhaiis.env_vars.VLLM_ENGINE_READY_TIMEOUT_S: 4800
       rhaiis.engines.vllm.args.reasoning-parser: qwen3
       rhaiis.engines.vllm.args.tool-call-parser: qwen3_coder
       rhaiis.engines.vllm.args.tensor-parallel-size: 8
