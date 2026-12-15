@@ -181,7 +181,27 @@ class _FakeOcResult:
     stderr = ""
 
 
-def test_cleanup_toolbox_keeps_deployment_when_requested(monkeypatch):
+def _toolbox_args(tmp_path, *, delete_inference_service: bool = True):
+    """Args for the cleanup toolbox tasks, as execute_tasks would build them.
+
+    The tasks are called directly (not through the run() entrypoint): the
+    entrypoint resolves tasks through the DSL ScriptManager, whose registry
+    does not survive a full pytest session (core tests reset it).
+    """
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        namespace="test-ns",
+        inference_service_name="llm-d-simple-tp1-x1",
+        smoke_pod_name="smoke-pod",
+        benchmark_job_name="guidellm-benchmark",
+        cleanup_all_llm_d_resources=False,
+        delete_inference_service=delete_inference_service,
+        artifact_dir=tmp_path,
+    )
+
+
+def test_cleanup_toolbox_keeps_deployment_when_requested(monkeypatch, tmp_path):
     """delete_inference_service=False keeps the LLMISVC, workloads and pods,
     while the per-run_spec resources (smoke pod, benchmark job) are still
     cleaned up."""
@@ -194,13 +214,14 @@ def test_cleanup_toolbox_keeps_deployment_when_requested(monkeypatch):
     monkeypatch.setattr(cleanup_toolbox, "oc", fake_oc)
     monkeypatch.setattr(cleanup_toolbox.shell, "run", lambda *args, **kwargs: _FakeOcResult())
 
-    cleanup_toolbox.run(
-        namespace="test-ns",
-        inference_service_name="llm-d-simple-tp1-x1",
-        smoke_pod_name="smoke-pod",
-        benchmark_job_name="guidellm-benchmark",
-        delete_inference_service=False,
-    )
+    args = _toolbox_args(tmp_path, delete_inference_service=False)
+    ctx = type("Ctx", (), {"benchmark_name": "guidellm-benchmark"})()
+
+    assert "Keeping" in cleanup_toolbox.delete_inference_service(args, ctx)
+    assert "Keeping" in cleanup_toolbox.delete_workloads(args, ctx)
+    assert "Keeping" in cleanup_toolbox.wait_for_workload_pods_deletion(args, ctx)
+    cleanup_toolbox.delete_smoke_test_pod(args, ctx)
+    cleanup_toolbox.delete_benchmark_resources(args, ctx)
 
     joined = "\n".join(oc_calls)
     # The deployment-scoped resources are kept.
@@ -211,7 +232,7 @@ def test_cleanup_toolbox_keeps_deployment_when_requested(monkeypatch):
     assert "job,pvc guidellm-benchmark" in joined
 
 
-def test_cleanup_toolbox_deletes_deployment_by_default(monkeypatch):
+def test_cleanup_toolbox_deletes_deployment_by_default(monkeypatch, tmp_path):
     oc_calls = []
 
     def fake_oc(*args, **kwargs):
@@ -219,23 +240,19 @@ def test_cleanup_toolbox_deletes_deployment_by_default(monkeypatch):
         return _FakeOcResult()
 
     monkeypatch.setattr(cleanup_toolbox, "oc", fake_oc)
-
-    def fake_shell_run(*args, **kwargs):
-        # wait_for_workload_pods_deletion polls until the pods are gone.
-        return _FakeOcResult()
-
-    monkeypatch.setattr(cleanup_toolbox.shell, "run", fake_shell_run)
+    monkeypatch.setattr(cleanup_toolbox.shell, "run", lambda *args, **kwargs: _FakeOcResult())
     monkeypatch.setattr(cleanup_toolbox, "_llm_d_pods_gone", lambda namespace, name: True)
 
-    cleanup_toolbox.run(
-        namespace="test-ns",
-        inference_service_name="llm-d-simple-tp1-x1",
-        smoke_pod_name="smoke-pod",
-        benchmark_job_name="guidellm-benchmark",
-    )
+    args = _toolbox_args(tmp_path)
+    ctx = type("Ctx", (), {"benchmark_name": "guidellm-benchmark"})()
+
+    assert "Deleted" in cleanup_toolbox.delete_inference_service(args, ctx)
+    cleanup_toolbox.delete_workloads(args, ctx)
+    cleanup_toolbox.wait_for_workload_pods_deletion(args, ctx)
 
     joined = "\n".join(oc_calls)
     assert "delete llminferenceservice llm-d-simple-tp1-x1" in joined
+    assert "workload.kueue.x-k8s.io" in joined
 
 
 def test_cleanup_wrapper_passes_keep_deployment_to_the_toolbox(monkeypatch):
