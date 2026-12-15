@@ -374,8 +374,17 @@ class WrapperTests(unittest.TestCase):
         self.assertNotIn("ssh-ed25519 AAAADUMMY", artifact)
         self.assertNotIn('"auth":"test-credential"', artifact)
         scripts_dir = artifact_path.parent.parent / "scripts"
+        marker = scripts_dir / ".caliper_censoring"
         self.assertEqual(
-            {script.name: script.read_bytes() for script in scripts_dir.iterdir()},
+            yaml.safe_load(marker.read_text()),
+            {"safe_files": ["credentials-commands.sh", "credentials-ref.yaml"]},
+        )
+        self.assertEqual(
+            {
+                script.name: script.read_bytes()
+                for script in scripts_dir.iterdir()
+                if script != marker
+            },
             {script.name: script.read_bytes() for script in (self.state / "release").iterdir()},
         )
         commit = self.settings["release"]["commit"]
@@ -407,7 +416,10 @@ class WrapperTests(unittest.TestCase):
             patch.object(ci.vault, "_vault_manager", None),
             patch.object(ci.vault, "_strict_validation_enabled", True),
         ):
-            self.assertEqual(ci.destroy_cluster(), 0)
+            self.assertEqual(
+                ci.destroy_cluster(),
+                (0, ci.ci_lib.ExitCategory.SUCCESS, "IBMCloud cluster successfully destroyed"),
+            )
         self.assertEqual(self.calls[-1][0], "destroy")
         self.assertTrue((self.state / "destroy.succeeded").is_file())
 
@@ -769,7 +781,7 @@ class WrapperTests(unittest.TestCase):
         from projects.ibmcloud_cluster.orchestration import ci
 
         with patch.object(env, "FORGE_SHARED_DIR", None), patch.object(ci.vault, "init") as init:
-            ci.validate_spec({"pipeline": "forge-ibmcloud-create-destroy", "clusterless": True})
+            ci.validate_spec({"pipeline": "forge-cloud-cluster", "clusterless": True})
             with self.assertRaisesRegex(ValueError, "shared pipeline workspace"):
                 ci.create_cluster()
         init.assert_not_called()
@@ -788,6 +800,7 @@ class WrapperTests(unittest.TestCase):
         overrides.write_text(
             yaml.safe_dump(
                 {
+                    "ci_job.cluster": "ibmcloud",
                     "ibmcloud.base_domain": "example.com",
                     "ibmcloud.resource_group": "test",
                     "ibmcloud.release.image": self.settings["release"]["image"],
@@ -808,8 +821,11 @@ class WrapperTests(unittest.TestCase):
             ),
             patch.object(ci, "capture_cluster_state", wraps=ci.capture_cluster_state) as capture,
         ):
-            config.init(Path(ci.__file__).parent, apply_cluster_config=False)
-            self.assertEqual(ci.create_cluster(), 0)
+            config.init(Path(ci.__file__).parent)
+            self.assertEqual(
+                ci.create_cluster(),
+                (0, ci.ci_lib.ExitCategory.SUCCESS, "IBMCloud cluster successfully created"),
+            )
             capture.assert_called_once_with()
             generated = yaml.safe_load((self.state / "shared/install-config.yaml").read_text())
             self.assertEqual(
@@ -825,7 +841,10 @@ class WrapperTests(unittest.TestCase):
             self.assertEqual(json.loads(artifact_path.read_text()), {"resourceGroupName": "test"})
             # Teardown must not depend on the current project configuration.
             config.project = None
-            self.assertEqual(ci.destroy_cluster(), 0)
+            self.assertEqual(
+                ci.destroy_cluster(),
+                (0, ci.ci_lib.ExitCategory.SUCCESS, "IBMCloud cluster successfully destroyed"),
+            )
             self.assertFalse((self.state / "install/installer/metadata.json").exists())
             self.assertEqual(json.loads(artifact_path.read_text()), {"resourceGroupName": "test"})
         self.assertEqual(
@@ -932,7 +951,10 @@ class WrapperTests(unittest.TestCase):
                 side_effect=AssertionError("Cloud teardown must not repeat"),
             ),
         ):
-            self.assertEqual(ci.destroy_cluster(), 0)
+            self.assertEqual(
+                ci.destroy_cluster(),
+                (0, ci.ci_lib.ExitCategory.SUCCESS, "IBMCloud cluster successfully destroyed"),
+            )
         self.assertEqual([name for name, _ in self.calls].count("destroy"), 1)
         self.assertFalse(remaining.exists())
         self.assertEqual({p.name for p in self.state.iterdir() if p.is_dir()}, {"release"})

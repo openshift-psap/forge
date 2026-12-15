@@ -108,6 +108,19 @@ class TestMatchesSensitiveFilename:
     def test_credential_in_name(self):
         assert matches_sensitive_filename("credential_store.json")
 
+    def test_safe_files_are_exact_and_directory_local(self, tmp_path):
+        marker = tmp_path / ".caliper_censoring"
+        marker.write_text("safe_files:\n- credentials.sh\n- private.key\n")
+        assert not matches_sensitive_filename(str(tmp_path / "credentials.sh"))
+        assert matches_sensitive_filename(str(tmp_path / "credentials.sh.bak"))
+        assert matches_sensitive_filename(str(tmp_path / "subdir/credentials.sh"))
+        assert matches_sensitive_filename(str(tmp_path / "private.key"))
+
+    def test_invalid_rules_keep_filename_protection(self, tmp_path):
+        for rules in ("safe_files: [", "safe_files: credentials.sh", "[]"):
+            (tmp_path / ".caliper_censoring").write_text(rules)
+            assert matches_sensitive_filename(str(tmp_path / "credentials.sh"))
+
     def test_password_in_name(self):
         assert matches_sensitive_filename("password_file.txt")
 
@@ -155,6 +168,9 @@ class TestKeywordPatterns:
 
     def test_password_colon(self):
         assert self._matches_any_pattern("password: my_password")
+
+    def test_password_redaction_sed_expression_is_not_a_secret(self):
+        assert not self._matches_any_pattern("s/password: .*/password: REDACTED/;")
 
     def test_api_key_pattern(self):
         assert self._matches_any_pattern("api_key=abc123xyz")
@@ -445,6 +461,17 @@ class TestSanitizeFileContent:
         assert "[REDACTED]" in content
         # Other content should be preserved
         assert "other_line" in content
+
+    def test_safe_file_still_scans_patterns_and_vault_values(self, tmp_path):
+        (tmp_path / ".caliper_censoring").write_text("safe_files:\n- credentials.sh\n")
+        script = tmp_path / "credentials.sh"
+        script.write_text("echo ok\npassword=hunter2\necho supersecrettoken123\n")
+        censor = ArtifactCensor(vault_secrets={"supersecrettoken123"})
+        censor._sanitize_file_content(script)
+        content = script.read_text()
+        assert "echo ok" in content
+        assert "hunter2" not in content
+        assert "supersecrettoken123" not in content
 
     def test_sensitive_filename_is_sanitized(self, tmp_path):
         f = tmp_path / "secret_config.yaml"

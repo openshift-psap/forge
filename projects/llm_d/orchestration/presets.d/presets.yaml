@@ -29,6 +29,17 @@ smoke-default-scheduler:
     - smoke-base
     - deployment-distributed-default
 
+smoke-sim:
+  extends:
+    - smoke-base
+  runtime.deployment_profile: sim-x2
+  platform.cluster.skip_gpu_readiness: true
+  model_cache.enabled: false
+  caliper.postprocess.kpi.enabled: false
+  caliper.postprocess.s3.import.enabled: false
+  caliper.postprocess.s3.export.enabled: false
+  caliper.postprocess.analyze.enabled: false
+
 smoke-dashboard-csv:
   extends:
     - smoke
