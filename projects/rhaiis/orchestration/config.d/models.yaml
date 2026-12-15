@@ -382,14 +382,12 @@ qwen3-8-2-4t-fp8:
   hf_model_id: RedHatAI/Qwen3.8-2.4T-A95B-FP8
   vllm_args:
     tensor-parallel-size: 8
-    reasoning-parser: qwen3
 
 qwen3-8-2-4t-mxfp4:
   name: Qwen3.8-2.4T-A95B-MXFP4
   hf_model_id: Inferact/Qwen3.8-2.4T-A95B-MXFP4
   vllm_args:
     tensor-parallel-size: 8
-    reasoning-parser: qwen3
 
 # GPT-OSS
 gpt-oss-120b:
