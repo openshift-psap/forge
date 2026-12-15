@@ -9,6 +9,7 @@ from pathlib import Path
 
 import yaml
 
+from projects.core.dsl.utils import write_yaml
 from projects.core.library import env
 from projects.core.library.fournos_status import patch_fjob_relevant_deployments
 from projects.core.library.postprocess import create_test_metadata, run_and_postprocess
@@ -50,10 +51,13 @@ def _postprocess_enabled() -> bool:
 
 def _load_workloads(workload_keys: list[str]) -> dict[str, dict]:
     workloads = {key: runtime_config.get_workload(key) for key in workload_keys}
-    benchconf_keys = [key for key in workload_keys if workloads[key].get("benchconf")]
+    benchconf_keys = [key for key, workload in workloads.items() if workload.get("benchconf")]
     if not benchconf_keys:
         return workloads
-    if not benchconf_lib._is_enabled():
+
+    from projects.core.library import config
+
+    if not config.project.get_config("benchconf.enabled"):
         raise RuntimeError(
             f"Workload {benchconf_keys[0]} references BenchConf but benchconf is disabled"
         )
@@ -81,18 +85,34 @@ def _load_workloads(workload_keys: list[str]) -> dict[str, dict]:
 
         # shortcut: RHAIIS regression profiles use concurrent streams and max_duration.
         rates = [benchmark["profile.streams"] for benchmark in benchconf_config["benchmarks"]]
-        max_seconds = next(
+        duration_constraint = next(
             (
-                constraint["seconds"]
+                constraint
                 for constraint in benchconf_config["spec"]["constraints"]
                 if constraint["kind"] == "max_duration"
             ),
             None,
         )
-        if not rates or max_seconds is None:
+        if not rates or duration_constraint is None or duration_constraint.get("seconds") is None:
             raise ValueError(f"Missing streams or max_duration in {ref}")
+
+        override_rates = workload.get("rates")
+        override_max_seconds = workload.get("max_seconds")
+        if override_rates is not None:
+            rates = override_rates
+            benchconf_config["benchmarks"] = [{"profile.streams": rate} for rate in rates]
+        if override_max_seconds is not None:
+            duration_constraint["seconds"] = override_max_seconds
+        if override_rates is not None or override_max_seconds is not None:
+            # GuideLLM runs the scenario's benchmark matrix, including for a single rate.
+            path = env.ARTIFACT_DIR / f"guidellm-config-{key}.yaml"
+            write_yaml(path, benchconf_config)
+
         workload.update(
-            data=",".join(parts), rates=rates, max_seconds=max_seconds, config_path=path
+            data=",".join(parts),
+            rates=rates,
+            max_seconds=duration_constraint["seconds"],
+            config_path=path,
         )
     return workloads
 
