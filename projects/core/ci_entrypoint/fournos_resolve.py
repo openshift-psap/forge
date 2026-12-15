@@ -145,6 +145,7 @@ def _execute_fournos_resolve(
     vault_functions: list[Callable[[], list[str]]],
     hardware_resolver_func: Callable[[dict], dict] | None = None,
     spec_resolver_func: Callable[[dict], None] | None = None,
+    spec_vault_list_func: Callable[[dict], list[str]] | None = None,
     dry_run: bool = False,
 ) -> int:
     """
@@ -194,6 +195,8 @@ def _execute_fournos_resolve(
             logger.info(f"Vault function {i + 1} returned {len(func_vaults)} vaults: {func_vaults}")
             all_vaults.extend(func_vaults)
 
+        if spec_vault_list_func:
+            all_vaults.extend(spec_vault_list_func(fjob_obj["spec"]))
         vaults = list(dict.fromkeys(all_vaults))
         logger.info(f"Combined vault list ({len(vaults)} unique vaults): {vaults}")
     except Exception as e:
@@ -265,6 +268,7 @@ def create_fournos_resolve_entrypoint(
     vault_list_funcs: list[Callable[[], list[str]]] | None = None,
     hardware_resolver_func: Callable[[dict], dict] | None = None,
     spec_resolver_func: Callable[[dict], None] | None = None,
+    spec_vault_list_func: Callable[[dict], list[str]] | None = None,
 ):
     """
     Create a FournosJob resolve command with the given vault list and hardware resolver functions.
@@ -272,6 +276,7 @@ def create_fournos_resolve_entrypoint(
     Args:
         vault_list_func: Function that returns a list of vault names (deprecated, use vault_list_funcs)
         vault_list_funcs: List of functions that each return a list of vault names
+        spec_vault_list_func: Resolve vault names using the fetched FournosJob spec.
         hardware_resolver_func: Optional function that takes spec.hardware dict and returns updated hardware dict
 
     Returns:
@@ -284,8 +289,10 @@ def create_fournos_resolve_entrypoint(
         vault_functions = [vault_list_func]
     elif vault_list_funcs is not None:
         vault_functions = vault_list_funcs
+    elif spec_vault_list_func is not None:
+        vault_functions = []
     else:
-        raise ValueError("Must specify either vault_list_func or vault_list_funcs")
+        raise ValueError("Must specify a vault list function")
 
     @click.command("resolve-fournos-config")
     @click.option(
@@ -317,6 +324,7 @@ def create_fournos_resolve_entrypoint(
             vault_functions=vault_functions,
             hardware_resolver_func=hardware_resolver_func,
             spec_resolver_func=spec_resolver_func,
+            spec_vault_list_func=spec_vault_list_func,
             dry_run=dry_run,
         )
 
