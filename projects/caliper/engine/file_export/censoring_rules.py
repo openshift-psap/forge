@@ -7,8 +7,13 @@ in artifacts before upload.
 
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
+
+import yaml
+
+logger = logging.getLogger(__name__)
 
 # Header-presence markers, e.g. in load-test request logs:
 #   "auth_headers":"Authorization=absent X-Api-Key=present"
@@ -21,8 +26,8 @@ _HEADER_PRESENCE_MARKER = r"(?!['\"]?(?:absent|present)\b)"
 # These are compiled regex patterns that match common sensitive data patterns
 KEYWORD_PATTERNS = [
     # Password patterns - exclude function calls, env lookups, already redacted content
-    r"password\s*[:=]\s*(?!get_|os\.|env\.|<|>|\[|''|\"\"|\$)['\"]?[^'\"\s<>\[\]()]{3,}",
-    r"passwd\s*[:=]\s*(?!get_|os\.|env\.|<|>|\[|''|\"\"|\$)['\"]?[^'\"\s<>\[\]()]{3,}",
+    r"password\s*[:=]\s*(?!get_|os\.|env\.|<|>|\[|''|\"\"|\$|\.\*|redacted)['\"]?[^'\"\s<>\[\]()]{3,}",
+    r"passwd\s*[:=]\s*(?!get_|os\.|env\.|<|>|\[|''|\"\"|\$|\.\*|redacted)['\"]?[^'\"\s<>\[\]()]{3,}",
     # API key patterns - improved to exclude function calls and already redacted content
     r"api[_-]?key\s*[:=]\s*(?!get_|os\.|env\.|<|>|\[|''|\"\"|\$)"
     + _HEADER_PRESENCE_MARKER
@@ -191,8 +196,21 @@ def matches_sensitive_filename(filename: str) -> bool:
     Returns:
         bool: True if the filename indicates a sensitive file
     """
-    basename = Path(filename).name
-    if any(pattern.match(basename) for pattern in _COMPILED_BASENAME_PATTERNS):
+    if any(pattern.match(filename) for pattern in _COMPILED_PATH_PATTERNS):
         return True
 
-    return any(pattern.match(filename) for pattern in _COMPILED_PATH_PATTERNS)
+    path = Path(filename)
+    if not any(pattern.match(path.name) for pattern in _COMPILED_BASENAME_PATTERNS):
+        return False
+
+    # Local exceptions only relax the basename heuristic. Content scanning still runs.
+    marker = path.parent / ".caliper_censoring"
+    if marker.is_symlink() or not marker.is_file():
+        return True
+    try:
+        rules = yaml.safe_load(marker.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, yaml.YAMLError):
+        logger.warning("Cannot read censoring rules in %s, retaining filename protection", marker)
+        return True
+    safe_files = rules.get("safe_files") if isinstance(rules, dict) else None
+    return not (isinstance(safe_files, list) and path.name in safe_files)
