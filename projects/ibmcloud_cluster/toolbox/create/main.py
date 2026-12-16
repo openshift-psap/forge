@@ -83,6 +83,10 @@ def prepare_release_scripts(args, ctx):
             shutil.copyfile(release_dir / filename, scripts_dir / filename)
     shutil.copyfile(release_dir / "lease.sh", scripts_dir / "lease.sh")
 
+    (scripts_dir / ".caliper_censoring").write_text(
+        yaml.safe_dump({"safe_files": ["credentials-commands.sh", "credentials-ref.yaml"]})
+    )
+
     # The DSL publishes task context, so keep the environment limited to non-secret values.
     ctx.install_env = prepare_install_environment(
         ctx.settings, ctx.state_dir, ctx.vault_dir, args.job_name, job_owner=args.job_owner
