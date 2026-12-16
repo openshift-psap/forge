@@ -21,6 +21,10 @@ RESOURCE_REPORT_ID = "report_payload_resources"
 OVERHEAD_REPORT_ID = "report_overhead_analysis"
 AUTH_SATURATION_REPORT_ID = "report_auth_saturation"
 CLIFF_REPORT_ID = "report_500_cliff"
+# Registered by the guidellm plugin; intercepted here so the composed report
+# (guidellm + generic prometheus + praxis sections) is generated instead of
+# the guidellm-only one — the registry entry stays for discovery/listing.
+TEST_STATUS_REPORT_ID = "report_test_status"
 
 
 class AgPraxisPlugin(GuideLLMPlugin):
@@ -39,7 +43,7 @@ class AgPraxisPlugin(GuideLLMPlugin):
         PLOT_REGISTRY[OVERHEAD_REPORT_ID] = {
             "function": None,
             "type": "report",
-            "description": "Endpoint overhead analysis comparing svc, maas/ipp, and maas/praxis",
+            "description": "Endpoint overhead analysis comparing svc, maas/default, maas/ipp, and maas/praxis",
         }
         PLOT_REGISTRY[AUTH_SATURATION_REPORT_ID] = {
             "function": None,
@@ -68,12 +72,14 @@ class AgPraxisPlugin(GuideLLMPlugin):
             OVERHEAD_REPORT_ID,
             AUTH_SATURATION_REPORT_ID,
             CLIFF_REPORT_ID,
+            TEST_STATUS_REPORT_ID,
         }
         prom_requested = PROMETHEUS_REPORT_ID in wanted
         resource_requested = RESOURCE_REPORT_ID in wanted
         overhead_requested = OVERHEAD_REPORT_ID in wanted
         saturation_requested = AUTH_SATURATION_REPORT_ID in wanted
         cliff_requested = CLIFF_REPORT_ID in wanted
+        status_requested = TEST_STATUS_REPORT_ID in wanted
         parent_ids = [r for r in wanted if r not in our_ids] or None
 
         reports = super().visualize(
@@ -84,6 +90,23 @@ class AgPraxisPlugin(GuideLLMPlugin):
             visualize_config,
             plugin_settings=plugin_settings,
         )
+
+        if status_requested:
+            # The report number mirrors the parent's counter for the report-type
+            # entries dispatched before this one, so the NNN__ prefix stays stable
+            # whether or not the composed report replaces the guidellm-only one.
+            report_number = sum(
+                1
+                for r in wanted[: wanted.index(TEST_STATUS_REPORT_ID)]
+                if r not in our_ids and PLOT_REGISTRY.get(r, {}).get("type") == "report"
+            )
+            status_report = _generate_test_status_report(
+                model, output_dir, plugin_settings, report_number
+            )
+            if status_report:
+                reports.append(status_report)
+            else:
+                logger.info("No test status data found in test artifacts")
 
         if prom_requested:
             prom_reports = _generate_prometheus_reports(model, output_dir)
@@ -116,6 +139,41 @@ class AgPraxisPlugin(GuideLLMPlugin):
                 logger.info("No overhead analysis data found in test artifacts")
 
         return reports
+
+
+def _generate_test_status_report(
+    model: UnifiedRunModel,
+    output_dir: Path,
+    plugin_settings: dict[str, Any] | None,
+    report_number: int | None,
+) -> ReportFile | None:
+    """Generate the composed test status report (guidellm + prometheus + praxis)."""
+    from projects.ag_praxis.postprocess.ag_praxis.test_status import (
+        generate_composed_test_status_report,
+    )
+
+    try:
+        report_path = generate_composed_test_status_report(
+            model, output_dir, plugin_settings, report_number=report_number
+        )
+    except ValueError:
+        # Configuration error (eg an unknown test_status_thresholds key):
+        # fail loudly instead of degrading to "no report generated".
+        raise
+    except Exception:
+        logger.exception("Failed to generate test status report")
+        return None
+
+    if not report_path:
+        return None
+
+    rel_path = str(Path(report_path).relative_to(output_dir))
+    return ReportFile(
+        source="guidellm",
+        scope="global",
+        title="Test Status Report",
+        path=rel_path,
+    )
 
 
 def _generate_auth_saturation_reports(model: UnifiedRunModel, output_dir: Path) -> list[ReportFile]:

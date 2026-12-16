@@ -39,10 +39,9 @@ AUTH_SERVICE_TIMEOUT = "AUTH_SERVICE_TIMEOUT"
 # restart. The Gateway owns the EnvoyFilter, so touching it is the trigger.
 RECONCILE_TRIGGER_ANNOTATION = "praxis.forge/auth-timeout-reconcile"
 
-# PodMonitors making otherwise-unscraped metrics visible to the system
+# PodMonitor making otherwise-unscraped gateway metrics visible to the system
 # Prometheus (openshift-ingress is a platform namespace: the system Prometheus
 # takes every PodMonitor there, UWM excludes it — see apply_podmonitors).
-PODMONITOR_NAME = "praxis-extproc-payload"
 GATEWAY_PODMONITOR_NAME = "praxis-gateway-envoy"
 
 
@@ -58,7 +57,7 @@ def _deployment_env_entry(deployment: dict, name: str):
     return None
 
 
-def _find_kuadrant_operator(namespace):
+def find_kuadrant_operator(namespace):
     """The kuadrant operator Deployment manifest (a dict).
 
     The strongest signal is a container already defining AUTH_SERVICE_TIMEOUT;
@@ -102,7 +101,7 @@ def _find_kuadrant_operator(namespace):
     )
 
 
-def _find_operator_subscription(deployment: dict) -> dict:
+def find_operator_subscription(deployment: dict) -> dict:
     """The OLM Subscription governing the operator deployment, as a dict.
 
     The Deployment is OLM-reconciled: patching its env directly would be
@@ -221,7 +220,6 @@ def run(
     gateway_name: str = "maas-default-gateway",
     payload_processing_config: dict | None = None,
     extproc_max_requests: int | None = None,
-    identity_metrics: bool | None = None,
     auth_timeout: str | None = None,
 ):
     """Activate or deactivate praxis payload processing on a MaasTenantConfig.
@@ -240,6 +238,14 @@ def run(
     (istio-proxy port 15020) — both visible through thanos-querier; they are
     verified (verify_podmonitors) and removed on deactivation.
 
+    The identity-metrics and auth-caching knobs (platform.praxis.identity_metrics,
+    auth_cache_ttl, auth_evaluator_cache_size) are deliberately NOT applied here:
+    model registration, which the orchestration runs right after activation,
+    rewrites the gateway AuthPolicy within a second and would revert them before
+    the benchmark. They are enforced by their own toolbox commands
+    (ensure_identity_metrics, ensure_auth_caching), invoked by the orchestration
+    after model registration -- right before the test.
+
     Args:
         activate: True to enable praxis, False to disable.
         tenant_namespace: Namespace of the MaasTenantConfig resource.
@@ -257,15 +263,6 @@ def run(
             ext_proc calls the gateway sheds requests with an empty HTTP 500 before auth.
             Valid range 1-1024. The effective limits are verified against the gateway's
             live Envoy config (see verify_extproc_limits).
-        identity_metrics: Value for the `metrics` field of the identity response filter
-            on the gateway AuthPolicy (maas-controller hardcodes true). False removes
-            authorino's per-request metric-label evaluation (~38% of its CPU per auth;
-            the labels feed usage metering that is broken on streamed /v1/responses
-            anyway). True restores it for metering-focused runs. None keeps the
-            controller default. Enforced after the hot-path waits, self-healing, by
-            ensure_identity_metrics (see its docstring for why enforcing earlier is
-            reverted), and re-enforced after model registration by the orchestration
-            (the toolbox command ensure_identity_metrics).
         auth_timeout: Timeout of the kuadrant wasm shim's auth-service hop to
             authorino, in Envoy duration format (e.g. "200ms", "2s", "1m"). RHCL
             configures the shim with a 200ms default and failureMode deny
@@ -440,13 +437,10 @@ def set_extproc_max_requests(args, ctx):
 
 @task
 def apply_podmonitors(args, ctx):
-    """Create the PodMonitors that expose the payload and gateway metrics.
+    """Create the PodMonitor that exposes the gateway Envoy metrics.
 
-    Two monitors, both in the ingress namespace:
+    One monitor, in the ingress namespace:
 
-    - praxis-extproc-payload: the payload-pre-processing/payload-processing
-      pods (odh-praxis-extproc) serve the praxis_extproc_* metrics on
-      container port 9090 ("metrics"), and nothing scrapes them.
     - praxis-gateway-envoy: the gateway pods' istio-proxy serves its merged
       stats on container port 15020 ("metrics", /stats/prometheus) — Envoy
       stats (what Istio's stats_matcher lets through), istio_agent_* and the
@@ -455,16 +449,23 @@ def apply_podmonitors(args, ctx):
       maas-default-gateway-metrics PodMonitor scrapes the same port but only
       the istio_* request families survive in Prometheus.
 
-    Both are picked up by the system Prometheus (prometheus-k8s):
+    It is picked up by the system Prometheus (prometheus-k8s):
     openshift-ingress is a platform namespace, so UWM cannot scrape it (it
     excludes openshift.io/cluster-monitoring-labeled namespaces) but the
     system Prometheus takes every PodMonitor there. The series then reach
-    thanos-querier, which is what the kube-burner capture groups
-    (config.d/prom.yaml: praxis_extproc, gateway_envoy) query.
+    thanos-querier, which is what the kube-burner capture group
+    (config.d/prom.yaml: gateway_envoy) queries.
 
-    Without them those captures silently return nothing --
+    Without it those captures silently return nothing --
     verify_podmonitors fails the run instead if the series never appear.
     Removed on deactivation by delete_podmonitors.
+
+    The former praxis-extproc-payload PodMonitor (payload pods' 9090
+    praxis_extproc_* metrics) was dropped: its endpoints were never scrapable
+    by the system Prometheus on OCP 4.21 (metrics_auth 401 on
+    payload-pre-processing, blank Content-Type rejected by Prometheus 3 on
+    payload-processing — Finding 6 of
+    orchestration/poc/maas-praxis-500-ext-proc-overflow.md).
     """
     if not args.activate:
         return "Skipped: praxis is being deactivated"
@@ -477,37 +478,125 @@ def apply_podmonitors(args, ctx):
     src_dir = args.artifact_dir / "src"
     src_dir.mkdir(parents=True, exist_ok=True)
 
-    applied = []
-    for template_name, context in (
-        ("payload-podmonitor.yaml.j2", {"namespace": args.ingress_namespace}),
-        (
-            "gateway-podmonitor.yaml.j2",
-            {"namespace": args.ingress_namespace, "gateway_name": args.gateway_name},
-        ),
-    ):
-        manifest = yaml.safe_load(render_template(template_name, context=context))
-        oc_apply(src_dir / template_name.removesuffix(".j2"), manifest)
-        applied.append(manifest["metadata"]["name"])
+    template_name = "gateway-podmonitor.yaml.j2"
+    manifest = yaml.safe_load(
+        render_template(
+            template_name,
+            context={
+                "namespace": args.ingress_namespace,
+                "gateway_name": args.gateway_name,
+            },
+        )
+    )
+    oc_apply(src_dir / template_name.removesuffix(".j2"), manifest)
 
-    return f"Applied PodMonitors {', '.join(applied)} in {args.ingress_namespace}"
+    return f"Applied PodMonitor {manifest['metadata']['name']} in {args.ingress_namespace}"
 
 
 @task
 def delete_podmonitors(args, ctx):
-    """Remove the payload and gateway PodMonitors when deactivating praxis."""
+    """Remove the gateway PodMonitor when deactivating praxis."""
     if args.activate:
-        return "Skipped: praxis is being activated (PodMonitors stay)"
+        return "Skipped: praxis is being activated (PodMonitor stays)"
 
-    for name in (PODMONITOR_NAME, GATEWAY_PODMONITOR_NAME):
-        oc(
-            "delete",
-            "podmonitor",
-            name,
-            "-n",
-            args.ingress_namespace,
-            "--ignore-not-found",
+    oc(
+        "delete",
+        "podmonitor",
+        GATEWAY_PODMONITOR_NAME,
+        "-n",
+        args.ingress_namespace,
+        "--ignore-not-found",
+    )
+    return f"Deleted PodMonitor {GATEWAY_PODMONITOR_NAME} from {args.ingress_namespace}"
+
+
+def apply_auth_timeout(
+    desired,
+    *,
+    kuadrant_namespace: str,
+    gateway_name: str,
+    ingress_namespace: str,
+):
+    """Set, replace or remove AUTH_SERVICE_TIMEOUT on the kuadrant operator's Subscription.
+
+    The mechanics of set_auth_timeout (and of ensure_maas_default's reset),
+    shared by both. Returns a result string, or (False, message) when a step
+    is still in flight -- the callers are @retry tasks that poll on it.
+    """
+    deployment = find_kuadrant_operator(kuadrant_namespace)
+    deploy_name = deployment["metadata"]["name"]
+
+    subscription = find_operator_subscription(deployment)
+    sub_ref = f"{subscription['metadata']['namespace']}/{subscription['metadata']['name']}"
+
+    env = (subscription.get("spec", {}).get("config") or {}).get("env") or []
+    sub_current = next(
+        (entry.get("value") for entry in env if entry.get("name") == AUTH_SERVICE_TIMEOUT), None
+    )
+
+    if sub_current == desired and desired is None:
+        return f"{AUTH_SERVICE_TIMEOUT} already unset on {sub_ref} (platform baseline in effect)"
+
+    patched = sub_current != desired
+    if patched:
+        _patch_subscription_auth_timeout(subscription, desired)
+
+    # Wait for OLM to propagate to the Deployment before firing the reconcile:
+    # the old operator pod would regenerate the EnvoyFilter with the old value.
+    # A removal waits for the Deployment to leave the overridden value -- it
+    # either disappears or reverts to the platform (CSV) baseline.
+    deployment = oc_get_json("deployment", name=deploy_name, namespace=kuadrant_namespace)
+    entry = _deployment_env_entry(deployment, AUTH_SERVICE_TIMEOUT)
+    effective = entry.get("value") if entry else None
+
+    if desired is not None:
+        propagated = effective == desired
+        detail = f"expected {desired!r}, the Deployment still shows {effective!r}"
+    else:
+        propagated = effective != sub_current
+        detail = f"the Deployment still shows the removed value {effective!r}"
+
+    if not propagated:
+        return False, (
+            f"OLM has not propagated {AUTH_SERVICE_TIMEOUT} to {deploy_name} yet: {detail}"
         )
-    return f"Deleted PodMonitors {PODMONITOR_NAME}, {GATEWAY_PODMONITOR_NAME} from {args.ingress_namespace}"
+
+    result = oc(
+        "rollout",
+        "status",
+        f"deployment/{deploy_name}",
+        "-n",
+        kuadrant_namespace,
+        "--timeout=300s",
+        check=False,
+    )
+    if result.returncode != 0:
+        return False, (
+            f"kuadrant operator rollout of {deploy_name} not finished: {result.stderr.strip()}"
+        )
+
+    # Trigger the kuadrant reconcile that regenerates the wasm-shim EnvoyFilter
+    # (also fired without a patch, to recover a stale EnvoyFilter from an
+    # earlier aborted run).
+    from datetime import UTC, datetime
+
+    oc(
+        "annotate",
+        "gateway",
+        gateway_name,
+        "-n",
+        ingress_namespace,
+        f"{RECONCILE_TRIGGER_ANNOTATION}={datetime.now(UTC).isoformat()}",
+        "--overwrite",
+    )
+
+    change = (
+        f"{sub_current or 'unset'} -> {desired or 'unset'}" if patched else f"already {desired}"
+    )
+    return (
+        f"{AUTH_SERVICE_TIMEOUT} {change} on Subscription {sub_ref}, operator rolled out, "
+        "gateway reconcile triggered"
+    )
 
 
 @retry(attempts=10, delay=20, backoff=1.0)
@@ -540,79 +629,11 @@ def set_auth_timeout(args, ctx):
     """
     desired = args.auth_timeout if args.activate else None
 
-    deployment = _find_kuadrant_operator(args.kuadrant_namespace)
-    deploy_name = deployment["metadata"]["name"]
-
-    subscription = _find_operator_subscription(deployment)
-    sub_ref = f"{subscription['metadata']['namespace']}/{subscription['metadata']['name']}"
-
-    env = (subscription.get("spec", {}).get("config") or {}).get("env") or []
-    sub_current = next(
-        (entry.get("value") for entry in env if entry.get("name") == AUTH_SERVICE_TIMEOUT), None
-    )
-
-    if sub_current == desired and desired is None:
-        return f"{AUTH_SERVICE_TIMEOUT} already unset on {sub_ref} (platform baseline in effect)"
-
-    patched = sub_current != desired
-    if patched:
-        _patch_subscription_auth_timeout(subscription, desired)
-
-    # Wait for OLM to propagate to the Deployment before firing the reconcile:
-    # the old operator pod would regenerate the EnvoyFilter with the old value.
-    # A removal waits for the Deployment to leave the overridden value -- it
-    # either disappears or reverts to the platform (CSV) baseline.
-    deployment = oc_get_json("deployment", name=deploy_name, namespace=args.kuadrant_namespace)
-    entry = _deployment_env_entry(deployment, AUTH_SERVICE_TIMEOUT)
-    effective = entry.get("value") if entry else None
-
-    if desired is not None:
-        propagated = effective == desired
-        detail = f"expected {desired!r}, the Deployment still shows {effective!r}"
-    else:
-        propagated = effective != sub_current
-        detail = f"the Deployment still shows the removed value {effective!r}"
-
-    if not propagated:
-        return False, (
-            f"OLM has not propagated {AUTH_SERVICE_TIMEOUT} to {deploy_name} yet: {detail}"
-        )
-
-    result = oc(
-        "rollout",
-        "status",
-        f"deployment/{deploy_name}",
-        "-n",
-        args.kuadrant_namespace,
-        "--timeout=300s",
-        check=False,
-    )
-    if result.returncode != 0:
-        return False, (
-            f"kuadrant operator rollout of {deploy_name} not finished: {result.stderr.strip()}"
-        )
-
-    # Trigger the kuadrant reconcile that regenerates the wasm-shim EnvoyFilter
-    # (also fired without a patch, to recover a stale EnvoyFilter from an
-    # earlier aborted run).
-    from datetime import UTC, datetime
-
-    oc(
-        "annotate",
-        "gateway",
-        args.gateway_name,
-        "-n",
-        args.ingress_namespace,
-        f"{RECONCILE_TRIGGER_ANNOTATION}={datetime.now(UTC).isoformat()}",
-        "--overwrite",
-    )
-
-    change = (
-        f"{sub_current or 'unset'} -> {desired or 'unset'}" if patched else f"already {desired}"
-    )
-    return (
-        f"{AUTH_SERVICE_TIMEOUT} {change} on Subscription {sub_ref}, operator rolled out, "
-        "gateway reconcile triggered"
+    return apply_auth_timeout(
+        desired,
+        kuadrant_namespace=args.kuadrant_namespace,
+        gateway_name=args.gateway_name,
+        ingress_namespace=args.ingress_namespace,
     )
 
 
@@ -816,47 +837,6 @@ def verify_extproc_limits(args, ctx):
 
 @retry(attempts=30, delay=10, backoff=1.0)
 @task
-def ensure_identity_metrics(args, ctx):
-    """Enforce the identity-metrics flag on the gateway AuthPolicy, self-healing.
-
-    maas-controller hardcodes `metrics: true` on the identity response filter
-    (with it on, authorino re-compiles and re-evaluates the filter's CEL label
-    expressions on every request: metricLabels, 72-88% of its CPU in pprof
-    profiles; turning it off cut authorino CPU per successful auth by ~38%) and
-    regenerates the whole AuthPolicy from its template when its platform
-    reconcile completes. Enforcing this late -- after wait_for_deployment_images
-    and the readiness waits -- is what makes the patch stick: the payload
-    deployment roll those waits observe is downstream of the AuthPolicy
-    rewrite, so once they pass, the ipp->praxis transition that toggle_annotation
-    started is done (observed 2026-12-01: a patch applied right after the
-    toggle was reverted ~4 minutes later, when the controller's platform
-    reconcile -- itself delayed by an IPP-writer termination -- regenerated the
-    policy).
-
-    The loop still re-applies the patch on every mismatch, so a later
-    maas-controller reconcile reverting the flag mid-verification is healed
-    instead of failing the run; model registration, which rewrites the policy
-    again, is covered by the orchestration re-invoking ensure_identity_metrics
-    after _register_maas_model. Fails the run only if the flag never takes
-    effect on both the AuthPolicy and the kuadrant-derived AuthConfigs, instead
-    of silently benchmarking with the expensive per-request metric-label
-    evaluation on.
-    """
-    if not args.activate or args.identity_metrics is None:
-        return "Skipped: no identity metrics to enforce"
-
-    from projects.ag_praxis.toolbox.ensure_identity_metrics.main import enforce_once
-
-    ok, message = enforce_once(
-        args.gateway_name, args.ingress_namespace, args.kuadrant_namespace, args.identity_metrics
-    )
-    if not ok:
-        return False, message
-    return message
-
-
-@retry(attempts=30, delay=10, backoff=1.0)
-@task
 def verify_auth_timeout(args, ctx):
     """Verify the effective auth-service timeout on the live gateway.
 
@@ -985,81 +965,43 @@ def _query_thanos(promql: str) -> list[dict]:
 @retry(attempts=8, delay=20, backoff=1.0)
 @task
 def verify_podmonitors(args, ctx):
-    """Verify the PodMonitors' series are being scraped (direct thanos query).
+    """Verify the gateway PodMonitor's series are being scraped (thanos query).
 
-    One instant query per PodMonitor against thanos-querier -- through its
-    route, authenticated with a short-lived prometheus-k8s service-account
-    token (see _query_thanos) -- requiring one live series per check: the
-    raw counters praxis_extproc_requests_total and envoy_server_live.
-
-    Split severity: the gateway-envoy check is strict (it catches wiring
-    bugs -- PodMonitor not picked up, target port unreachable -- and an empty
-    capture group at the end of the test would look like "no traffic"
-    instead of "not scraped"). The praxis_extproc check is advisory: the
-    extproc metrics endpoint cannot be scraped by the system Prometheus on
-    OCP 4.21 (Finding 6 of maas-praxis-500-ext-proc-overflow.md --
-    metrics_auth on the pre-processing pod, blank Content-Type rejected by
-    Prometheus 3 on both), so failing the run on it would block every
-    campaign until the upstream fixes land. It reports a KNOWN-BROKEN
-    warning instead, and the praxis_extproc capture groups stay empty.
+    One instant query against thanos-querier -- through its route,
+    authenticated with a short-lived prometheus-k8s service-account token
+    (see _query_thanos) -- requiring one live series: envoy_server_live.
+    The check is strict: it catches wiring bugs -- PodMonitor not picked up,
+    target port unreachable -- and an empty capture group at the end of the
+    test would look like "no traffic" instead of "not scraped".
 
     The series are scraped by the system Prometheus (prometheus-k8s), not
     UWM: openshift-ingress is a platform namespace
     (openshift.io/cluster-monitoring label), which the system Prometheus
-    requires and UWM excludes; the payload-processing NetworkPolicy
-    explicitly allows the openshift-monitoring namespace to port 9090. The
-    retry window covers the prometheus-operator picking up the PodMonitors,
-    the config reload and the first scrapes.
+    requires and UWM excludes. The retry window covers the
+    prometheus-operator picking up the PodMonitor, the config reload and
+    the first scrapes.
     """
     if not args.activate:
         return "Skipped: praxis is being deactivated"
 
-    # (promql, description, strict)
-    checks = [
-        (
-            f'count(praxis_extproc_requests_total{{namespace="{args.ingress_namespace}"}})',
-            f"praxis_extproc metrics (PodMonitor {PODMONITOR_NAME})",
-            False,
-        ),
-        (
-            f'count(envoy_server_live{{namespace="{args.ingress_namespace}", container="istio-proxy"}})',
-            f"gateway envoy stats (PodMonitor {GATEWAY_PODMONITOR_NAME})",
-            True,
-        ),
-    ]
+    description = f"gateway envoy stats (PodMonitor {GATEWAY_PODMONITOR_NAME})"
+    promql = (
+        f'count(envoy_server_live{{namespace="{args.ingress_namespace}", container="istio-proxy"}})'
+    )
 
-    missing_strict = []
-    missing_advisory = []
-    for promql, description, strict in checks:
-        try:
-            results = _query_thanos(promql)
-        except RuntimeError as exc:
-            return False, f"Cannot query thanos-querier: {exc}"
-        if not results:
-            (missing_strict if strict else missing_advisory).append(description)
-
-    if missing_strict:
+    try:
+        results = _query_thanos(promql)
+    except RuntimeError as exc:
+        return False, f"Cannot query thanos-querier: {exc}"
+    if not results:
         return False, (
             "Series not visible in thanos-querier: "
-            + "; ".join(missing_strict)
+            + description
             + " (PodMonitor not picked up by the system Prometheus, or the "
             "target port unreachable)"
         )
 
-    if missing_advisory:
-        return (
-            "PodMonitors scraped and visible (gateway envoy). "
-            "KNOWN-BROKEN (advisory): "
-            + "; ".join(missing_advisory)
-            + " -- the extproc metrics endpoint cannot be scraped by the "
-            "system Prometheus on this cluster (Finding 6 of "
-            "maas-praxis-500-ext-proc-overflow.md: metrics_auth on the "
-            "pre-processing pod, blank Content-Type rejected by Prometheus 3 "
-            "on both); the praxis_extproc capture groups will be empty until "
-            "the upstream fix."
-        )
-
-    return "PodMonitors scraped and visible: " + ", ".join(d for _, d, _ in checks)
+    return f"PodMonitor scraped and visible: {description}"
 
 
 @task

@@ -38,8 +38,9 @@ from projects.guidellm.toolbox.run_guidellm_benchmark import main as run_guidell
 from projects.guidellm.toolbox.run_smoke_request import main as run_smoke_request_command
 from projects.kserve.toolbox.capture_llmisvc_state import main as capture_llmisvc_state
 from projects.kserve.toolbox.deploy_llmisvc import main as deploy_llmisvc
+from projects.kserve.toolbox.deploy_sim_llmisvc import main as deploy_sim_llmisvc_command
 from projects.kserve.toolbox.wait_kserve_ready import main as wait_kserve_ready
-from projects.llm_d.orchestration import runtime_config
+from projects.llm_d.orchestration import profiler_phase, runtime_config
 from projects.llm_d.orchestration.prepare_phase import prepare_model_cache
 from projects.llm_d.orchestration.render_inference_service import (
     render_inference_service_from_parts,
@@ -176,6 +177,11 @@ def extract_kpi_labels_from_config() -> dict[str, str]:
     if not model_name:
         raise ValueError("model_name is required but not configured in runtime config")
     kpi_labels["model_name"] = model_name
+
+    # Simulated latencies must stay filterable out of dashboards and regression
+    # analysis, which compare real-model series.
+    if runtime_config.is_sim_deployment():
+        kpi_labels["simulated"] = "true"
 
     # Validate that essential labels are configured
     essential_label_configs = [
@@ -326,6 +332,7 @@ def run_finalizers(
     primary_exc: tuple[type[BaseException], BaseException, Any] | None,
     finalizer_exc: tuple[type[BaseException], BaseException, Any] | None,
     benchmark_times: tuple[datetime, datetime] | None = None,
+    test_start_time: datetime | None = None,
     capture_session: Any = None,
 ) -> tuple[type[BaseException], BaseException, Any] | None:
     def _run_finalizer(
@@ -353,6 +360,7 @@ def run_finalizers(
             "capturing inference-service state",
             capture_inference_service_state,
             llmisvc_name=llmisvc_name,
+            since_time=test_start_time.isoformat() if test_start_time else "",
         )
     else:
         logging.warning("No llmisvc name received, cannot capture the llmisvc state")
@@ -609,6 +617,12 @@ def deploy_profiler_injector_if_enabled(namespace: str) -> bool:
     if not config.project.get_config("profiler.enabled"):
         return False
 
+    if runtime_config.is_sim_deployment():
+        raise ValueError(
+            "profiler.enabled is not supported with a simulator deployment: "
+            "the injector instruments vLLM serving pods, not llm-d-inference-sim"
+        )
+
     injector_pre_existed = _injector_already_deployed()
 
     from projects.kserve.toolbox.deploy_profiler_injector.main import (
@@ -658,6 +672,10 @@ def do_test() -> int:
     namespace = runtime_config.get_namespace()
     dry_run = config.project.get_config("runtime.kserve.dry_run", False)
 
+    # Fail fast on missing profiler upload prerequisites, before deploying.
+    if profiler_phase.is_enabled():
+        profiler_phase.validate_config()
+
     if not dry_run:
         # Ensure namespace exists before starting any deployments
         ensure_namespace(
@@ -673,7 +691,11 @@ def do_test() -> int:
         # validate before prepare: fail_if_not_enabled is a safeguard against
         # accidentally enabling UWM, so it must run before prepare gets a chance to.
         validate_user_workload_monitoring()
-        validate_gpu_operator_dcgm.run()
+        # The prepare phase honors skip_gpu_readiness for the GPU operator
+        # bootstrap; the DCGM validation must honor it too (GPU-less clusters,
+        # e.g. simulator runs, have no ClusterPolicy to validate).
+        if not config.project.get_config("platform.cluster.skip_gpu_readiness"):
+            validate_gpu_operator_dcgm.run()
         prepare_user_workload_monitoring(during="test")
 
         # Deploy the profiler injector before any pods are created: the
@@ -685,6 +707,7 @@ def do_test() -> int:
     benchmark_times: tuple[datetime, datetime] | None = None
     primary_exc: tuple[type[BaseException], BaseException, Any] | None = None
     finalizer_exc: tuple[type[BaseException], BaseException, Any] | None = None
+    test_start_time: datetime | None = None
 
     # Initialize before the deploy above: a reset here would wipe the deploy
     # result on every run and the teardown guard would always see False.
@@ -694,31 +717,47 @@ def do_test() -> int:
     try:
         # Create test labels with actual model and profile information
         create_test_labels()
-        update_test_labels_with_timing(test_dir, "test", "start")
+        test_start_time = update_test_labels_with_timing(test_dir, "test", "start")
 
-        # Generate the LLMInferenceService name before deployment
-        # so we have it available even if deployment fails
-        from projects.core.dsl.utils import slugify_identifier
+        if runtime_config.is_sim_deployment():
+            # Simulator path: no manifest is rendered in llm_d — the kserve
+            # deploy_sim_llmisvc toolbox owns the sim LLMInferenceService. The
+            # name comes from the sim config so the finalizers can capture
+            # state even if the deploy fails.
+            sim_cfg = runtime_config.get_sim_config()
+            actual_llmisvc_name = sim_cfg["name"]
+            if not dry_run:
+                endpoint_url = _deploy_sim_llmisvc(sim_cfg)
+        else:
+            # Generate the LLMInferenceService name before deployment
+            # so we have it available even if deployment fails
+            from projects.core.dsl.utils import slugify_identifier
 
-        platform = runtime_config.get_platform_config()
-        inference_service = platform["inference_service"]
-        base_name = inference_service["name"]
-        deployment_profile_name = runtime_config.get_deployment_profile_name()
-        # Step 1: Build manifest and get actual truncated name
-        initial_llmisvc_name = (
-            f"{base_name}-{deployment_profile_name}" if deployment_profile_name else base_name
-        )
-        initial_llmisvc_name = slugify_identifier(initial_llmisvc_name)
+            platform = runtime_config.get_platform_config()
+            inference_service = platform["inference_service"]
+            base_name = inference_service["name"]
+            deployment_profile_name = runtime_config.get_deployment_profile_name()
+            # Step 1: Build manifest and get actual truncated name
+            initial_llmisvc_name = (
+                f"{base_name}-{deployment_profile_name}" if deployment_profile_name else base_name
+            )
+            initial_llmisvc_name = slugify_identifier(initial_llmisvc_name)
 
-        manifest_path, actual_llmisvc_name = build_inference_service_manifest(initial_llmisvc_name)
+            manifest_path, actual_llmisvc_name = build_inference_service_manifest(
+                initial_llmisvc_name
+            )
 
-        # Start the trace collector before the instrumented serving pods, so no
-        # spans are lost at startup. Tracing off is a no-op.
-        if not dry_run:
-            capture_session = _start_trace_capture(actual_llmisvc_name, manifest_path=manifest_path)
+            # Start the trace collector before the instrumented serving pods, so no
+            # spans are lost at startup. Tracing off is a no-op.
+            if not dry_run:
+                capture_session = _start_trace_capture(
+                    actual_llmisvc_name, manifest_path=manifest_path
+                )
 
-        # Step 2: Deploy using the actual name from the manifest
-        endpoint_url = deploy_inference_service_from_manifest(manifest_path, actual_llmisvc_name)
+            # Step 2: Deploy using the actual name from the manifest
+            endpoint_url = deploy_inference_service_from_manifest(
+                manifest_path, actual_llmisvc_name
+            )
 
         if dry_run:
             logging.warning("Running in dry-run mode, skipping the rest of the test steps")
@@ -731,7 +770,17 @@ def do_test() -> int:
 
         run_smoke_request(endpoint_url=endpoint_url)
 
-        # Run burn-in phase if enabled (primes KV cache and CUDA kernels)
+        # Run the PyTorch profiler phase if enabled (collects traces before
+        # the benchmark; failures are non-fatal and only notify).
+        profiler_phase.run_profiler_phase(
+            endpoint_url=endpoint_url,
+            llmisvc_name=actual_llmisvc_name,
+            namespace=namespace,
+        )
+
+        # Run burn-in phase if enabled (primes KV cache and CUDA kernels).
+        # Skipped when the profiler ran: the profiler drive already primed
+        # the model, mirroring the rhaiis warmup/profiler interplay.
         _run_burnin_if_enabled(endpoint_url=endpoint_url)
 
         benchmark_start = datetime.now(UTC)
@@ -768,6 +817,7 @@ def do_test() -> int:
                 primary_exc,
                 finalizer_exc,
                 benchmark_times=benchmark_times,
+                test_start_time=test_start_time,
                 capture_session=capture_session,
             )
         elif capture_session is not None:
@@ -980,8 +1030,65 @@ def deploy_inference_service_from_manifest(manifest_path: Path, actual_llmisvc_n
     return endpoint_url
 
 
+def _deploy_sim_llmisvc(sim_cfg: dict[str, Any]) -> str:
+    """Deploy the llm-d simulator as an LLMInferenceService via the kserve
+    deploy_sim_llmisvc toolbox, behind the llm-d router/scheduler.
+
+    Returns the gateway endpoint URL.
+    """
+    if config.project.get_config("runtime.kserve.reuse_existing", False):
+        raise ValueError(
+            "runtime.kserve.reuse_existing is not supported with a simulator deployment: "
+            "the simulator is always deployed fresh by the kserve toolbox"
+        )
+
+    from projects.llm_d.orchestration import tracing_adapter
+
+    if tracing_adapter.resolve_tracing().enabled:
+        raise ValueError(
+            "tracing is not supported with a simulator deployment: the "
+            "instrumentation targets vLLM serving containers, not llm-d-inference-sim"
+        )
+
+    namespace = runtime_config.get_namespace()
+    platform = runtime_config.get_platform_config()
+    gateway = platform["gateway"]
+
+    # Wait for the serving control plane to settle before creating the service:
+    # the kserve/llmisvc controllers can briefly stop serving their admission
+    # webhook after losing leader election (same reason as the non-sim path).
+    if config.project.get_config("runtime.kserve.wait_readiness"):
+        wait_kserve_ready.run(namespace=platform["rhoai"]["namespace"])
+
+    # The toolbox always deploys spec.router.scheduler (skip_router=False), so
+    # the gateway status address name is forwarded unconditionally — the same
+    # branch the non-sim path takes for scheduler-bearing manifests.
+    return deploy_sim_llmisvc_command.run(
+        namespace=namespace,
+        name=sim_cfg["name"],
+        model_name=sim_cfg["model_name"],
+        image=sim_cfg["image"],
+        gateway_name=gateway["name"],
+        gateway_namespace=gateway["namespace"],
+        gateway_status_address_name=gateway["status_address_name"],
+        max_num_seqs=sim_cfg["max_num_seqs"],
+        max_model_len=sim_cfg["max_model_len"],
+        time_to_first_token=sim_cfg["time_to_first_token"],
+        inter_token_latency=sim_cfg["inter_token_latency"],
+        mode=sim_cfg["mode"],
+        replicas=runtime_config.get_deployment_profile()["replicas"],
+        served_model_names=sim_cfg["served_model_names"],
+        deploy_monitor=config.project.get_config("deployments.defaults.enable_monitors"),
+        skip_router=False,
+    )
+
+
 def _prepare_model_cache() -> None:
     """Ensure model cache PVC is ready for deployment."""
+
+    if runtime_config.is_sim_deployment():
+        logger.info("Simulator deployment, no model cache to prepare")
+        return
 
     model_name = runtime_config.get_model_name()
     logger.info("Preparing model cache for model: %s", model_name)
@@ -1083,6 +1190,10 @@ def _should_run_burnin() -> bool:
     if not burnin_cfg.get("enabled", False):
         return False
 
+    if profiler_phase.workload_completed():
+        logger.info("Burn-in phase skipped: the profiler phase already drove the model")
+        return False
+
     return True
 
 
@@ -1136,6 +1247,7 @@ def _run_burnin_if_enabled(*, endpoint_url: str) -> None:
     # Set burn-in profile: high concurrency, short duration
     burnin_args.append(f"--profile=kind=concurrent,streams={burnin_rate}")
     burnin_args.append(f"--constraint=kind=max_duration,seconds={burnin_duration}")
+    burnin_args.append(f"--seed=kind=static,value={burnin_cfg['seed']}")
 
     # Add tokenizer for the model
     burnin_args.append(f"--tokenizer=kind=huggingface_auto,model={runtime_config.get_model_name()}")
@@ -1208,6 +1320,9 @@ def run_guidellm_benchmark(test_dir, *, endpoint_url: str) -> tuple[datetime, da
                 config_path=config_path,
                 fs_group=fs_group,
                 use_pvc=benchmark.get("use_pvc"),
+                keep_full_benchmark_file=config.project.get_config(
+                    "workloads.keep_full_benchmark_file"
+                ),
             )
     finally:
         end_time = update_test_labels_with_timing(test_dir, "benchmark", "end")
@@ -1215,13 +1330,17 @@ def run_guidellm_benchmark(test_dir, *, endpoint_url: str) -> tuple[datetime, da
     return start_time, end_time
 
 
-def capture_inference_service_state(llmisvc_name: str) -> None:
+def capture_inference_service_state(llmisvc_name: str, since_time: str = "") -> None:
     """Capture inference service state for the given llmisvc name."""
     namespace = runtime_config.get_namespace()
+    gateway = runtime_config.get_platform_config()["gateway"]
 
     capture_llmisvc_state.run(
         llmisvc_name=llmisvc_name,
         namespace=namespace,
+        gateway_name=gateway["name"],
+        gateway_namespace=gateway["namespace"],
+        since_time=since_time,
     )
 
 

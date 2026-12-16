@@ -9,6 +9,9 @@ spec:
     - name: internal
       description: Private writable state; never export this workspace as artifacts.
       optional: true
+    - name: target-kubeconfig
+      optional: true
+      readOnly: true
   params:
     - name: fjob-name
       type: string
@@ -52,6 +55,10 @@ spec:
         value: "true"
       - name: FORGE_SHARED_DIR
         value: "$(workspaces.internal.path)"
+      - name: FORGE_USE_WORKSPACE_KUBECONFIG
+        value: "$(workspaces.target-kubeconfig.bound)"
+      - name: FORGE_WORKSPACE_KUBECONFIG
+        value: "$(workspaces.target-kubeconfig.path)/kubeconfig"
       - name: PSAP_FORGE_ALWAYS_SEND_NOTIFICATION
         value: "$(params.always-send-notification)"
       - name: PSAP_FORGE_WAIT_FOR_STEP
@@ -82,19 +89,15 @@ spec:
         # switching KUBECONFIG to the target cluster.
         oc get "fjob/$FJOB_NAME" -n "$FOURNOS_WORKLOAD_NAMESPACE" -oyaml > $ARTIFACT_DIR/fournos_fjob.yaml
 
-        # Check if we have a kubeconfig for target cluster
-        if [[ "$KUBECONFIG_SECRET_PARAM" != "fournos-clusterless-placeholder" && -f "$TARGET_KUBECONFIG" ]]; then
-          echo "Setting up target cluster kubeconfig..."
-          export KUBECONFIG=$TARGET_KUBECONFIG
+        if [[ "$KUBECONFIG_SECRET_PARAM" == "fournos-clusterless-placeholder" ]]; then
+          echo "No target kubeconfig Secret configured"
+          export CLUSTERLESS_MODE="true"
+        elif [[ -f "$TARGET_KUBECONFIG" ]]; then
+          echo "Setting up target cluster kubeconfig from Secret..."
+          export KUBECONFIG="$TARGET_KUBECONFIG"
           export CLUSTERLESS_MODE="false"
-
         else
-          if [[ "$KUBECONFIG_SECRET_PARAM" == "fournos-clusterless-placeholder" ]]; then
-            echo "Running in clusterless mode - no target cluster kubeconfig"
-          else
-            echo "WARNING: Expected kubeconfig not found at: $TARGET_KUBECONFIG"
-            echo "Running in clusterless mode as fallback"
-          fi
+          echo "WARNING: Expected kubeconfig not found at: $TARGET_KUBECONFIG"
           export CLUSTERLESS_MODE="true"
         fi
 
@@ -115,6 +118,17 @@ spec:
         for var_name in $(cat "$ARTIFACT_DIR/fournos_fjob.yaml" | yq -r '.spec.env // {} | keys[]'); do
           export_env_var_from_fjob "$var_name"
         done
+
+        if [[ "$FORGE_USE_WORKSPACE_KUBECONFIG" == "true" ]]; then
+          if [[ ! -r "$FORGE_WORKSPACE_KUBECONFIG" || ! -s "$FORGE_WORKSPACE_KUBECONFIG" ]]; then
+            echo "The workspace kubeconfig is missing, empty, or unreadable" >&2
+            exit 1
+          fi
+          echo "Setting up target cluster kubeconfig from the pipeline workspace"
+          export KUBECONFIG="$FORGE_WORKSPACE_KUBECONFIG"
+          export CLUSTERLESS_MODE=false
+        fi
+        unset FORGE_USE_WORKSPACE_KUBECONFIG FORGE_WORKSPACE_KUBECONFIG
 
         if [[ "${PULL_PULL_SHA:-}" ]]; then
           echo

@@ -4,6 +4,7 @@
 import json
 import logging
 import os
+import shutil
 from pathlib import Path
 
 import click
@@ -27,14 +28,13 @@ from projects.ibmcloud_cluster.toolbox.public import ClusterConfig, validate_vau
 logger = logging.getLogger(__name__)
 
 IBM_CLOUD_VAULT = "ibmcloud-ipi"
+PIPELINE = "forge-cloud-cluster"
+LIFECYCLE_PHASES = frozenset({"ibmcloud-create", "ibmcloud-destroy"})
 
 
 def validate_spec(spec: dict) -> None:
-    if (
-        spec.get("pipeline") != "forge-ibmcloud-create-destroy"
-        or spec.get("clusterless") is not True
-    ):
-        raise ValueError("Use pipeline forge-ibmcloud-create-destroy with clusterless: true")
+    if spec.get("pipeline") != PIPELINE or spec.get("clusterless") is not True:
+        raise ValueError(f"Use pipeline {PIPELINE} with clusterless: true")
 
 
 def shared_state_directory() -> Path:
@@ -47,8 +47,11 @@ def write_status_artifact(result: dict) -> None:
     (env.ARTIFACT_DIR / "ibmcloud-status.json").write_text(json.dumps(result, indent=2) + "\n")
 
 
-def create_cluster() -> int:
+def create_cluster() -> tuple[int, ci_lib.ExitCategory, str]:
     state = shared_state_directory()
+    public_dir = Path(os.environ.get("ARTIFACT_BASE_DIR") or env.ARTIFACT_DIR).resolve()
+    if state.resolve().is_relative_to(public_dir):
+        raise ValueError("IBM Cloud installer state must be outside the public artifact directory")
     vault.init(mandatory_vaults=[IBM_CLOUD_VAULT])
     vault_dir = str(vault.get_vault_content_path(IBM_CLOUD_VAULT, "ibmcloud-api-key").parent)
     settings = ClusterConfig.model_validate(config.project.get_config("ibmcloud"))
@@ -78,8 +81,16 @@ def create_cluster() -> int:
             os.environ.pop("KUBECONFIG", None)
         else:
             os.environ["KUBECONFIG"] = previous_kubeconfig
+
+    # Workload tasks mount only this directory.
+    target = state / "target"
+    target.mkdir(mode=0o700)
+    with kubeconfig.open("rb") as source, (target / "kubeconfig").open("xb") as destination:
+        os.fchmod(destination.fileno(), 0o600)
+        shutil.copyfileobj(source, destination)
+
     write_status_artifact(result)
-    return 0
+    return 0, ci_lib.ExitCategory.SUCCESS, "IBMCloud cluster successfully created"
 
 
 def destroy_cloud_cluster(state: Path) -> dict:
@@ -110,11 +121,13 @@ def destroy_cloud_cluster(state: Path) -> dict:
         raise
 
 
-def destroy_cluster() -> int:
+def destroy_cluster() -> tuple[int, ci_lib.ExitCategory, str]:
     state = shared_state_directory()
     result = destroy_cloud_cluster(state)
     write_status_artifact(result)
-    return 0
+    if result["status"] == "not_started":
+        return 0, ci_lib.ExitCategory.SKIPPED, "IBMCloud installation never started"
+    return 0, ci_lib.ExitCategory.SUCCESS, "IBMCloud cluster successfully destroyed"
 
 
 @click.group(cls=ci_lib.HelpfulGroup)
@@ -123,9 +136,7 @@ def destroy_cluster() -> int:
 def main(ctx):
     env.init()
     run.init()
-    # Teardown uses the saved configuration, even if current overrides are invalid.
-    if ctx.invoked_subcommand != "ibmcloud-destroy":
-        config.init(Path(__file__).parent, apply_cluster_config=False)
+    config.init(Path(__file__).parent)
     if ctx.invoked_subcommand == "export-artifacts":
         vault.phase_vault_init(ctx.invoked_subcommand)
         ensure_mlflow_destination_marker()

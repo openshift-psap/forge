@@ -18,6 +18,7 @@ import markdown as md_lib
 logger = logging.getLogger(__name__)
 
 AGENT_TIMEOUT_SECONDS = 600
+_NEON_AGENT_READ_TIMEOUT_SECONDS = 960  # 900s agent pass plus 60s for response delivery.
 AGENT_HEALTH_TIMEOUT = 15
 AGENT_SEVERITY_THRESHOLD = 10
 _SUMMARY_METRIC_LIMIT = 5
@@ -208,6 +209,13 @@ def _agent_model_options(agent_model: str, thinking_level: str | None) -> dict[s
     return options
 
 
+def _agent_read_timeout_seconds(agent_model: str) -> int:
+    model_id = (agent_model or "").strip().lower().removeprefix("models/")
+    if model_id.startswith("gemini-4-neon"):
+        return _NEON_AGENT_READ_TIMEOUT_SECONDS
+    return AGENT_TIMEOUT_SECONDS
+
+
 def request_agent_analysis(
     model: str,
     agent_model: str,
@@ -260,7 +268,7 @@ def request_agent_analysis(
                 "Accept": "text/event-stream",
             },
         )
-        resp = urlopen(req, timeout=AGENT_TIMEOUT_SECONDS)  # noqa: S310
+        resp = urlopen(req, timeout=_agent_read_timeout_seconds(agent_model))  # noqa: S310
         ai_content = _collect_response(resp)
 
         if ai_content:
@@ -319,7 +327,7 @@ def send_followup(
                 "Accept": "text/event-stream",
             },
         )
-        resp = urlopen(req, timeout=AGENT_TIMEOUT_SECONDS)  # noqa: S310
+        resp = urlopen(req, timeout=_agent_read_timeout_seconds(agent_model))  # noqa: S310
         ai_content = _collect_response(resp)
 
         if ai_content:

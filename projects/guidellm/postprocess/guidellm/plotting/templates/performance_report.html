@@ -226,7 +226,7 @@
                     "TTFT Analysis": "⏱️ TTFT",
                     "Token Throughput Percentiles": "📊 Throughput Percentiles",
                     "Throughput Scaling": "📈 Scaling",
-                    "Latency vs Throughput": "⚖️ Latency Trade-off",
+                    "Latency vs Concurrency": "⚖️ Latency",
                 } %}
                 {%- for plot_entry in plots %}
                 {%- set plot_name = plot_entry[0] %}
@@ -241,7 +241,7 @@
                 "TTFT Analysis": "Time To First Token analysis - measuring responsiveness and initial latency.",
                 "Token Throughput Percentiles": "Complete token throughput percentile distribution analysis.",
                 "Throughput Scaling": "Throughput scaling behavior and efficiency analysis.",
-                "Latency vs Throughput": "Trade-off analysis between latency and throughput performance.",
+                "Latency vs Concurrency": "Request latency scaling across requested concurrency levels.",
             } %}
 
             {%- for plot_entry in plots %}
@@ -273,7 +273,7 @@
             "TTFT Analysis": "Time To First Token analysis - measuring responsiveness and initial latency.",
             "Token Throughput Percentiles": "Complete token throughput percentile distribution analysis.",
             "Throughput Scaling": "Throughput scaling behavior and efficiency analysis.",
-            "Latency vs Throughput": "Trade-off analysis between latency and throughput performance.",
+            "Latency vs Concurrency": "Request latency scaling across requested concurrency levels.",
         } %}
         {%- for plot_entry in plots %}
         {%- set plot_name = plot_entry[0] %}

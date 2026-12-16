@@ -28,7 +28,11 @@ from projects.core.library.postprocess_outcome import (
     postprocess_outcome_emoji,
 )
 from projects.core.library.step_status import StepStatus
-from projects.core.notifications.provider import NotificationContext
+from projects.core.notifications.provider import (
+    FINISH_REASON_COMPLETED,
+    FINISH_REASON_COMPLETED_WITH_CENSORING,
+    NotificationContext,
+)
 from projects.core.notifications.send import send_notification
 
 logger = logging.getLogger(__name__)
@@ -559,9 +563,9 @@ def _extract_finish_reason_from_status(
     elif step_status == StepStatus.FAILURE:
         return "failed"
     elif status.censoring_occurred:
-        return "completed with censoring"
+        return FINISH_REASON_COMPLETED_WITH_CENSORING
     else:
-        return "completed"
+        return FINISH_REASON_COMPLETED
 
 
 def _collect_step_exit_reasons(artifact_dir: Path) -> list[str]:

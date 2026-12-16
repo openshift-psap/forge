@@ -83,6 +83,21 @@ def test_one_report_per_matrix_combination(tmp_path):
         assert "Concurrency: 1 streams" in html
 
 
+def test_maas_default_endpoint_renders(tmp_path):
+    """A default-MaaS run renders its endpoint without a missing-endpoint banner."""
+    records = _make_group(tmp_path, "test", ["svc", "maas/default"])
+    model = _make_model(tmp_path, records)
+    output_dir = tmp_path / "postprocessing"
+
+    reports = _generate_overhead_reports(model, output_dir)
+
+    assert len(reports) == 1
+    html = (output_dir / reports[0].path).read_text(encoding="utf-8")
+    assert "maas/default" in html
+    assert "Missing endpoints: maas/default" not in html
+    assert "Concurrency: 1 streams" in html
+
+
 def test_single_test_without_matrix(tmp_path):
     records = _make_group(tmp_path, "test", ["svc", "maas/ipp", "maas/praxis"])
     model = _make_model(tmp_path, records)
@@ -98,7 +113,9 @@ def test_single_test_without_matrix(tmp_path):
 def test_groups_do_not_mix_endpoints(tmp_path):
     """A combination missing endpoints must not borrow them from another combination."""
     records = [
-        *_make_group(tmp_path, "test/000__full", ["svc", "maas/ipp", "maas/praxis"]),
+        *_make_group(
+            tmp_path, "test/000__full", ["svc", "maas/default", "maas/ipp", "maas/praxis"]
+        ),
         *_make_group(tmp_path, "test/001__svc_only", ["svc"]),
     ]
     model = _make_model(tmp_path, records)
@@ -109,7 +126,7 @@ def test_groups_do_not_mix_endpoints(tmp_path):
     assert [r.scope for r in reports] == ["test/000__full", "test/001__svc_only"]
 
     svc_only_html = (output_dir / reports[1].path).read_text(encoding="utf-8")
-    assert "Missing endpoints: maas/ipp, maas/praxis" in svc_only_html
+    assert "Missing endpoints: maas/default, maas/ipp, maas/praxis" in svc_only_html
 
     full_html = (output_dir / reports[0].path).read_text(encoding="utf-8")
     assert "Missing endpoints" not in full_html

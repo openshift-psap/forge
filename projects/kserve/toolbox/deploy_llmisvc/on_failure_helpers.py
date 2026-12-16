@@ -37,3 +37,27 @@ The deployment likely failed due to resource, image, or configuration issues.
 
     with open(agent_md_path, "w", encoding="utf-8") as f:
         f.write(failure_info)
+
+
+def on_apply_inference_service_failure(args, ctx, exception):
+    """Capture the cluster state when the LLMInferenceService apply fails.
+
+    An `oc apply` failure on an LLMInferenceService is often caused by the
+    KServe webhook server being unavailable ("failed calling webhook ... no
+    endpoints available for service 'llmisvc-webhook-server-service'"), in
+    which case the resource was never created and the deployment artifacts
+    alone hold no failure evidence. Run capture_llmisvc_state immediately so
+    the webhook Endpoints, controller pods and their logs are captured before
+    the controller state changes.
+    """
+
+    from projects.kserve.toolbox.capture_llmisvc_state import main as capture_llmisvc_state
+
+    service_name = getattr(ctx, "inference_service_name", None)
+    if not service_name:
+        return
+
+    capture_llmisvc_state.run(
+        llmisvc_name=service_name,
+        namespace=args.namespace,
+    )

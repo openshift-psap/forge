@@ -230,22 +230,24 @@ def test_pr_scope_checks_candidate_rows_and_allows_different_tp_in_exclusions() 
 
 
 @pytest.mark.parametrize(
-    ("agent_model", "thinking_level", "expected_level"),
+    ("agent_model", "thinking_level", "expected_level", "expected_timeout"),
     [
-        ("gemini-4-neon", "high", "high"),
-        ("gemini-4-neon", None, None),
-        ("gemini-4-neon", "low", "low"),
-        ("gemini-4-argon", None, None),
-        ("gemini-4-argon", "medium", "medium"),
-        ("openai:gpt-6-luna", "high", None),
+        ("gemini-4-neon", "high", "high", 960),
+        ("gemini-4-neon", None, None, 960),
+        ("models/Gemini-4-Neon", "low", "low", 960),
+        ("gemini-4-hydrogen", None, None, 600),
+        ("gemini-4-argon", None, None, 600),
+        ("gemini-4-argon", "medium", "medium", 600),
+        ("openai:gpt-6-luna", "high", None, 600),
     ],
 )
 def test_analysis_and_followup_share_model_settings_and_thread(
-    monkeypatch, agent_model, thinking_level, expected_level
+    monkeypatch, agent_model, thinking_level, expected_level, expected_timeout
 ) -> None:
     sent = []
 
     def fake_urlopen(request, *, timeout):
+        assert timeout == expected_timeout
         sent.append(json.loads(request.data))
         return [b'{"type":"message","content":{"type":"ai","content":"ready"}}\n']
 

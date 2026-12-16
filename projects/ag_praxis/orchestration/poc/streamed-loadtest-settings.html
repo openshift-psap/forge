@@ -1,0 +1,1186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Praxis Loadtest Knobs</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<style>
+/* Layout: single-column reference doc, 920px measure, component-coded sections. */
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --sunk: #f0f3f7;
+  --fg: #1b2530;
+  --muted: #5b6774;
+  --line: #dde3ea;
+  --accent: #1f5f9e;
+  --code-bg: #eef1f5;
+  --envoy: #1f5f9e;
+  --authorino: #6d3fc4;
+  --maas: #0e7f74;
+  --pg: #96660a;
+  --op: #bd3a3a;
+  --note-bg: #fff8e8;
+  --note-line: #d9a53c;
+  --ok: #257a3f;
+  --decide: #8a5316;
+  --missing: #a04545;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #10151c;
+    --surface: #171e27;
+    --sunk: #141b23;
+    --fg: #e4e9ef;
+    --muted: #94a1af;
+    --line: #2a3440;
+    --accent: #6ea8e0;
+    --code-bg: #1d2530;
+    --envoy: #6ea8e0;
+    --authorino: #a58aee;
+    --maas: #4fb8ab;
+    --pg: #d0a04a;
+    --op: #e07575;
+    --note-bg: #2a2312;
+    --note-line: #b98a2e;
+    --ok: #66b97f;
+    --decide: #dba55e;
+    --missing: #e08585;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #10151c;
+  --surface: #171e27;
+  --sunk: #141b23;
+  --fg: #e4e9ef;
+  --muted: #94a1af;
+  --line: #2a3440;
+  --accent: #6ea8e0;
+  --code-bg: #1d2530;
+  --envoy: #6ea8e0;
+  --authorino: #a58aee;
+  --maas: #4fb8ab;
+  --pg: #d0a04a;
+  --op: #e07575;
+  --note-bg: #2a2312;
+  --note-line: #b98a2e;
+  --ok: #66b97f;
+  --decide: #dba55e;
+  --missing: #e08585;
+  color-scheme: dark;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font: 400 15px/1.65 "IBM Plex Sans", -apple-system, "Segoe UI", sans-serif;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+.page { max-width: 920px; margin: 0 auto; padding-block: 44px 96px; }
+
+code, pre { font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
+code {
+  font-size: 0.85em;
+  background: var(--code-bg);
+  padding: 1px 5px;
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---- header ---- */
+.eyebrow {
+  font-size: 11px; font-weight: 600; letter-spacing: .12em;
+  text-transform: uppercase; color: var(--muted); margin-bottom: 10px;
+}
+h1 {
+  font-size: 30px; line-height: 1.2; font-weight: 700;
+  letter-spacing: -0.01em; margin: 0 0 14px; text-wrap: balance;
+  max-width: 22ch;
+}
+.lede { color: var(--muted); max-width: 68ch; margin: 0 0 20px; }
+.meta {
+  font-family: "IBM Plex Mono", monospace; font-size: 12px; line-height: 1.8;
+  color: var(--muted); background: var(--surface); border: 1px solid var(--line);
+  border-radius: 8px; padding: 12px 16px; overflow-wrap: anywhere;
+}
+.meta b { color: var(--fg); font-weight: 600; }
+
+/* ---- component pills ---- */
+.pill {
+  display: inline-block; font-size: 10.5px; font-weight: 600;
+  letter-spacing: .06em; text-transform: uppercase;
+  padding: 2px 9px; border-radius: 10px; border: 1px solid;
+}
+.pill.envoy     { color: var(--envoy);     border-color: color-mix(in srgb, var(--envoy) 45%, transparent);     background: color-mix(in srgb, var(--envoy) 10%, transparent); }
+.pill.authorino { color: var(--authorino); border-color: color-mix(in srgb, var(--authorino) 45%, transparent); background: color-mix(in srgb, var(--authorino) 10%, transparent); }
+.pill.maas      { color: var(--maas);      border-color: color-mix(in srgb, var(--maas) 45%, transparent);      background: color-mix(in srgb, var(--maas) 10%, transparent); }
+.pill.pg        { color: var(--pg);        border-color: color-mix(in srgb, var(--pg) 45%, transparent);        background: color-mix(in srgb, var(--pg) 10%, transparent); }
+.pill.op        { color: var(--op);        border-color: color-mix(in srgb, var(--op) 45%, transparent);        background: color-mix(in srgb, var(--op) 10%, transparent); }
+
+/* ---- TOC ---- */
+.toc { display: flex; flex-wrap: wrap; gap: 6px; margin: 26px 0 8px; }
+.toc a {
+  font-size: 12px; font-weight: 500; color: var(--muted);
+  border: 1px solid var(--line); border-radius: 14px; padding: 3px 11px;
+  background: var(--surface);
+}
+.toc a:hover { color: var(--accent); border-color: var(--accent); text-decoration: none; }
+.toc a .n { font-family: "IBM Plex Mono", monospace; font-size: 10.5px; margin-right: 4px; color: var(--accent); }
+
+/* ---- section headers ---- */
+h2 {
+  font-size: 19px; font-weight: 600; letter-spacing: -0.005em;
+  margin: 0 0 6px; text-wrap: balance;
+}
+.knob { margin-top: 52px; }
+.knob-head { display: flex; gap: 16px; align-items: flex-start; }
+.knob-no {
+  font-family: "IBM Plex Mono", monospace; font-size: 13px; font-weight: 600;
+  color: var(--accent); border: 1px solid var(--line); background: var(--surface);
+  border-radius: 7px; padding: 5px 9px; line-height: 1; margin-top: 3px;
+  flex: none;
+}
+.knob-head .pills { display: flex; gap: 6px; margin-bottom: 7px; flex-wrap: wrap; }
+.knob-sub { color: var(--muted); font-size: 13.5px; margin: 0 0 4px; font-family: "IBM Plex Mono", monospace; overflow-wrap: anywhere; }
+
+/* ---- facts ---- */
+.facts { display: grid; gap: 14px; margin: 20px 0 0; }
+.facts > div { display: grid; grid-template-columns: 170px 1fr; gap: 4px 24px; min-width: 0; }
+.facts dt {
+  font-size: 11px; font-weight: 600; letter-spacing: .1em;
+  text-transform: uppercase; color: var(--muted); padding-top: 3px;
+}
+.facts dt.decide { color: var(--decide); }
+.facts dt.set { color: var(--ok); }
+.facts dt.verify { color: var(--accent); }
+.facts dd { margin: 0; }
+.facts p { margin: 0 0 8px; }
+.facts p:last-child { margin-bottom: 0; }
+.facts ul { margin: 0; padding-left: 20px; }
+.facts li { margin-bottom: 6px; }
+
+/* the three action rows, grouped and lifted out of the background */
+.actions {
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 10px; padding: 16px 18px; margin-top: 20px;
+}
+.actions .facts { margin-top: 0; }
+.facts.context { margin-top: 22px; }
+.facts.context dd { color: var(--muted); }
+.facts.context strong, .facts.context em { color: var(--fg); }
+
+/* ---- command blocks ---- */
+pre.cmd {
+  background: var(--code-bg); border: 1px solid var(--line); border-radius: 6px;
+  padding: 10px 14px; overflow-x: auto; margin: 8px 0 10px;
+  font-size: 12px; line-height: 1.6;
+}
+pre.cmd:last-child { margin-bottom: 0; }
+pre.cmd .cmt { color: var(--muted); }
+
+/* ---- formula block ---- */
+pre.formula {
+  background: var(--sunk); border: 1px solid var(--line); border-radius: 8px;
+  padding: 16px 18px; overflow-x: auto; margin: 18px 0 0;
+  font-size: 12.5px; line-height: 1.9;
+}
+pre.formula b { color: var(--accent); font-weight: 600; }
+pre.formula .cmt { color: var(--muted); }
+
+/* ---- callouts ---- */
+.note {
+  background: var(--note-bg); border: 1px solid var(--note-line);
+  border-left: 4px solid var(--note-line);
+  border-radius: 6px; padding: 12px 16px; margin: 16px 0 0;
+  max-width: 72ch;
+}
+.note b { display: block; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; margin-bottom: 4px; }
+.note.principle { border-left-color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); background: color-mix(in srgb, var(--accent) 6%, var(--surface)); }
+.note.principle b { color: var(--accent); }
+
+/* ---- tables ---- */
+.table-wrap { overflow-x: auto; margin: 24px 0 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+th, td { padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; line-height: 1.5; }
+thead th {
+  font-size: 10.5px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase;
+  color: var(--muted); background: var(--code-bg); white-space: nowrap;
+}
+tbody tr:last-child td { border-bottom: none; }
+tbody tr:hover td { background: color-mix(in srgb, var(--accent) 4%, transparent); }
+td.num, th.num { font-family: "IBM Plex Mono", monospace; white-space: nowrap; }
+td.stock { font-family: "IBM Plex Mono", monospace; white-space: nowrap; color: var(--muted); }
+td .dash { color: var(--muted); }
+.tbl-caption { font-size: 12.5px; color: var(--muted); margin: 8px 0 0; max-width: 72ch; }
+th.sep, td.sep { border-left: 1px solid var(--line); }
+
+/* ---- flow diagram ---- */
+pre.flow {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 8px;
+  padding: 18px 20px; overflow-x: auto; margin: 24px 0 0;
+  font-size: 12px; line-height: 1.75;
+}
+pre.flow .envoy { color: var(--envoy); font-weight: 600; }
+pre.flow .authorino { color: var(--authorino); font-weight: 600; }
+pre.flow .maas { color: var(--maas); font-weight: 600; }
+pre.flow .pg { color: var(--pg); font-weight: 600; }
+pre.flow .dim { color: var(--muted); }
+
+/* ---- ordered steps ---- */
+ol.ladder { counter-reset: step; list-style: none; margin: 20px 0 0; padding: 0; display: grid; gap: 10px; }
+ol.ladder li { counter-increment: step; position: relative; padding-left: 44px; min-height: 28px; }
+ol.ladder li::before {
+  content: counter(step);
+  position: absolute; left: 0; top: 1px;
+  font-family: "IBM Plex Mono", monospace; font-size: 12px; font-weight: 600;
+  color: var(--accent); border: 1px solid var(--line); background: var(--surface);
+  border-radius: 7px; padding: 4px 8px; line-height: 1;
+}
+ol.ladder.steps li::before { color: var(--ok); }
+
+/* ---- gap badges ---- */
+.badge { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 9px; border-radius: 10px; white-space: nowrap; }
+.badge.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+.badge.missing { color: var(--missing); background: color-mix(in srgb, var(--missing) 12%, transparent); }
+
+/* ---- misc ---- */
+h3.section { font-size: 22px; font-weight: 700; letter-spacing: -0.01em; margin: 64px 0 6px; text-wrap: balance; }
+h4 { font-size: 14px; font-weight: 600; margin: 30px 0 0; letter-spacing: -0.003em; }
+.section-sub { color: var(--muted); max-width: 68ch; margin: 0; }
+.footer { margin-top: 72px; padding-top: 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12.5px; }
+.footer code { font-size: 11px; }
+@media (max-width: 620px) {
+  .facts > div { grid-template-columns: 1fr; }
+  .facts dt { margin-bottom: 2px; }
+  .knob-head { flex-direction: column; gap: 8px; }
+  .actions { padding: 14px; }
+}
+</style>
+</head>
+<body>
+<div class="page">
+
+<p class="eyebrow">Reference · ag_praxis</p>
+<h1>Praxis STREAMED loadtest — configuration knobs</h1>
+<p class="lede">
+  The settings from the loadtest report's <em>Settings &amp; errors by concurrency</em> tab: for
+  each one, <strong>how to pick a value</strong>, <strong>how to set it</strong>, and
+  <strong>how to verify it took effect</strong> — then what it touches in the cluster and why it
+  was moved. This is the basis for turning them into forge <code>ag_praxis</code> knobs. Every
+  "why" is grounded in the investigation record
+  <code>maas-praxis-500-ext-proc-overflow.md</code> unless marked <em>best guess</em>.
+</p>
+<div class="meta">
+  <b>Campaign</b> 20–30 Nov 2026 · <b>cluster</b> my-cluster.ibm.rhperfscale.org · RHOAI 3.6.0-ea.2 ·
+  STREAMED ext_proc · model gpt-4o-openai · prompt 100 / output 500 · sim TTFT 1s / ITL 30ms ·
+  300s per level · abort &gt;10% errors
+</div>
+
+<nav class="toc" aria-label="Sections">
+  <a href="#gap"><span class="n">§</span>Gaps &amp; priorities</a>
+  <a href="#path"><span class="n">§</span>Request path</a>
+  <a href="#values"><span class="n">§</span>Values &amp; defaults</a>
+  <a href="#sizing"><span class="n">§</span>Sizing the knobs</a>
+  <a href="#order"><span class="n">§</span>Order of operations</a>
+  <a href="#s1"><span class="n">01</span>STREAMED mode</a>
+  <a href="#s2"><span class="n">02</span>ext_proc breakers</a>
+  <a href="#s3"><span class="n">03</span>H2 streams</a>
+  <a href="#s4"><span class="n">04</span>auth-service breakers</a>
+  <a href="#s5"><span class="n">05</span>WASM auth timeout</a>
+  <a href="#s6"><span class="n">06</span>Authorino cache TTL</a>
+  <a href="#s7"><span class="n">07</span>Authorino replicas</a>
+  <a href="#s8"><span class="n">08</span>Cache pre-warm</a>
+  <a href="#s9"><span class="n">09</span>maas-api DB pool</a>
+  <a href="#s10"><span class="n">10</span>Postgres connections</a>
+  <a href="#s11"><span class="n">11</span>Operators to zero</a>
+</nav>
+
+<!-- ==================== gap analysis ==================== -->
+<section id="gap" style="margin-top:34px">
+  <h3 class="section">Gaps and priorities</h3>
+  <p class="section-sub">Four of the eleven settings are forge knobs, two are decided against
+  (one covered by the product). Of the rest, three sit on the reachable frontier (≤1024-user
+  ladder + auth-focused runs) — one of them an open defect rather than a knob — and three are
+  parked behind the c≥2000 scope the no-go closed off. Updated 2026-12-03.</p>
+
+  <h4>Already covered</h4>
+  <div class="table-wrap">
+    <table>
+      <thead><tr>
+        <th style="min-width:250px">Setting</th><th style="min-width:120px">Status</th><th>Forge knob</th>
+      </tr></thead>
+      <tbody>
+        <tr><td>ext_proc budget (≤1024, annotation) <span class="dash">02</span></td>
+          <td><span class="badge ok">forge knob</span></td>
+          <td><code>platform.praxis.extproc_max_requests</code> — verified live, sweepable. Set it explicitly: with <code>null</code> the run inherits whatever annotation is left on the MaasTenantConfig (the 2026-12-03 runs inherited a stale 512, which collapsed the 1024-user level).</td></tr>
+        <tr><td>WASM auth-service timeout <span class="dash">05</span></td>
+          <td><span class="badge ok">forge knob</span></td>
+          <td><code>platform.praxis.auth_timeout</code> — verified live, sweepable</td></tr>
+        <tr><td>Authorino identity metrics off</td>
+          <td><span class="badge ok">forge knob</span></td>
+          <td><code>platform.praxis.identity_metrics</code></td></tr>
+        <tr><td>Authorino cache TTL + evaluator cache size <span class="dash">06</span></td>
+          <td><span class="badge ok">forge knob</span></td>
+          <td><code>platform.praxis.auth_cache_ttl</code> + <code>platform.praxis.auth_evaluator_cache_size</code> (<code>auth_caching</code> preset: 3600 / 3 MB), enforced self-healing by the <code>ensure_auth_caching</code> command — re-applies through maas-controller reverts, re-enforced after model registration; verified on the kuadrant-generated AuthConfigs and the authorino Deployment.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="tbl-caption" style="margin-top:14px">
+    <strong>A/B, 2026-12-03</strong> (kpouget-llmd, large sweep, ttl 3600 / 3 MB vs defaults):
+    identical at every level — 256u 100%, 512u ~85%, 1024u ~15% — and identical authorino CPU
+    (3643 vs 3632 CPU-s). Expected in hindsight: with the workload's single shared API key the
+    full pipeline runs once per TTL either way, so the knob moves nothing where auth is not the
+    binding constraint — its value is in auth-focused runs or at c≥2000. The residual ~12 rps of
+    500s at 512u are fail-closed authorino Check errors (CEL <code>no such key: identity</code>) —
+    a separate, still-open issue, unrelated to the TTL.
+  </p>
+
+  <h4>Decided against</h4>
+  <div class="table-wrap">
+    <table>
+      <thead><tr>
+        <th style="min-width:220px">Setting</th><th>Decision and rationale</th>
+      </tr></thead>
+      <tbody>
+        <tr><td><strong>ext_proc CB above 1024</strong> <span class="dash">02, with 03</span></td>
+          <td><span class="badge missing">no-go</span> <strong>(2026-12-03)</strong> — above 1024 only matters at c&gt;1024, where the whole campaign stack is needed anyway (authorino replicas + connection spread, maas-api/Postgres sizing, operator scale-to-0): the knob alone just moves the collapse one level up. The only path is the hand-applied EnvoyFilter MERGE, which is fragile — appended <code>thresholds</code> entries, name-ordering against the operator's own filter, controller re-renders, and the unverified provenance of the campaign's 2048/10500 values. The ceiling itself mirrors Envoy's own circuit-breaker default (see 02, "Where the 1024 limit is set").</td></tr>
+        <tr><td><strong>ext_proc response body mode STREAMED assertion</strong> <span class="dash">01</span></td>
+          <td><span class="badge ok">covered by the product</span> <strong>(2026-12-03)</strong> — STREAMED is the build default post-#250 and the product already guarantees it; no forge assertion needed. Dropped from the to-do list.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h4>To do, in priority order</h4>
+  <div class="table-wrap">
+    <table>
+      <thead><tr>
+        <th class="num" style="width:40px">#</th>
+        <th style="min-width:220px">Item</th>
+        <th>Why this rank</th>
+      </tr></thead>
+      <tbody>
+        <tr><td class="num">1</td>
+          <td><strong>Auth fail-closed 500s</strong><br><span class="dash">not a knob — an open defect</span></td>
+          <td>The measured cap of the reachable frontier: ~12 rps of gateway-local 500s at 512u (~15% of the level), fail-closed authorino Check errors dying in CEL with <code>no such key: identity</code> — the identity/subscription-info never populated for those requests (kuadrant <code>denied == errors</code>, ~0.5 s, 23-byte body). Identical with and without cache TTL in the 2026-12-03 A/B, so it is not a caching question. Nothing else in the ≤1024 ladder is unexplained; fixing (or upstreaming) this is what buys the next level.</td></tr>
+        <tr><td class="num">2</td>
+          <td><strong>maas-api DB pool / Postgres max_connections</strong> <span class="dash">09, 10</span></td>
+          <td><strong>No measured evidence of ever binding</strong> — maas-api peaked at 0.05 cores and was explicitly ruled out as the cost in Finding 5. Relevant only to auth-focused runs with many distinct API keys, where cache misses make the metadata hop real traffic — and auth-focused runs are half the reachable frontier, which is the only reason this ranks at all.</td></tr>
+        <tr><td class="num">3</td>
+          <td><strong>Operator scale-to-0</strong> <span class="dash">11</span><br><span class="dash">install is config'd, run-time scaling is not</span></td>
+          <td>Demoted from the old #1: with 06 enforced self-healing and the c≥2000 knobs parked, nothing left reverts mid-run — the correctness argument is gone. What remains is measurement hygiene (controller CPU and pod churn on the shared workers during 300s windows). Cheap to build if wanted; no longer blocking anything.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h4>Parked — behind the c≥2000 scope</h4>
+  <p class="tbl-caption">
+    All three exist to climb past c=1024, which the CB no-go closed off. Reactivate only if the
+    product raises the annotation ceiling (or the EnvoyFilter path is ever revisited); until then
+    they are dead weight on the list.
+  </p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr>
+        <th style="min-width:220px">Setting</th><th>What it was for</th>
+      </tr></thead>
+      <tbody>
+        <tr><td><strong><code>kuadrant-auth-service</code> CB</strong> <span class="dash">04</span></td>
+          <td>Needed from c=2000 — the error list names it directly ("Envoy Authorino overflow (1770)"). Sized as <code>rps × auth_timeout</code>; carries the connection-spreading question with it.</td></tr>
+        <tr><td><strong>Authorino cache pre-warm</strong> <span class="dash">08</span></td>
+          <td>Needed from c=3000 (cold-cache start stampede against the 5 s WASM deadline). Cheap if ever revived: the warmup benchmark exists in <code>workloads.yaml</code>, it just needs to aim at the level's own API key.</td></tr>
+        <tr><td><strong>Authorino replicas</strong> <span class="dash">07</span></td>
+          <td>c=5000 headroom — and <strong>inert until connections spread</strong> (Finding 4 scaled 1→3 and left two pods at 1m CPU), so it was always coupled to 04 anyway.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="tbl-caption" style="margin-top:14px">
+    <strong>Dependencies.</strong> 06 is self-healing and no longer depends on 11. The parked trio
+    stays coupled: 04 + 07 go together or 07 does nothing, and 08 only matters once 04 un-pins the
+    auth hop. The reachable frontier is the ≤1024-user ladder plus auth-focused runs; #1 above is
+    what actually blocks the next rung.
+  </p>
+  <p class="tbl-caption" style="margin-top:14px">
+    The four knobs that already exist set the bar for the rest: a typed config value, applied by
+    <code>enable_maas_praxis</code>, <strong>verified against the live data plane by a task that
+    fails the run on mismatch</strong> (<code>verify_extproc_limits</code>,
+    <code>verify_auth_timeout</code>, <code>ensure_auth_caching</code>), and usable as a matrix
+    <code>deployment_level</code> dimension. The silent-fallback traps in 02 and 03 are the reason
+    the verify step is not optional — a knob that cannot confirm itself is worse than no knob,
+    because its sweep produces data attributed to a value that was never in effect.
+  </p>
+</section>
+
+<!-- ==================== request path ==================== -->
+<section class="knob" id="path" style="margin-top:34px">
+  <h2>The request path — where the knobs sit</h2>
+  <pre class="flow" aria-label="Diagram of the request path through the gateway">GuideLLM pods ──► <span class="envoy">Envoy gateway</span> (openshift-ingress, istio-proxy)
+                    ├─ ext_proc: payload-pre-processing-extproc ──► pod #1 <span class="dim">(odh-praxis-extproc)</span>
+                    ├─ ext_proc: payload-processing-extproc     ──► pod #2 <span class="dim">(odh-praxis-extproc)</span>
+                    ├─ <span class="envoy">kuadrant wasm shim</span> <span class="dim">(in-process filter)</span>
+                    │    ├─ Check RPC ──► kuadrant-auth-service ──► <span class="authorino">Authorino</span> <span class="dim">(kuadrant-system)</span>
+                    │    │                   └─ metadata: apiKeyValidation /
+                    │    │      subscription-info ──► <span class="maas">maas-api</span> ──► <span class="pg">Postgres</span>
+                    │    └─ ratelimit-check-service ──► Limitador <span class="dim">(kuadrant-system)</span>
+                    └─ inference-pool-* ──► sim model pods <span class="dim">(kserve)</span></pre>
+  <p class="tbl-caption">
+    All circuit-breaker and HTTP/2 settings live <strong>inside the gateway's Envoy
+    configuration</strong> (clusters as named), not on the Praxis or Authorino processes — the
+    report states this explicitly: "Cluster names are the Envoy upstreams." "Envoy
+    configuration" means the runtime config of the gateway pods' Envoy process, assembled by
+    istiod from the Gateway API objects plus EnvoyFilter CRs — readable via
+    <code>config_dump</code> from inside the gateway pod (Envoy admin on
+    <code>localhost:15000</code>; no curl in the container, use <code>pilot-agent request GET …</code>).
+  </p>
+</section>
+
+<!-- ==================== values table ==================== -->
+<section class="knob" id="values" style="margin-top:44px">
+  <h2>Values used, per concurrency level</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr>
+        <th style="min-width:200px">Setting</th>
+        <th class="num">Stock</th><th class="num">Ceiling</th>
+        <th class="num sep">c=100</th><th class="num">c=500</th><th class="num">c=1000</th>
+        <th class="num">c=2000</th><th class="num">c=3000</th><th class="num">c=5000 ic</th>
+      </tr></thead>
+      <tbody>
+        <tr><td>ext_proc response <code>processing_mode</code></td>
+          <td class="stock">BUFFERED</td><td class="stock">—</td>
+          <td class="num sep">STREAMED</td><td class="num">STREAMED</td><td class="num">STREAMED</td>
+          <td class="num">STREAMED</td><td class="num">STREAMED</td><td class="num">STREAMED</td></tr>
+        <tr><td>ext_proc CB — <code>max_connections</code> / <code>max_pending_requests</code> / <code>max_requests</code> <span class="dash">(both payload clusters)</span></td>
+          <td class="stock">8</td><td class="stock">1024 *</td>
+          <td class="num sep">1024</td><td class="num">1024</td><td class="num">1024</td>
+          <td class="num">2048</td><td class="num">10500</td><td class="num">10500</td></tr>
+        <tr><td><code>http2.max_concurrent_streams</code> <span class="dash">(both payload clusters)</span></td>
+          <td class="stock">8</td><td class="stock">1024 *</td>
+          <td class="num sep">1024</td><td class="num">1024</td><td class="num">1024</td>
+          <td class="num">2048</td><td class="num">2048</td><td class="num">2048</td></tr>
+        <tr><td><code>kuadrant-auth-service</code> CB — all three fields</td>
+          <td class="stock">1024</td><td class="stock">—</td>
+          <td class="num sep"><span class="dash">—</span></td><td class="num"><span class="dash">—</span></td><td class="num"><span class="dash">—</span></td>
+          <td class="num">2048</td><td class="num">10500</td><td class="num">10500</td></tr>
+        <tr><td>WASM <code>auth-service</code> timeout</td>
+          <td class="stock">200ms</td><td class="stock">—</td>
+          <td class="num sep"><span class="dash">—</span></td><td class="num">2s</td><td class="num">2s</td>
+          <td class="num">5s</td><td class="num">5s</td><td class="num">5s</td></tr>
+        <tr><td>Authorino cache TTL</td>
+          <td class="stock">60s</td><td class="stock">—</td>
+          <td class="num sep"><span class="dash">—</span></td><td class="num">3600s</td><td class="num">3600s</td>
+          <td class="num">3600s</td><td class="num">3600s</td><td class="num">3600s</td></tr>
+        <tr><td>Authorino replicas</td>
+          <td class="stock">1</td><td class="stock">—</td>
+          <td class="num sep"><span class="dash">—</span></td><td class="num"><span class="dash">—</span></td><td class="num"><span class="dash">—</span></td>
+          <td class="num"><span class="dash">—</span></td><td class="num">2</td><td class="num">4</td></tr>
+        <tr><td>Authorino cache pre-warm</td>
+          <td class="stock">none</td><td class="stock">—</td>
+          <td class="num sep"><span class="dash">—</span></td><td class="num"><span class="dash">—</span></td><td class="num"><span class="dash">—</span></td>
+          <td class="num"><span class="dash">—</span></td><td class="num">c=1 (8 reqs)</td><td class="num">c=10 → c=80, 2 pods</td></tr>
+        <tr><td>maas-api <code>DB_MAX_OPEN_CONNS</code> / <code>DB_MAX_IDLE_CONNS</code></td>
+          <td class="stock">∞ / 2</td><td class="stock">—</td>
+          <td class="num sep"><span class="dash">—</span></td><td class="num"><span class="dash">—</span></td><td class="num"><span class="dash">—</span></td>
+          <td class="num">100 / 25</td><td class="num">100 / 25</td><td class="num">100 / 25</td></tr>
+        <tr><td>Postgres <code>POSTGRESQL_MAX_CONNECTIONS</code></td>
+          <td class="stock">100</td><td class="stock">—</td>
+          <td class="num sep"><span class="dash">—</span></td><td class="num"><span class="dash">—</span></td><td class="num"><span class="dash">—</span></td>
+          <td class="num">200</td><td class="num">200</td><td class="num">200</td></tr>
+        <tr><td>rhods-operator / ai-gateway-operator replicas</td>
+          <td class="stock">1</td><td class="stock">—</td>
+          <td class="num sep">0</td><td class="num">0</td><td class="num">0</td>
+          <td class="num">0</td><td class="num">0</td><td class="num">0</td></tr>
+        <tr><td>maas-controller replicas</td>
+          <td class="stock">1</td><td class="stock">—</td>
+          <td class="num sep"><span class="dash">—</span></td><td class="num">0</td><td class="num">0</td>
+          <td class="num">0</td><td class="num">0</td><td class="num">0</td></tr>
+        <tr><td>ai-gateway-controller / odh-model-controller replicas</td>
+          <td class="stock">1</td><td class="stock">—</td>
+          <td class="num sep"><span class="dash">—</span></td><td class="num"><span class="dash">—</span></td><td class="num"><span class="dash">—</span></td>
+          <td class="num">0</td><td class="num">0</td><td class="num">0</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="tbl-caption">
+    "<span class="dash">—</span>" = not changed for that level (stock value in effect).
+    All circuit-breaker values move together per cluster: one value per level, applied to
+    <code>max_connections</code>, <code>max_pending_requests</code> and <code>max_requests</code> alike.
+    <strong>*</strong> 1024 is the ceiling of the <em>supported annotation</em>
+    (<code>MaxExtProcMaxRequests</code>); the 2048 and 10500 rows are above it and must have come
+    from the EnvoyFilter fallback — see the open question in 02.
+  </p>
+</section>
+
+<!-- ==================== sizing ==================== -->
+<section id="sizing">
+  <h3 class="section">Sizing the knobs for a run</h3>
+  <p class="section-sub">Pick values from the workload, not from this table. Everything follows
+  from one number: how long a single response occupies the pipeline.</p>
+
+  <h4>The model</h4>
+  <pre class="formula"><b>response duration</b>   ≈ TTFT + output_tokens × ITL        <span class="cmt">1s + 500 × 30ms = 16.0s</span>
+<b>in-flight ext_proc</b>  ≈ min(c, ext_proc budget)          <span class="cmt">each request holds one stream end-to-end</span>
+<b>achieved rps</b>        ≈ min(c, budget) / duration        <span class="cmt">5000 / 16.3 = 307   (measured 297)</span>
+<b>in-flight auth</b>      ≈ rps × auth latency               <span class="cmt">bounded above by rps × auth_timeout</span></pre>
+  <p class="tbl-caption">
+    The ext_proc budget is a <strong>concurrency cap, not a throughput cap</strong>. Raising it
+    does not make the system faster; it raises the number of users admitted, and throughput
+    follows from the response duration. Finding 1's sweep is the clean proof: with the stock
+    budget of 8, exactly 8 users pass and 16 fail.
+  </p>
+
+  <h4>Duration by payload, and the ceiling it implies</h4>
+  <div class="table-wrap">
+    <table>
+      <thead><tr>
+        <th>forge payload</th><th class="num">output tokens</th><th class="num">duration @ ITL 30ms</th>
+        <th class="num sep">max rps @ budget 256</th><th class="num">@ 1024</th><th class="num">@ 10500</th>
+      </tr></thead>
+      <tbody>
+        <tr><td><code>XS</code></td><td class="num">50</td><td class="num">2.5s</td>
+          <td class="num sep">102</td><td class="num">410</td><td class="num">—</td></tr>
+        <tr><td><code>default</code></td><td class="num">128</td><td class="num">4.8s</td>
+          <td class="num sep">53</td><td class="num">212</td><td class="num">—</td></tr>
+        <tr><td><code>L</code> <span class="dash">(≈ the campaign payload)</span></td><td class="num">500</td><td class="num">16.0s</td>
+          <td class="num sep">16</td><td class="num">64</td><td class="num">656</td></tr>
+        <tr><td><code>XL</code></td><td class="num">4000</td><td class="num">121s</td>
+          <td class="num sep">2</td><td class="num">8</td><td class="num">87</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="tbl-caption">
+    Payloads from <code>config.d/workloads.yaml</code>; duration at the harness default
+    <code>sim.time_to_first_token: 1000ms</code> / <code>inter_token_latency: 30ms</code>. The rps
+    columns are the ceiling the <em>budget</em> imposes — the actual rate is
+    <code>min(c, budget) / duration</code>, so a run below the budget is limited by its own
+    concurrency instead. Consequence worth internalising: at the supported ceiling of 1024, a
+    long-output payload cannot exceed ~64 rps. Past that point the answer is a shorter payload
+    or a product fix, not a bigger number (the <code>extproc_max_requests</code> preset says the
+    same thing).
+  </p>
+
+  <h4>Per-knob sizing rules</h4>
+  <div class="table-wrap">
+    <table>
+      <thead><tr>
+        <th style="min-width:190px">Knob</th><th>Rule</th><th style="min-width:150px">Campaign value it yields</th>
+      </tr></thead>
+      <tbody>
+        <tr><td>ext_proc budget <span class="dash">(02, 03)</span></td>
+          <td>≥ target concurrency; 1.5–2× it for warmup overlap and retry amplification. Inverse: a fixed budget caps concurrency at that number.</td>
+          <td class="num">c=1000 → 1024<br>c=5000 → 10500 (2.1×)</td></tr>
+        <tr><td>auth-service CB <span class="dash">(04)</span></td>
+          <td>≥ rps × auth_timeout — Little's law on the Check RPC, taking the worst case where every Check runs to the deadline.</td>
+          <td class="num">300 × 5s = 1500<br>→ stock 1024 too small</td></tr>
+        <tr><td>WASM auth timeout <span class="dash">(05)</span></td>
+          <td>&gt; p99 Check latency at the target rate. Raising it converts fast failures into slow successes — and raises in-flight auth, so 04 must move with it.</td>
+          <td class="num">2s to c≈1000<br>5s beyond</td></tr>
+        <tr><td>Authorino cache TTL <span class="dash">(06)</span></td>
+          <td>Perf runs: ≫ run duration, so auth is paid once. Auth-focused runs: leave at stock 60s, or the auth path is not being measured.</td>
+          <td class="num">3600s</td></tr>
+        <tr><td>Authorino replicas <span class="dash">(07)</span></td>
+          <td>≈ rps × CPU-per-Check / usable cores per pod. Only pays off once connections spread (04).</td>
+          <td class="num">297 rps × ~12ms<br>≈ 3.5 cores → 4 pods</td></tr>
+        <tr><td>Pre-warm <span class="dash">(08)</span></td>
+          <td>Enough requests to populate one cache entry per distinct API key, at a concurrency the cold system can absorb — tens, not thousands.</td>
+          <td class="num">c=1 → c=10 → c=80</td></tr>
+        <tr><td>maas-api pool <span class="dash">(09)</span></td>
+          <td>≥ concurrent metadata calls = cache-miss rate × metadata latency. Near zero at TTL 3600; size it for the auth-focused case.</td>
+          <td class="num">100 / 25</td></tr>
+        <tr><td>Postgres <span class="dash">(10)</span></td>
+          <td>≥ maas-api pool + other clients, with headroom. ~2× the pool.</td>
+          <td class="num">200</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="tbl-caption">
+    CPU-per-Check: the campaign's Authorino peak was 3.47 cores at ~297 rps ≈ <strong>12 ms per
+    request</strong> with a warm cache and identity metrics off. The cold-path figures from the
+    pprof work are far higher — 97 ms, or 68 ms with identity metrics off — so a run without
+    §6 and §8 needs roughly 6× the Authorino capacity for the same rate.
+  </p>
+
+  <h4>Which ceiling binds first</h4>
+  <p class="section-sub">The campaign is a ladder: each knob was raised only after the previous
+  one stopped being the limit. Expect to walk it in the same order.</p>
+  <ol class="ladder">
+    <li><strong>ext_proc budget / response duration</strong> — the admission ceiling. Stock 8 → 1024 → 2048 → 10500.</li>
+    <li><strong>Auth deadline</strong> — Check RPCs that overrun it become empty 500s, fail-closed. 200ms → 2s → 5s.</li>
+    <li><strong>Authorino CPU per Check</strong> — CEL recompilation dominates; attacked with identity metrics off, cache TTL, pre-warm, replicas.</li>
+    <li><strong>Connection pinning</strong> — extra replicas are idle until connections spread across them.</li>
+    <li><strong>maas-api / Postgres</strong> — the metadata backend behind uncached auth.</li>
+  </ol>
+
+  <h4>Reading the failures — which knob the 500s are pointing at</h4>
+  <div class="table-wrap">
+    <table>
+      <thead><tr>
+        <th style="min-width:230px">Symptom</th><th>Binding constraint</th><th class="num">Knob</th>
+      </tr></thead>
+      <tbody>
+        <tr><td>Instant (&lt;1 ms) empty 500, <code>ext_proc_error … reset_reason: overflow</code>, auth never runs</td>
+          <td>ext_proc circuit breaker</td><td class="num">02, 03</td></tr>
+        <tr><td>500 at ≈ the auth timeout (0.2 / 2 / 5 s), <code>kuadrant_wasm_shim: gRPC status code is not OK</code></td>
+          <td>Authorino too slow, or auth cluster overflow</td><td class="num">05, 06, 07 / 04</td></tr>
+        <tr><td>500s only in the first seconds of a level, clean afterwards</td>
+          <td>cold Authorino cache (start stampede)</td><td class="num">08</td></tr>
+        <tr><td>Throughput flat as concurrency rises, pinned at <code>budget / duration</code></td>
+          <td>ext_proc budget is the admission ceiling</td><td class="num">02</td></tr>
+        <tr><td>One Authorino pod at N cores, the others near idle</td>
+          <td>connection pinning (<code>cx_total</code> = 2)</td><td class="num">04, 07</td></tr>
+        <tr><td><code>FATAL: too many connections</code> / <code>53300</code></td>
+          <td>DB pool or Postgres cap</td><td class="num">09, 10</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="tbl-caption">
+    The 500 latency distribution separates the top two rows without any log reading: the Nov 23
+    campaign measured <strong>88.6 % of 500s under 0.5 ms</strong> (overflow) and
+    <strong>11.4 % in the 1–2.5 s band</strong> (auth-deadline kills). Plot the 500 latency
+    histogram first; it tells you which half of the stack to touch.
+  </p>
+  <div class="note principle">
+    <b>Telemetry marker — isolating gateway-local failures</b>
+    In <code>istio_requests_total</code> at the gateway the two populations split perfectly by
+    label: successful requests attribute to the model workload, while Envoy-local replies have
+    no upstream host and attribute to <code>destination_workload="unknown"</code>. So
+    <code>sum(rate(istio_requests_total{reporter="source", destination_workload="unknown",
+    response_code="500"}[1m]))</code> is the overflow/deadline rate, separable from any failure
+    the model itself produced.
+  </div>
+
+  <h4>Planning a sweep — which values to actually test</h4>
+  <p class="section-sub">The presets in <code>presets.d/matbenchmarking.yaml</code> already encode
+  the method; reuse them rather than hand-rolling levels.</p>
+  <ol class="ladder steps">
+    <li><strong>Predict the ceiling</strong> before running: <code>budget / duration</code> from
+      the model above. That is the rate the run should reach if the budget is the only limit.</li>
+    <li><strong>Pin everything that is not under test above its binding point</strong>, so one
+      ceiling is the variable. The <code>auth_timeout</code> preset does exactly this — it fixes
+      <code>extproc_max_requests: 256</code> so the circuit breaker cannot be the explanation,
+      then sweeps <code>platform.praxis.auth_timeout: ["1s", "5s", "10s", "15s"]</code>. The
+      ext_proc overflow share should stay flat across those steps; whatever moves is the auth
+      path's contribution.</li>
+    <li><strong>Sweep the knob as a <code>deployment_level</code> dimension</strong>, not as
+      separate runs — forge redeploys per value and keeps the comparison in one matrix:
+      <code>test.matrix_benchmarking.deployment_level.dimensions</code> with e.g.
+      <code>platform.praxis.extproc_max_requests: [256, 512, 1024]</code>, plus
+      <code>workload_level</code> concurrency from <code>workloads.sweeps</code>.</li>
+    <li><strong>Choose levels that straddle the prediction.</strong> Octave steps
+      (256 / 512 / 1024) confirm the trend; to locate a cliff, step finely around the predicted
+      value instead — the <code>cutoff_level</code> preset sweeps
+      <code>[128, 192, 256, 320, 384, 448, 512]</code> at two budgets to map the shedding curve.</li>
+    <li><strong>Vary the duration, not just the budget</strong>, when the question is about the
+      admission model itself: <code>sim_inter_token_latency</code> sweeps ITL 5/15/30/60 ms at a
+      fixed budget and checks each step's measured rate against the predicted ceiling. Agreement
+      there is what validates the model for a new payload.</li>
+  </ol>
+  <div class="note">
+    <b>Pick values the mechanism can accept</b>
+    Three traps constrain the level list before performance does: the annotation silently falls
+    back to <strong>8</strong> outside 1–1024 (so a sweep containing 2048 measures the stock
+    budget, not 2048); <code>max_concurrent_streams</code> must stay ≥ the per-connection share
+    of the budget or it becomes the hidden ceiling; and the auth CB must be raised alongside any
+    increase in the auth timeout. Verify each level landed before trusting its data point.
+  </div>
+</section>
+
+<!-- ==================== order of operations ==================== -->
+<section id="order">
+  <h3 class="section">Order of operations</h3>
+  <p class="section-sub">Several of these settings are applied <em>by</em> a controller that a
+  later step switches off. Apply them in this order or they silently do nothing.</p>
+  <ol class="ladder steps">
+    <li><strong>Deploy the platform</strong> with every operator running.</li>
+    <li><strong>Controller-mediated settings first</strong> — the MaasTenantConfig annotations
+      (01, 02, 03). These are requests to a controller, not writes: once the
+      ai-gateway-controller is at 0 replicas (step 7) annotating does nothing at all.</li>
+    <li><strong>Operator-env settings</strong> — the auth timeout (05) travels OLM Subscription →
+      operator Deployment → re-rendered wasm EnvoyFilter → istiod push. Wait for the live
+      listener to show it. <strong>The kuadrant/RHCL operator is deliberately never scaled to
+      0</strong>: it owns that re-render and the AuthPolicy → AuthConfig translation.</li>
+    <li><strong>Directly-owned objects</strong> — the EnvoyFilters for budgets above 1024 (02,
+      03) and the auth cluster (04). No controller needed, and nothing reconciles them away.</li>
+    <li><strong>Generated-CR patches</strong> — the AuthPolicy cache TTL (06). Kuadrant must be
+      alive to translate it; maas-controller must be at 0 (or the patch re-applied after its
+      next reconcile).</li>
+    <li><strong>Anything needing a pod restart</strong> — Authorino replicas (07), maas-api env
+      (09), Postgres max_connections (10). Before the run, never during.</li>
+    <li><strong>Scale the operators to 0 (11) — last</strong>, after every controller-mediated
+      change has landed <em>and</em> been verified.</li>
+    <li><strong>Run every config check</strong> from the sections below. This is the last moment
+      a silent fallback is cheap to find.</li>
+    <li><strong>Pre-warm (08), then start the level.</strong></li>
+  </ol>
+  <div class="note principle">
+    <b>Verification principle — applies to every knob</b>
+    Never trust the object you patched; read what the data plane actually runs. Envoy-side
+    settings are verified against the gateway's live <code>config_dump</code> — the CR or
+    annotation only <em>requests</em> a change, and silent fallbacks and no-op merges are the
+    normal failure mode here. AuthPolicy changes are verified against the <em>generated</em>
+    AuthConfigs in <code>kuadrant-system</code>, which are what Authorino evaluates. Each section
+    gives a config check (what is in effect) and, where one exists, a runtime check (what the
+    load observes).
+  </div>
+</section>
+
+<!-- ==================== 01 ==================== -->
+<section class="knob" id="s1">
+  <div class="knob-head">
+    <span class="knob-no">01</span>
+    <div style="min-width:0">
+      <div class="pills"><span class="pill envoy">Envoy</span></div>
+      <h2>ext_proc response <code>processing_mode</code> = STREAMED</h2>
+    </div>
+  </div>
+  <div class="actions">
+    <dl class="facts">
+      <div><dt class="decide">How to choose it</dt><dd>
+        <p>Binary, and STREAMED is the answer for any SSE workload — it is the mode the whole campaign characterises. Use BUFFERED only to reproduce a pre-#250 build, knowing it inflates gateway memory and delays every response to its full generation time.</p>
+      </dd></div>
+      <div><dt class="set">How to set it</dt><dd>
+        <p>On builds after ai-gateway-controller PRs #249/#250 (the report's cluster) — and while that controller is still running:</p>
+        <pre class="cmd">oc annotate maastenantconfig default-tenant -n models-as-a-service \
+    maas.opendatahub.io/experimental-extproc-response-body-mode=STREAMED --overwrite</pre>
+        <p>On older builds there is no CR knob: patch the ext_proc filters' <code>processing_mode.response_body_mode</code> via an EnvoyFilter (same MERGE-on-filter approach as the circuit-breaker fallback in 02).</p>
+      </dd></div>
+      <div><dt class="verify">How to verify</dt><dd>
+        <p><strong>Config</strong> — the live filter config must show <code>response_body_mode: STREAMED</code> (Finding 2 read exactly this field):</p>
+        <pre class="cmd">oc exec -n openshift-ingress deploy/maas-default-gateway-openshift-default -- \
+    pilot-agent request GET config_dump | grep -B2 -A6 response_body_mode</pre>
+        <p><strong>Runtime</strong> — BUFFERED delivers the whole body at once after full generation; STREAMED shows the client receiving SSE chunks progressively (TTFT ≈ 1s + path latency, then ~30 ms inter-chunk gaps). A single burst at ~16 s means it is still buffered, and the measured TTFT will equal the total latency.</p>
+      </dd></div>
+    </dl>
+  </div>
+  <dl class="facts context">
+    <div><dt>What it is</dt><dd><p>How the gateway's ext_proc filters (<code>envoy.filters.http.ext_proc.ipp-pre</code> / <code>.ipp</code>) hand the <em>response</em> body to the praxis payload processors: <code>BUFFERED</code> (whole body collected first) or <code>STREAMED</code> (chunks forwarded as they arrive).</p></dd></div>
+    <div><dt>Where it lives</dt><dd><p>The ext_proc HTTP filters run in the Envoy process of the <code>maas-default-gateway</code> pods (<code>openshift-ingress</code>). That runtime configuration is not a single object: the ai-gateway-controller applies an EnvoyFilter CR in <code>openshift-ingress</code> (rendered from its vendored <code>praxis-extproc</code> overlay, upstream <code>opendatahub-io/praxis-extproc</code>), and istiod merges it into the pods' live Envoy config — observed in the gateway's <code>config_dump</code> during the investigation (Finding 1).</p></dd></div>
+    <div><dt>Why</dt><dd><p>With SSE responses (500 tokens, ~16 s at ITL 30 ms), BUFFERED holds the entire response in gateway memory and delays delivery to the client. STREAMED makes the gateway a pass-through for token streams — TTFT and ITL reach the client unmodified, which is why the in-cluster levels show p50 latency 16.3 s ≈ the 16 s simulator floor.</p></dd></div>
+    <div><dt>Consequences</dt><dd>
+      <ul>
+        <li>Each in-flight streaming request <strong>holds an ext_proc stream for its full response duration</strong> — the premise of the whole sizing model above, and what makes the circuit-breaker budget (02) the dominant knob.</li>
+        <li>Token metering fails open on this path (Finding 2): the wasm shim's JSON-path extraction (<code>/usage/total_tokens</code>) cannot parse a <code>data:</code> event stream, so the token quota on the MaaSSubscription is never counted. Fine for perf runs; wrong for quota-focused runs.</li>
+      </ul>
+    </dd></div>
+  </dl>
+</section>
+
+<!-- ==================== 02 ==================== -->
+<section class="knob" id="s2">
+  <div class="knob-head">
+    <span class="knob-no">02</span>
+    <div style="min-width:0">
+      <div class="pills"><span class="pill envoy">Envoy</span></div>
+      <h2>Circuit breakers — the two payload ext_proc clusters</h2>
+      <p class="knob-sub">payload-pre-processing-extproc · payload-processing-extproc</p>
+    </div>
+  </div>
+  <div class="actions">
+    <dl class="facts">
+      <div><dt class="decide">How to choose it</dt><dd>
+        <p><strong>budget ≥ target concurrency</strong>, since every in-flight request holds a stream for its whole response; 1.5–2× for warmup overlap and retry amplification. The campaign used 1024 at c=1000 and 10500 at c=5000 (2.1×).</p>
+        <p>Then sanity-check the rate it permits: <code>budget / duration</code>. At the supported ceiling of 1024 a 16 s response caps at ~64 rps, and a 4.8 s one at ~212 rps. If the target rate needs more than the ceiling allows, the fix is a shorter payload or an upstream change — not a larger number, which the annotation will refuse anyway.</p>
+        <p>To sweep it, use the <code>extproc_max_requests</code> preset's dimension (<code>[256, 512, 1024]</code>); to find the shedding cliff, step finely around the predicted ceiling as <code>cutoff_level</code> does.</p>
+      </dd></div>
+      <div><dt class="set">How to set it</dt><dd>
+        <p>The supported knob, valid range 1–1024, read by the ai-gateway-controller — so it must still be running:</p>
+        <pre class="cmd">oc annotate maastenantconfig default-tenant -n models-as-a-service \
+    maas.opendatahub.io/experimental-extproc-max-requests=1024 --overwrite</pre>
+        <ul>
+          <li><strong>Out-of-range values are silently rejected and fall back to 8</strong> — not clamped. Annotating 2048 gives you 8 again, with only a controller log line (where the 1–1024 range comes from: <a href="#s2" style="text-decoration:none">"Where the 1024 limit is set"</a> below).</li>
+          <li>Annotation-only changes may wait for the controller's resync (PR #250 added annotation-watching only for the response-body-mode key) — budget for a reconcile delay.</li>
+        </ul>
+        <p>For values <strong>above 1024</strong> the annotation cannot be used. The documented fallback is the hand-applied EnvoyFilter in <code>ext-proc-circuit-breakers.yaml</code> (CLUSTER MERGE on both payload clusters). The operator does not own that object, so it survives reconcile — and with the ai-gateway-controller at 0 (11), nothing rewrites it.</p>
+      </dd></div>
+      <div><dt class="verify">How to verify</dt><dd>
+        <p><strong>Config</strong> — read the <em>effective</em> Envoy config, never the annotation:</p>
+        <pre class="cmd">./show-active-rules.sh payload
+<span class="cmt"># expect: max_requests = max_pending = max_connections = &lt;N&gt; on BOTH clusters,
+# and exactly ONE thresholds entry per cluster</span></pre>
+        <p>The single-entry check matters: an EnvoyFilter MERGE <strong>appends</strong> to repeated fields, so two <code>thresholds</code> entries means the original 8 may still be in force. The script prints every entry for this reason.</p>
+        <p><strong>Runtime</strong> — under load, zero <code>ext_proc_error_gRPC_error_14 … overflow</code> entries in the Envoy access log, and throughput that tracks <code>c / duration</code> rather than pinning at <code>budget / duration</code>.</p>
+      </dd></div>
+    </dl>
+  </div>
+  <dl class="facts context">
+    <div><dt>What the fields mean</dt><dd><p>Envoy cluster circuit breakers, per priority:</p>
+      <ul>
+        <li><code>max_connections</code> — cap on TCP connections Envoy opens to the cluster.</li>
+        <li><code>max_pending_requests</code> — cap on requests queued waiting for a connection.</li>
+        <li><code>max_requests</code> — cap on total in-flight requests (HTTP/2 streams) across the cluster, regardless of connection count.</li>
+      </ul>
+      <p>When any cap is exceeded the cluster overflows: Envoy resets the request before it reaches the upstream and synthesizes an instant empty HTTP 500 — <code>ext_proc_error_gRPC_error_14{…reset_reason:_overflow…}</code>, sub-millisecond TTFB, auth never runs (Finding 1).</p>
+    </dd></div>
+    <div><dt>Where it lives</dt><dd><p>The two synthetic clusters in the gateway's live Envoy config. They have <strong>no Istio service host</strong>, so DestinationRules cannot reach them — only the MaasTenantConfig annotation or a direct EnvoyFilter can.</p></dd></div>
+    <div><dt>Where the 1024 limit is set</dt><dd>
+      <p>Traced to the controller source on 2026-12-03 — <code>opendatahub-io/ai-gateway-controller</code> (runs as <code>redhat-ods-applications/deploy/ai-gateway-controller</code>, <code>odh-ai-gateway-controller-rhel9</code>):</p>
+      <ul>
+        <li><code>pkg/tenant/constants.go</code>: <code>MaxExtProcMaxRequests int64 = 1024</code>. The code comment gives the rationale: the bound <strong>mirrors Envoy's own stock circuit-breaker default</strong> for <code>max_requests</code> — it is not an arbitrary product cap, so "above 1024" means requesting behavior beyond Envoy's default.</li>
+        <li><code>pkg/tenant/extproc_concurrency.go</code>: the enforcement — parses the annotation, and on a parse failure or a value outside 1–1024 returns <code>DefaultExtProcMaxRequests = 8</code> with only a <code>"Ignoring invalid ExtProc concurrency annotation; using default"</code> log line. Nothing surfaces in the MaasTenantConfig status, which is why the fallback is silent.</li>
+        <li>forge mirrors the ceiling (<code>MAX_EXTPROC_MAX_REQUESTS</code> in <code>enable_maas_praxis</code>) and refuses out-of-range values before annotating, so a sweep can never silently measure the stock budget.</li>
+      </ul>
+      <p>Caveat: verified against upstream <code>main</code>; a cluster's built image could carry a different constant — which is exactly the open question below (a build with a raised ceiling is one candidate explanation for the campaign's 2048/10500). The empirical check for a given build: annotate an out-of-range value and read the effective limits back from <code>config_dump</code>.</p>
+    </dd></div>
+    <div><dt>Why it matters</dt><dd><p>The stock budget is <strong>8</strong> (a deliberate "ExtProc concurrency budget, paired with max_body_bytes 10 MiB"). With it, throughput pins at <code>8 / extproc_latency</code> and everything above fails instantly — Finding 1 measured exactly that: 8 users pass, 16 fail. Above the budget failure is instant while success is slow, so a closed-loop generator retries immediately and the failure fraction snaps to ~100 %.</p></dd></div>
+  </dl>
+  <div class="note">
+    <b>⚠ Open question for the forge work</b>
+    The report shows 2048 (c=2000) and 10500 (c=3000/5000) in effect — above the annotation's 1024
+    ceiling, and at levels where the ai-gateway-controller was already scaled to 0, which would
+    make the annotation inert regardless of its value. Both point to the EnvoyFilter fallback,
+    but that is inference: confirm from the run logs before automating either path.
+  </div>
+</section>
+
+<!-- ==================== 03 ==================== -->
+<section class="knob" id="s3">
+  <div class="knob-head">
+    <span class="knob-no">03</span>
+    <div style="min-width:0">
+      <div class="pills"><span class="pill envoy">Envoy</span></div>
+      <h2><code>http2.max_concurrent_streams</code> on both payload clusters</h2>
+    </div>
+  </div>
+  <div class="actions">
+    <dl class="facts">
+      <div><dt class="decide">How to choose it</dt><dd>
+        <p>Set it equal to the cluster budget (02) and it can never be the binding limit. Strictly it only needs to satisfy <code>streams_per_connection × connections ≥ budget</code>, which is why the campaign left it at 2048 while the budget went to 10500 — that implies at least six connections were in play. Equal-to-budget is the safe default; anything lower is a second ceiling to reason about.</p>
+      </dd></div>
+      <div><dt class="set">How to set it</dt><dd>
+        <p>The 02 annotation writes this fourth limit too (same 1024 ceiling). Above that, the EnvoyFilter fallback sets it under <code>typed_extension_protocol_options</code> → <code>explicit_http_config</code> → <code>http2_protocol_options.max_concurrent_streams</code> — the exact shape is in <code>ext-proc-circuit-breakers.yaml</code>.</p>
+      </dd></div>
+      <div><dt class="verify">How to verify</dt><dd>
+        <p><strong>Config</strong> — <code>show-active-rules.sh</code> prints the three breaker limits but <em>not</em> this field, so read it from the config dump, and check <strong>where</strong> it landed:</p>
+        <pre class="cmd">oc exec -n openshift-ingress deploy/maas-default-gateway-openshift-default -- \
+    pilot-agent request GET 'config_dump?resource=dynamic_active_clusters' \
+  | python3 -c 'import json,sys
+for c in json.load(sys.stdin)["configs"]:
+    cl = c["cluster"]
+    if "extproc" not in cl.get("name",""): continue
+    print(cl["name"], json.dumps(cl.get("typed_extension_protocol_options"), indent=1))'</pre>
+        <p>⚠ Trap (Finding 4): patching the legacy top-level <code>http2_protocol_options</code> when Envoy stores the config under <code>typed_extension_protocol_options</code> is a <strong>silent no-op</strong> — the patch never appears in the dump at all. Printing the whole object, rather than grepping for the field name, is what distinguishes "set to N" from "never landed".</p>
+        <p><strong>Runtime</strong> — <code>pilot-agent request GET clusters</code> on the payload clusters: <code>rq_active</code> must be able to climb past this value, which it can only do if <code>cx_active</code> grew to carry it.</p>
+      </dd></div>
+    </dl>
+  </div>
+  <dl class="facts context">
+    <div><dt>What it is</dt><dd><p>Cap on concurrent HTTP/2 streams <strong>per connection</strong> from the gateway to the ext_proc gRPC server. Each ext_proc call is one stream.</p></dd></div>
+    <div><dt>Where it lives</dt><dd><p>The clusters' protocol options in the gateway's live Envoy config. Stock value 8, set together with the budget in the vendored overlay.</p></dd></div>
+    <div><dt>Why it matters</dt><dd><p>With few long-lived gRPC connections, the per-connection cap can bind before the cluster-level <code>max_requests</code> does, producing the same overflow 500s from a limit nobody raised.</p></dd></div>
+  </dl>
+</section>
+
+<!-- ==================== 04 ==================== -->
+<section class="knob" id="s4">
+  <div class="knob-head">
+    <span class="knob-no">04</span>
+    <div style="min-width:0">
+      <div class="pills"><span class="pill envoy">Envoy</span></div>
+      <h2>Circuit breakers on <code>kuadrant-auth-service</code></h2>
+    </div>
+  </div>
+  <div class="actions">
+    <dl class="facts">
+      <div><dt class="decide">How to choose it</dt><dd>
+        <p><strong>≥ rps × auth_timeout.</strong> In-flight auth streams are Little's law on the Check RPC, and the worst case is every Check running to the deadline. At ~300 rps with a 5 s timeout that is up to 1500 concurrent streams — which is why the stock 1024 stopped being enough at exactly the level where the timeout went to 5 s. The two knobs must move together.</p>
+        <p>This is a derivation from the measured rates rather than a figure the campaign reported, so treat it as the lower bound to budget against, not a measurement.</p>
+      </dd></div>
+      <div><dt class="set">How to set it</dt><dd><p>EnvoyFilter MERGE against the cluster. The matching rules that were proven to work are documented in <code>auth-connection-spread.yaml</code>:</p>
+        <ul>
+          <li>mirror the operator's own ADD match — a <strong>service</strong> match on <code>authorino-authorino-authorization.kuadrant-system.svc.cluster.local</code>; a name-only match does not reach clusters ADDed by another EnvoyFilter;</li>
+          <li>the filter's <strong>name must sort after</strong> <code>kuadrant-auth-maas-default-gateway</code> — istiod applies EnvoyFilters in name order, and one sorting earlier patches a cluster that does not exist yet, silently;</li>
+          <li>direct edits of the operator's own EnvoyFilter are reverted by reconcile.</li>
+        </ul>
+      </dd></div>
+      <div><dt class="verify">How to verify</dt><dd>
+        <p><strong>Config</strong> — the thresholds must appear in the live <code>config_dump</code> for <code>kuadrant-auth-service</code>. If they never do, the known MERGE-on-ADD limitation is in force and no amount of retrying the patch will help; the upstream fix is required.</p>
+        <p><strong>Runtime</strong> — from inside the gateway pod:</p>
+        <pre class="cmd">pilot-agent request GET clusters | grep -A15 kuadrant-auth-service
+<span class="cmt"># cx_active / cx_total / rq_active / rq_timeout / rq_success</span></pre>
+        <p>Healthy looks like: no overflow-signature 500s at the auth stage, <code>rq_active</code> free to exceed the old plateau (~238 in the failing captures), and <code>rq_timeout</code> small next to <code>rq_success</code> — the collapse signature was 96–99 % timeouts with <code>cx_connect_fail</code> at 0.</p>
+      </dd></div>
+    </dl>
+  </div>
+  <dl class="facts context">
+    <div><dt>What it is</dt><dd><p>The same three Envoy breaker fields, on the cluster the kuadrant wasm shim uses for its Check RPCs to Authorino (<code>kuadrant-system</code>, port 50051).</p></dd></div>
+    <div><dt>Where it lives</dt><dd><p>ADDed by the kuadrant operator's own EnvoyFilter (<code>kuadrant-auth-maas-default-gateway</code> in <code>openshift-ingress</code>). Stock: Envoy defaults, 1024 each. Not raised until c=2000.</p></dd></div>
+    <div><dt>Why it matters</dt><dd><p>The shim sends <strong>one Check RPC per request</strong>; the Authorino-side cache (06) removes the evaluation cost but not the RPC. So in-flight auth scales with the request rate, and the c=2000 error list shows the result of running out: "Envoy Authorino overflow (1770)".</p></dd></div>
+    <div><dt>Related levers</dt><dd><p>Not in the report table but likely in play (Finding 4):</p>
+      <ul>
+        <li><code>max_requests_per_connection</code> on the same cluster — forces connection cycling so kube-proxy can spread auth across Authorino replicas. All auth otherwise rides 2 long-lived HTTP/2 connections pinned to one pod.</li>
+        <li>The RHCL 1.5 headless-Authorino fix (kuadrant-operator PR #2281) is the proper upstream resolution.</li>
+      </ul>
+    </dd></div>
+  </dl>
+</section>
+
+<!-- ==================== 05 ==================== -->
+<section class="knob" id="s5">
+  <div class="knob-head">
+    <span class="knob-no">05</span>
+    <div style="min-width:0">
+      <div class="pills"><span class="pill envoy">Envoy</span></div>
+      <h2>WASM <code>auth-service</code> timeout (2s → 5s)</h2>
+    </div>
+  </div>
+  <div class="actions">
+    <dl class="facts">
+      <div><dt class="decide">How to choose it</dt><dd>
+        <p>It must exceed the p99 Check latency at the target rate — otherwise the overrun becomes a user-visible 500, because the shim fails closed. The campaign: 2 s held to c≈1000, 5 s from c=2000. Forge's own sweeps have gone further (<code>auth_timeout</code> dimension <code>["1s", "5s", "10s", "15s"]</code>; <code>cutoff_level</code> pins 10 s), so treat 5 s as the campaign's choice rather than a maximum.</p>
+        <p>Two costs bound it from above: a longer deadline converts fast failures into slow successes (the user waits), and it raises in-flight auth streams proportionally, so <strong>04 must be sized for rps × the new timeout</strong>. Sweep it only with the ext_proc budget pinned, or the two effects are indistinguishable.</p>
+      </dd></div>
+      <div><dt class="set">How to set it</dt><dd><p>Already a forge knob — <code>platform.praxis.auth_timeout</code> (default <code>5s</code>): <code>enable_maas_praxis</code> patches the kuadrant operator's OLM Subscription <code>spec.config.env</code> with <code>AUTH_SERVICE_TIMEOUT</code> and triggers a reconcile. <code>null</code> removes the override and restores the 200 ms platform baseline. RHOAIENG-71638 is Red Hat's documented <code>AUTH_SERVICE_TIMEOUT=2s</code> workaround.</p>
+        <p>The Subscription is the source of truth — patching the operator Deployment directly is undone by OLM.</p>
+      </dd></div>
+      <div><dt class="verify">How to verify</dt><dd>
+        <p><strong>Config</strong> — forge already does this: <code>verify_auth_timeout</code> reads the gateway's live listener config (wasm shim → <code>services.auth-service.timeout</code>) and <strong>fails the run</strong> on mismatch, after waiting for the operator re-render and the istiod push. Manually:</p>
+        <pre class="cmd">oc exec -n openshift-ingress deploy/maas-default-gateway-openshift-default -- \
+    pilot-agent request GET config_dump | grep -B3 -A3 '"auth-service"'
+<span class="cmt"># expect "timeout": "5s" in the wasm shim's services block</span></pre>
+        <p>Three hops have to complete before this reads true (OLM → operator → istiod), so a check run too early shows the old value and is not a failure.</p>
+        <p><strong>Runtime</strong> — the 500 latency histogram loses its cluster at the old deadline; <code>kuadrant_wasm_shim: gRPC status code is not OK</code> disappears from the gateway log.</p>
+      </dd></div>
+    </dl>
+  </div>
+  <dl class="facts context">
+    <div><dt>What it is</dt><dd><p>The deadline of the kuadrant wasm shim's Check RPC to Authorino. On overrun the shim fails <strong>closed</strong> (<code>failureMode: deny</code>) and the gateway returns an empty-details HTTP 500/503. Rate limiting, by contrast, fails open.</p></dd></div>
+    <div><dt>Where it lives</dt><dd><p>The wasm shim config inside the gateway's Envoy listener, regenerated by the RHCL kuadrant-operator from the <code>AUTH_SERVICE_TIMEOUT</code> environment variable. RHCL default: <strong>200 ms</strong>.</p></dd></div>
+    <div><dt>Why the values</dt><dd><p>From c=2000 the auth stage slows — cache-miss stampedes, connection pinning — and 5 s kept overruns from turning into 500s: "WASM timeout (1428)" appears in the c=2000 <em>failing</em> run's error list, and not in the passing one.</p></dd></div>
+    <div><dt>Scope note</dt><dd><p>From the report: the timeout covers <strong>only the Check RPC</strong>, not TTFT.</p></dd></div>
+  </dl>
+</section>
+
+<!-- ==================== 06 ==================== -->
+<section class="knob" id="s6">
+  <div class="knob-head">
+    <span class="knob-no">06</span>
+    <div style="min-width:0">
+      <div class="pills"><span class="pill authorino">Authorino</span></div>
+      <h2>Cache TTL 3600s</h2>
+    </div>
+  </div>
+  <div class="actions">
+    <dl class="facts">
+      <div><dt class="decide">How to choose it</dt><dd>
+        <p>Decide what the run is measuring. <strong>Inference-focused</strong>: TTL much longer than the run (3600 s), so auth is paid once per key and Authorino stops being a variable. <strong>Auth-focused</strong>: leave the stock 60 s — with a single shared API key a long TTL means the auth path runs once and the rest of the run measures a cache lookup.</p>
+        <p>The same caveat applies to the key count, not just the TTL: one shared key exercises one cache entry no matter how many users there are. An auth-path benchmark needs many distinct keys.</p>
+      </dd></div>
+      <div><dt class="set">How to set it</dt><dd>
+        <p>JSON-patch the AuthPolicy's rule cache stanzas — <code>auth-review-caching.sh</code> is the working implementation (idempotent <code>apply</code> / <code>revert</code> / <code>show</code>, walking the whole spec so any layout works):</p>
+        <pre class="cmd"><span class="cmt"># shape of the patch (the script computes the exact /spec/... pointer per rule):</span>
+oc patch authpolicy maas-gateway-auth -n openshift-ingress --type json -p \
+  '[{"op":"add","path":"/spec/&lt;rule&gt;/cache",
+     "value":{"ttl":3600,"key":{"selector":"&lt;key expression&gt;"}}}]'</pre>
+        <ul>
+          <li>Generated object — a maas-controller reconcile reverts it. Re-apply after any reconcile; with maas-controller at 0 (11) the patch is stable.</li>
+          <li>Raise <code>spec.evaluatorCacheSize</code> with it (the script sets 3). CONNLINK-2020: freecache silently refuses entries larger than 1/1024 of the cache size — 1 kB at the 1 MB default — and the keys embed the raw API key.</li>
+          <li>The c=3000 note "also fixed cache expressions on cluster" is this class of bug: a malformed key expression stores nothing, with no log and no metric.</li>
+        </ul>
+      </dd></div>
+      <div><dt class="verify">How to verify</dt><dd>
+        <p><strong>Config</strong> — check the <em>generated</em> AuthConfigs, not the AuthPolicy you patched:</p>
+        <pre class="cmd">./auth-review-caching.sh show
+<span class="cmt"># the kuadrant-system AuthConfigs must show the new ttl once kuadrant
+# reconciles; if they still say 60, the patch did not propagate</span></pre>
+        <p><strong>Safety — mandatory after any cache change.</strong> The caches are keyed per credential; prove it rather than assume it. A garbage bearer token must still get <strong>401</strong> and a legitimately-denied request <strong>403</strong>, never 200. A 200 means one cached identity is being served to every caller — <code>revert</code> immediately.</p>
+        <p><strong>Runtime</strong> — the real evidence that caching is working is Authorino CPU per successful request: ~12 ms warm versus 68–97 ms cold. The <code>report_auth_saturation</code> caliper report has this as a before/after indicator. Unchanged CPU after a TTL bump means the entries are not storing.</p>
+      </dd></div>
+    </dl>
+  </div>
+  <dl class="facts context">
+    <div><dt>What it is</dt><dd><p>The <code>cache.ttl</code> on the evaluation rules of the <code>maas-gateway-auth</code> AuthPolicy (<code>openshift-ingress</code>, generated by maas-controller). Kuadrant translates it into ~18 hash-named AuthConfigs in <code>kuadrant-system</code>, which are what Authorino evaluates — patch the AuthPolicy, never the AuthConfigs. maas-controller ships ttl <strong>60</strong>.</p></dd></div>
+    <div><dt>Why it matters</dt><dd><p>The full pipeline — CEL compiles, OPA, maas-api metadata hops — is the auth ceiling. With one shared key and ttl 3600 it runs once per hour and every other Check is a cheap hit.</p></dd></div>
+    <div><dt>Scope subtlety</dt><dd><p>The wasm shim still sends a Check per request. The TTL caches the <em>evaluation inside Authorino</em>; it does not remove the RPC, which is why 04 still has to be sized for the full request rate.</p></dd></div>
+  </dl>
+</section>
+
+<!-- ==================== 07 ==================== -->
+<section class="knob" id="s7">
+  <div class="knob-head">
+    <span class="knob-no">07</span>
+    <div style="min-width:0">
+      <div class="pills"><span class="pill authorino">Authorino</span></div>
+      <h2>Replicas (2 → 4)</h2>
+    </div>
+  </div>
+  <div class="actions">
+    <dl class="facts">
+      <div><dt class="decide">How to choose it</dt><dd>
+        <p><code>replicas ≈ rps × CPU-per-Check / usable cores per pod</code>. The campaign: 297 rps × ~12 ms ≈ 3.5 cores → 4 pods. Without the cache (06) and identity-metrics-off, per-Check cost is 68–97 ms and the same rate would need roughly 6× the capacity — so set those first and size the replicas afterwards.</p>
+        <p>Two constraints on the result. Extra replicas do nothing while connections stay pinned (04), so verify spreading before adding more. And the pods are BestEffort with no limits — check they fit on distinct nodes; the campaign had both replicas, the gateway and the sim pods co-located on one 15.5-core worker.</p>
+      </dd></div>
+      <div><dt class="set">How to set it</dt><dd>
+        <pre class="cmd">oc patch authorino &lt;authorino-cr-name&gt; -n kuadrant-system --type merge \
+    -p '{"spec":{"replicas":4}}'</pre>
+        <p><code>spec.replicas</code> on the Authorino CR is the supported path (Finding 4) — scaling the Deployment directly is reverted by the operator.</p>
+      </dd></div>
+      <div><dt class="verify">How to verify</dt><dd>
+        <p><strong>Config</strong> — <code>oc get authorino -n kuadrant-system</code> and the Deployment show 4/4 ready.</p>
+        <p><strong>Runtime — this is the check that matters.</strong> Ready replicas are not working replicas:</p>
+        <pre class="cmd">pilot-agent request GET clusters | grep -A15 kuadrant-auth-service   <span class="cmt"># cx_total</span>
+oc adm top pod -n kuadrant-system | grep authorino                   <span class="cmt"># CPU per pod</span></pre>
+        <p><code>cx_total</code> must exceed 2 and keep climbing, and CPU must be shared across pods. Four ready replicas with <code>cx_total: 2</code> and one pod burning alone is the pre-fix state of Finding 4 — the scale-up bought nothing.</p>
+      </dd></div>
+    </dl>
+  </div>
+  <dl class="facts context">
+    <div><dt>What / where</dt><dd><p><code>spec.replicas</code> on the Authorino CR / Deployment (<code>kuadrant-system</code>). Default 1; no resource requests or limits (BestEffort — peak 3.47 cores / 14.8 GiB at c=5000 ic).</p></dd></div>
+    <div><dt>Why it matters</dt><dd><p>Authorino's per-Check CPU is the auth ceiling: <code>AuthPipeline.evaluateAuthConfig</code> is 84.7 % of its CPU, and <code>metricLabels</code> 72–88 % of that — CEL recompiled and the auth JSON re-converted on every request. Finding 5 measured one pod saturating at 11.6 cores while a second sat idle, so capacity is a function of spreading first and replica count second.</p></dd></div>
+  </dl>
+</section>
+
+<!-- ==================== 08 ==================== -->
+<section class="knob" id="s8">
+  <div class="knob-head">
+    <span class="knob-no">08</span>
+    <div style="min-width:0">
+      <div class="pills"><span class="pill authorino">Authorino</span></div>
+      <h2>Cache pre-warm (c=1 / c=10 then c=80)</h2>
+    </div>
+  </div>
+  <div class="actions">
+    <dl class="facts">
+      <div><dt class="decide">How to choose it</dt><dd>
+        <p>Enough requests to populate one cache entry per distinct API key, issued at a concurrency the cold system can absorb — tens, not thousands. The campaign scaled the warmup with the level: c=1 (8 requests) before c=3000, and a two-step c=10 then c=80 before c=5000. Step it when one warmup pass is not enough to cover the start burst of the real level.</p>
+        <p>The ceiling on warmup concurrency is the cold auth rate: Finding 3/5 measured ~40–80 rps on one pod with a cold cache, so a warmup above that re-creates the problem it exists to avoid.</p>
+      </dd></div>
+      <div><dt class="set">How to set it</dt><dd><p>A procedure, not a patch — run the benchmark tool at tiny concurrency first (e.g. <code>guidellm-praxis-repro.sh 1 8</code>, or the forge warmup benchmark, which already exists as <code>benchmarks.warmup</code> in <code>workloads.yaml</code> at 4 streams × 48 requests), against the <strong>same API key</strong> the real level will use, then start the level.</p></dd></div>
+      <div><dt class="verify">How to verify</dt><dd><p>There is no cache-contents metric — Authorino exports no <code>authorino_*</code> series on :8080 — so verify by behaviour:</p>
+        <ul>
+          <li>the real level's <strong>first seconds</strong> show zero WASM-timeout 500s; a cold cache produces a start stampede against the deadline, which is what the c=3000 note describes happening without warmup;</li>
+          <li>Authorino CPU ramps smoothly instead of piling up goroutines (the collapse signature was 78 → 2,734 goroutines at ~1 rps completing);</li>
+          <li>within the warmup itself, the first request is slow and the rest are fast. If they are all slow, nothing is being cached — go back to 06.</li>
+        </ul>
+      </dd></div>
+    </dl>
+  </div>
+  <dl class="facts context">
+    <div><dt>What / where</dt><dd><p>Not a cluster setting — a run procedure: a handful of requests at tiny concurrency, same API key as the load run, before the real level starts.</p></dd></div>
+    <div><dt>Why it matters</dt><dd><p>A cold cache plus a c-thousand simultaneous start means every first Check pays the full pipeline while racing the deadline. A freshly started Authorino pod then <strong>never warms</strong>: the request that would populate the entry cannot finish before it is cancelled, so the cache stays empty and the next request pays the same cost. Finding 5 caught this directly — ~119 rps admitted, each cancelled at ~20 % of the CPU it needed, essentially nothing completing.</p></dd></div>
+  </dl>
+</section>
+
+<!-- ==================== 09 ==================== -->
+<section class="knob" id="s9">
+  <div class="knob-head">
+    <span class="knob-no">09</span>
+    <div style="min-width:0">
+      <div class="pills"><span class="pill maas">maas-api</span></div>
+      <h2><code>DB_MAX_OPEN_CONNS</code> / <code>DB_MAX_IDLE_CONNS</code> (100 / 25)</h2>
+    </div>
+  </div>
+  <div class="actions">
+    <dl class="facts">
+      <div><dt class="decide">How to choose it</dt><dd>
+        <p>Size the pool for concurrent metadata calls — cache-miss rate × metadata latency — and keep it below the Postgres cap (10) with room for the other clients. With TTL 3600 and one key, misses are near zero and 100/25 is pure headroom; an auth-focused run with many keys is where the number starts to matter.</p>
+        <p>The value is a bound, not a target: it exists so the metadata hop queues instead of exhausting the database. Idle connections (25) only need to cover the steady-state call rate so the pool is not reopening connections constantly.</p>
+      </dd></div>
+      <div><dt class="set">How to set it</dt><dd>
+        <pre class="cmd">oc set env deploy/maas-api -n models-as-a-service \
+    DB_MAX_OPEN_CONNS=100 DB_MAX_IDLE_CONNS=25</pre>
+        <p>Exact deployment name and namespace vary with the tenant install — check <code>oc get deploy -n models-as-a-service</code>. This restarts the pod.</p>
+      </dd></div>
+      <div><dt class="verify">How to verify</dt><dd>
+        <p><strong>Config</strong> — <code>oc set env deploy/maas-api -n models-as-a-service --list</code> shows both, and the pod has rolled onto the new spec (check the pod's age, not just the Deployment).</p>
+        <p><strong>Runtime</strong> — from the Postgres pod, <code>SELECT count(*) FROM pg_stat_activity;</code> under load stays near the pool size plus other clients, and maas-api logs show no connection-exhaustion errors. A count pinned exactly at the limit means the pool is the queue and the setting is now binding.</p>
+      </dd></div>
+    </dl>
+  </div>
+  <dl class="facts context">
+    <div><dt>What / where</dt><dd><p>Environment variables on the maas-api Deployment (<code>models-as-a-service</code> tenant namespace), sizing its Go <code>database/sql</code> pool. Go defaults: <strong>unlimited</strong> open connections, 2 idle.</p></dd></div>
+    <div><dt>Why</dt><dd><p><em>Best guess, consistent with the path.</em> Authorino's <code>apiKeyValidation</code> and <code>subscription-info</code> metadata rules call maas-api, which queries Postgres. On cache misses under load, an unbounded pool can exhaust the database's connections and add tail latency; bounding it makes the hop degrade gracefully instead. Introduced at c=2000 — exactly when the auth stage first became a pressure point. Note that maas-api itself was never the bottleneck in the measurements (max 0.05 cores).</p></dd></div>
+  </dl>
+</section>
+
+<!-- ==================== 10 ==================== -->
+<section class="knob" id="s10">
+  <div class="knob-head">
+    <span class="knob-no">10</span>
+    <div style="min-width:0">
+      <div class="pills"><span class="pill pg">Postgres</span></div>
+      <h2><code>POSTGRESQL_MAX_CONNECTIONS</code> (200)</h2>
+    </div>
+  </div>
+  <div class="actions">
+    <dl class="facts">
+      <div><dt class="decide">How to choose it</dt><dd>
+        <p>≥ the maas-api pool (09) + every other client, with headroom — the campaign's 200 is 2× the pool. Raise it with the pool, never independently: a pool of 100 against a cap of 100 leaves nothing for the controllers, migrations or an operator reconnecting.</p>
+        <p>Each connection costs memory in Postgres, so this is not free; 2× the pool is a working rule, not an invitation to set it very high.</p>
+      </dd></div>
+      <div><dt class="set">How to set it</dt><dd>
+        <p>Env on the Postgres cluster definition (CrunchyData CR or postgres Deployment, per the tenant install). It takes effect only on restart, so make the change before the run, not between levels:</p>
+        <pre class="cmd">oc set env deploy/&lt;postgres-deploy&gt; -n &lt;postgres-namespace&gt; \
+    POSTGRESQL_MAX_CONNECTIONS=200</pre>
+      </dd></div>
+      <div><dt class="verify">How to verify</dt><dd>
+        <p><strong>Config</strong> — ask Postgres itself, never the manifest:</p>
+        <pre class="cmd">oc exec -n &lt;postgres-namespace&gt; &lt;postgres-pod&gt; -- psql -c 'SHOW max_connections;'
+<span class="cmt"># expect 200 — a manifest that says 200 and a server that says 100
+# means the pod never restarted</span></pre>
+        <p><strong>Runtime</strong> — no <code>FATAL: too many connections</code> / SQLSTATE <code>53300</code> in the Postgres log during the load window.</p>
+      </dd></div>
+    </dl>
+  </div>
+  <dl class="facts context">
+    <div><dt>What / where</dt><dd><p>The MaaS Postgres cluster's connection cap (env on the postgres pods / CrunchyData CR). Default 100.</p></dd></div>
+    <div><dt>Why</dt><dd><p>Companion to 09: the maas-api pool alone can hold up to 100 connections, so with the other clients the default 100 would be exhausted. The paired introduction at c=2000 confirms they move as a set.</p></dd></div>
+  </dl>
+</section>
+
+<!-- ==================== 11 ==================== -->
+<section class="knob" id="s11">
+  <div class="knob-head">
+    <span class="knob-no">11</span>
+    <div style="min-width:0">
+      <div class="pills"><span class="pill op">Operator</span></div>
+      <h2>Operators scaled to 0 — freezing the configuration</h2>
+      <p class="knob-sub">not a performance setting · the prerequisite that lets 01–10 stay applied</p>
+    </div>
+  </div>
+  <div class="actions">
+    <dl class="facts">
+      <div><dt class="decide">How to choose it</dt><dd>
+        <p>Scale down exactly the controllers that own an object you patch — no more, no fewer. In this campaign that is rhods-operator and ai-gateway-operator (whole campaign), maas-controller (from c=500), ai-gateway-controller and odh-model-controller (from c=2000).</p>
+        <p><strong>The kuadrant/RHCL operator stays up.</strong> It re-renders the wasm EnvoyFilter that carries the auth timeout (05) and translates AuthPolicy into the AuthConfigs Authorino reads (06); at 0 replicas both knobs stop working. Equally, scaling ai-gateway-controller down before applying the ext_proc annotations (01–03) makes those annotations inert — hence the ordering above.</p>
+      </dd></div>
+      <div><dt class="set">How to set it</dt><dd>
+        <pre class="cmd">oc scale deploy/rhods-operator -n redhat-ods-operator --replicas=0
+oc scale deploy/ai-gateway-operator -n &lt;its-namespace&gt; --replicas=0
+oc scale deploy/maas-controller -n &lt;its-namespace&gt; --replicas=0
+oc scale deploy/ai-gateway-controller -n &lt;its-namespace&gt; --replicas=0
+oc scale deploy/odh-model-controller -n &lt;its-namespace&gt; --replicas=0</pre>
+        <p>Last step before verification — see the order of operations.</p>
+      </dd></div>
+      <div><dt class="verify">How to verify</dt><dd>
+        <p><strong>Config</strong> — <code>oc get deploy -n &lt;ns&gt;</code> shows <code>0/0</code> for each.</p>
+        <p><strong>Purpose</strong> — the check that actually matters is that the patches stopped drifting. Re-run <code>auth-review-caching.sh show</code> (06) and <code>show-active-rules.sh payload</code> (02, 03) after the run window: with the controllers alive these values drift back toward the generated defaults; at 0 they must be identical to what you set before the run.</p>
+      </dd></div>
+    </dl>
+  </div>
+  <dl class="facts context">
+    <div><dt>Why</dt><dd>
+      <p><strong>This is not a performance measure.</strong> It buys no throughput and is not expected to move any number in the report. Its single purpose is to make the other settings <em>settable</em>.</p>
+      <p>Most of 01–06 live in <strong>generated</strong> objects: the <code>maas-gateway-auth</code> AuthPolicy is written by maas-controller, the ext_proc EnvoyFilters by the ai-gateway stack. While the owning controller runs, it reconciles those objects back toward what its template says — so a patched cache TTL or circuit-breaker value can be silently reverted at any moment, including in the middle of a run. The investigation hit this repeatedly: "a reconcile can revert the patch; re-apply before each campaign."</p>
+      <p>Scaling the owning controllers to 0 removes that race. The patch stays exactly as applied, which is what makes a measured value attributable to a known configuration. Any reduction in controller CPU or pod churn is incidental, not the reason.</p>
+    </dd></div>
+    <div><dt>Cost</dt><dd><p>Nothing self-heals for the duration — a drifted or deleted object stays that way, and a pod that dies is not replaced by its operator. Acceptable inside a benchmark window, not for a steady-state cluster. Scale them back up before anyone uses the cluster for anything else.</p></dd></div>
+  </dl>
+</section>
+
+<div class="footer">
+  Source: <code>praxis-streamed-loadtest-report.html</code> (Settings tab) · mechanisms and "why"
+  from <code>maas-praxis-500-ext-proc-overflow.md</code> (Findings 1–6) · sweep method from
+  <code>presets.d/matbenchmarking.yaml</code> · payload durations from
+  <code>config.d/workloads.yaml</code> · companion markdown:
+  <code>projects/ag_praxis/orchestration/poc/streamed-loadtest-settings.md</code>
+</div>
+
+</div>
+</body>
+</html>

@@ -6,11 +6,13 @@ import os
 import shlex
 import tempfile
 
-from projects.core.dsl import entrypoint, execute_tasks, task, user_notification
-from projects.core.dsl.utils.k8s import oc, oc_exec
+from projects.core.dsl import always, entrypoint, execute_tasks, task, user_notification
+from projects.core.dsl.utils.k8s import best_effort_oc, oc, oc_exec
 
 logger = logging.getLogger("DSL")
 
+POD_NAME = "maas-token-creator"
+POD_IMAGE = "registry.redhat.io/openshift4/ose-cli:latest"
 TOKEN_PATH_IN_POD = "/tmp/maas-sa-token"
 
 
@@ -21,31 +23,69 @@ def run(
     gateway_url: str,
     curl_connect_to: str,
     subscription_name: str,
-    deployer_namespace: str = "default",
-    deployer_pod: str = "maas-deployer",
     sa_name: str = "default",
 ):
-    """Create an ephemeral MaaS API key via the deployer pod.
+    """Create an ephemeral MaaS API key from a short-lived pod.
 
-    The API key is written to a local temp file. The file path is
-    returned via ctx.api_key_file_path, and its length in bytes via
-    ctx.api_key_length (never the key itself).
+    A temporary pod is created in `namespace`, used to request the API key
+    from the MaaS gateway, and deleted afterwards. The API key is written to
+    a local temp file. The file path is returned via ctx.api_key_file_path,
+    and its length in bytes via ctx.api_key_length (never the key itself).
 
     Args:
-        namespace: Namespace of the ServiceAccount used for authentication.
+        namespace: Namespace for the temporary pod and of the ServiceAccount
+            used for authentication.
         gateway_url: MaaS gateway URL (https://hostname).
         curl_connect_to: curl --connect-to value (hostname:443:svc) for in-cluster routing.
         subscription_name: MaaS subscription name for the API key.
-        deployer_namespace: Namespace where the deployer pod runs.
-        deployer_pod: Name of the deployer pod.
         sa_name: ServiceAccount name to create the token for.
     """
     return execute_tasks(locals())
 
 
 @task
+def create_pod(args, ctx):
+    """Create the temporary pod used to talk to the MaaS gateway."""
+    best_effort_oc(
+        "delete",
+        "pod",
+        POD_NAME,
+        "-n",
+        args.namespace,
+        "--ignore-not-found",
+        "--force",
+        "--grace-period=0",
+    )
+
+    oc(
+        "run",
+        POD_NAME,
+        f"--image={POD_IMAGE}",
+        "-n",
+        args.namespace,
+        "--restart=Never",
+        "--command",
+        "--",
+        "sleep",
+        "inf",
+    )
+
+    oc(
+        "wait",
+        "pod",
+        POD_NAME,
+        "-n",
+        args.namespace,
+        "--for=condition=Ready",
+        "--timeout=120s",
+    )
+
+    return f"Pod {POD_NAME} is ready"
+
+
+@task
 def create_sa_token(args, ctx):
-    """Create a ServiceAccount token and write it into the deployer pod."""
+    """Create a ServiceAccount token and write it into the pod."""
     ctx.api_key_length = 0  # set by request_maas_token; default for callers
 
     token_cmd = f"oc create token {shlex.quote(args.sa_name)} -n {shlex.quote(args.namespace)}"
@@ -64,8 +104,8 @@ def create_sa_token(args, ctx):
     sa_token = token_result.stdout.strip()
 
     copy_cmd = (
-        f"oc -n {shlex.quote(args.deployer_namespace)} exec -i"
-        f" {shlex.quote(args.deployer_pod)} -- sh -c {shlex.quote(f'cat > {TOKEN_PATH_IN_POD}')}"
+        f"oc -n {shlex.quote(args.namespace)} exec -i"
+        f" {shlex.quote(POD_NAME)} -- sh -c {shlex.quote(f'cat > {TOKEN_PATH_IN_POD}')}"
     )
     # Safe to log: the SA token travels via stdin (input_text), never via the
     # command text.
@@ -73,10 +113,10 @@ def create_sa_token(args, ctx):
 
     oc(
         "-n",
-        args.deployer_namespace,
+        args.namespace,
         "exec",
         "-i",
-        args.deployer_pod,
+        POD_NAME,
         "--",
         "sh",
         "-c",
@@ -85,7 +125,7 @@ def create_sa_token(args, ctx):
         handled_secretly=True,
     )
 
-    return "SA token created and copied to deployer pod"
+    return "SA token created and copied to pod"
 
 
 @task
@@ -117,8 +157,8 @@ def request_maas_token(args, ctx):
         "sh",
         "-c",
         curl_cmd,
-        namespace=args.deployer_namespace,
-        pod=args.deployer_pod,
+        namespace=args.namespace,
+        pod=POD_NAME,
         handled_secretly=True,
     )
 
@@ -172,6 +212,23 @@ def request_maas_token(args, ctx):
         )
 
     return f"API key written to {fd[1]} (length: {api_key_length} bytes)"
+
+
+@always
+@task
+def delete_pod(args, ctx):
+    """Delete the temporary pod."""
+    best_effort_oc(
+        "delete",
+        "pod",
+        POD_NAME,
+        "-n",
+        args.namespace,
+        "--ignore-not-found",
+        "--force",
+        "--grace-period=0",
+    )
+    return f"Deleted pod {POD_NAME}"
 
 
 if __name__ == "__main__":

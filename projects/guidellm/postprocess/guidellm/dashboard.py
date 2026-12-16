@@ -676,8 +676,8 @@ _PARSER_SUM_CURVE_KEYS = frozenset(
         "tokens_per_second",
         "input_tokens_per_second",
         "output_tokens_per_second",
-        "completed_requests",
-        "failed_requests",
+        "successful_requests",
+        "errored_requests",
         "request_concurrency",
         "intended_concurrency",
     }

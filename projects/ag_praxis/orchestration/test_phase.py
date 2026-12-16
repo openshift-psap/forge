@@ -345,25 +345,42 @@ def _resolve_maas_gateway_url():
 
 
 def _create_maas_api_key(namespace, maas_gateway_url, curl_connect_to, subscription_name):
-    """Create an ephemeral MaaS API key via the maas-deployer pod."""
+    """Create an ephemeral MaaS API key via a short-lived pod."""
     from projects.ag_praxis.toolbox.create_maas_token import main as create_maas_token_command
-
-    deployer_namespace = config.project.get_config("platform.maas.namespace")
 
     context = create_maas_token_command.run(
         namespace=namespace,
         gateway_url=maas_gateway_url,
         curl_connect_to=curl_connect_to,
         subscription_name=subscription_name,
-        deployer_namespace=deployer_namespace,
     )
 
     return context.api_key_file_path
 
 
 def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
-    """Toggle praxis activation based on the endpoint name."""
+    """Toggle praxis activation based on the endpoint name.
+
+    maas/default benchmarks the platform defaults: the forge-owned knobs a
+    previous praxis/ipp run can leave behind (payload-processing annotations,
+    payload spec, AUTH_SERVICE_TIMEOUT override, PodMonitors) are reset, the
+    hot-path pods bumped for freshness like every other endpoint, and the
+    default state verified -- so a baseline is never silently benchmarked
+    with a leftover knob in effect.
+    """
     from projects.ag_praxis.toolbox.enable_maas_praxis import main as enable_maas_praxis_command
+
+    if ep_name == "maas/default":
+        logger.info("Endpoint %s: ensuring the default MaaS configuration is in effect", ep_name)
+
+        from projects.ag_praxis.toolbox.ensure_maas_default import main as ensure_maas_default
+
+        ensure_maas_default.run(
+            tenant_namespace=maas_cfg["tenant_namespace"],
+            ingress_namespace=maas_cfg["gateway"]["namespace"],
+            gateway_name=maas_cfg["gateway"]["name"],
+        )
+        return
 
     if ep_name == "maas/praxis":
         logger.info("Activating praxis for endpoint %s", ep_name)
@@ -375,7 +392,6 @@ def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
             gateway_name=maas_cfg["gateway"]["name"],
             payload_processing_config=praxis_cfg.get("payload_processing"),
             extproc_max_requests=praxis_cfg.get("extproc_max_requests"),
-            identity_metrics=praxis_cfg.get("identity_metrics"),
             auth_timeout=praxis_cfg.get("auth_timeout"),
         )
     elif ep_name == "maas/ipp":
@@ -389,15 +405,15 @@ def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
 
 
 def _reensure_identity_metrics(maas_cfg):
-    """Re-enforce the identity-metrics flag after model registration.
+    """Enforce the identity-metrics flag after model registration.
 
-    maas-controller regenerates the gateway AuthPolicy from its template when a
-    model is registered (the MaaSAuthPolicy reconcile rewrites the gateway
-    policy under a second after the MaaSModelRef creation), reverting the flag
-    enforced during praxis activation -- which cannot cover this, since
-    registration runs after enable_maas_praxis, right here. Without this
-    re-enforcement the benchmark would silently run with authorino's expensive
-    per-request metric-label evaluation back on.
+    This is the single enforcement point of the knob: maas-controller
+    regenerates the gateway AuthPolicy from its template when a model is
+    registered (the MaaSAuthPolicy reconcile rewrites the gateway policy under
+    a second after the MaaSModelRef creation), so an activation-time patch
+    would be reverted before the benchmark anyway -- the flag is enforced
+    here, right before the test. Without it the benchmark would silently run
+    with authorino's expensive per-request metric-label evaluation back on.
     """
     identity_metrics = config.project.get_config("platform.praxis").get("identity_metrics")
     if identity_metrics is None:
@@ -410,6 +426,55 @@ def _reensure_identity_metrics(maas_cfg):
         ingress_namespace=maas_cfg["gateway"]["namespace"],
         desired=identity_metrics,
     )
+
+
+def _reensure_auth_caching(maas_cfg):
+    """Enforce the auth caching settings after model registration.
+
+    Same revert window as the identity-metrics flag: the MaaSAuthPolicy
+    reconcile rewrites the gateway AuthPolicy on registration, resetting every
+    cache TTL to the maas-controller default (60). Like there, this is the
+    single enforcement point -- the settings are applied right before the
+    test, when nothing rewrites the policy afterwards.
+    """
+    praxis_cfg = config.project.get_config("platform.praxis")
+    auth_cache_ttl = praxis_cfg.get("auth_cache_ttl")
+    evaluator_cache_size = praxis_cfg.get("auth_evaluator_cache_size")
+    if auth_cache_ttl is None and evaluator_cache_size is None:
+        return
+
+    from projects.ag_praxis.toolbox.ensure_auth_caching import main as ensure_command
+
+    ensure_command.run(
+        gateway_name=maas_cfg["gateway"]["name"],
+        ingress_namespace=maas_cfg["gateway"]["namespace"],
+        auth_cache_ttl=auth_cache_ttl,
+        evaluator_cache_size=evaluator_cache_size,
+    )
+
+
+def _prepare_endpoint_state(ep_name, test_namespace, maas_cfg, model_name):
+    """Toggle praxis and (re-)register the model for an endpoint.
+
+    Skipped entirely when test.reuse_deployment is set: the deployment is
+    benchmarked exactly as the previous deploy left it, with no gateway
+    patch, no pod bump and no controller churn from re-registration.
+    """
+    if config.project.get_config("test.reuse_deployment"):
+        logger.info(
+            "Reusing the existing deployment: not toggling praxis nor registering the model"
+        )
+        return
+
+    _toggle_praxis_for_endpoint(ep_name, maas_cfg)
+
+    if not ep_name.startswith("maas"):
+        return
+
+    _register_maas_model(test_namespace, maas_cfg, model_name)
+    if ep_name == "maas/praxis":
+        _reensure_identity_metrics(maas_cfg)
+        _reensure_auth_caching(maas_cfg)
 
 
 def _test_endpoint(
@@ -459,12 +524,9 @@ def _test_endpoint(
                 logger.exception("Ignoring %s failure after primary test failure", description)
 
     try:
-        _toggle_praxis_for_endpoint(ep_name, maas_cfg)
+        _prepare_endpoint_state(ep_name, test_namespace, maas_cfg, model_name)
 
         if ep_name.startswith("maas"):
-            _register_maas_model(test_namespace, maas_cfg, model_name)
-            if ep_name == "maas/praxis":
-                _reensure_identity_metrics(maas_cfg)
             maas_gateway_url, maas_curl_connect_to = _resolve_maas_gateway_url()
             llmisvc_name = maas_cfg["llmisvc_name"]
             subscription_name = f"{test_namespace}-{llmisvc_name}-subscription"
@@ -548,8 +610,15 @@ def _deploy_sim_llmisvc(
 ):
     """Deploy an llm-d simulator LLMInferenceService. Returns the gateway endpoint URL."""
     from projects.kserve.toolbox.deploy_sim_llmisvc import main as deploy_sim_llmisvc_command
+    from projects.kserve.toolbox.wait_kserve_ready import main as wait_kserve_ready
 
     sim_cfg = config.project.get_config("platform.sim")
+
+    # Wait for the serving control plane to settle before creating the service:
+    # the kserve/llmisvc controllers can briefly stop serving their admission
+    # webhook after losing leader election, which makes the apply fail with
+    # "no endpoints available for service 'llmisvc-webhook-server-service'".
+    wait_kserve_ready.run(namespace=config.project.get_config("platform.rhoai")["namespace"])
 
     # gateway_status_address_name=None has a distinct meaning in deploy_llmisvc
     # (different endpoint resolution mode): only forward it when explicitly set,
@@ -686,17 +755,83 @@ def _validate_benchmark_rates():
             )
 
 
+def _ensure_existing_sim_ready(test_namespace, llmisvc_name):
+    """Verify that an existing sim LLMInferenceService is Ready (read-only)."""
+    from projects.core.dsl.utils.k8s import oc_get_json
+
+    llmisvc = oc_get_json(
+        "llminferenceservice", name=llmisvc_name, namespace=test_namespace, ignore_not_found=True
+    )
+    if llmisvc is None:
+        raise RuntimeError(
+            f"LLMInferenceService {llmisvc_name} does not exist in {test_namespace}, "
+            "but test.reuse_deployment is set: forge will not deploy it. "
+            "Deploy it first (cli.py deploy) or unset test.reuse_deployment."
+        )
+
+    conditions = llmisvc.get("status", {}).get("conditions", [])
+    ready = next((c for c in conditions if c.get("type") == "Ready"), None)
+    if ready is None or ready.get("status") != "True":
+        raise RuntimeError(
+            f"LLMInferenceService {llmisvc_name} in {test_namespace} is not Ready "
+            "(test.reuse_deployment is set: forge will not redeploy or restart it). "
+            "Wait for it to become Ready, or redeploy it with cli.py deploy."
+        )
+
+    return llmisvc
+
+
+def _reuse_maas_sim_endpoint(test_namespace, maas_cfg):
+    """Resolve the SVC endpoint of an existing MaaS sim, without deploying."""
+    llmisvc_name = maas_cfg["llmisvc_name"]
+    _ensure_existing_sim_ready(test_namespace, llmisvc_name)
+
+    svc_endpoint = (
+        f"https://{llmisvc_name}-kserve-workload-svc.{test_namespace}.svc.cluster.local:8000"
+    )
+    logger.info("Reusing existing MaaS sim %s: %s", llmisvc_name, svc_endpoint)
+    return svc_endpoint
+
+
+def _reuse_gw_sim_endpoint(test_namespace):
+    """Resolve the gateway endpoint of an existing GW sim, without deploying."""
+    from projects.kserve.toolbox.deploy_llmisvc.main import try_resolve_endpoint_url
+
+    gw_cfg = config.project.get_config("platform.default_gateway")
+    llmisvc_name = gw_cfg["llmisvc_name"]
+    _ensure_existing_sim_ready(test_namespace, llmisvc_name)
+
+    endpoint_url = try_resolve_endpoint_url(
+        namespace=test_namespace,
+        inference_service_name=llmisvc_name,
+        gateway_status_address_name=gw_cfg["status_address_name"],
+    )
+    if endpoint_url is None:
+        raise RuntimeError(
+            f"Could not resolve the endpoint of the existing GW sim {llmisvc_name} in "
+            f"{test_namespace} (no address '{gw_cfg['status_address_name']}' in its status). "
+            "Check the gateway, or redeploy with cli.py deploy gw."
+        )
+
+    logger.info("Reusing existing GW sim %s: %s", llmisvc_name, endpoint_url)
+    return endpoint_url
+
+
 def _prepare_test_endpoints(test_namespace, maas_cfg):
     """Deploy sim(s), resolve gateway(s), and build endpoint list."""
     selected = config.project.get_config("test.endpoints")
     has_maas = any(ep.startswith("maas") for ep in selected)
+    reuse_deployment = config.project.get_config("test.reuse_deployment")
 
     model_name = config.project.get_config("platform.sim.model_name")
     endpoint_map = {}
     maas_endpoint = None
 
     if has_maas or "svc" in selected:
-        svc_endpoint = _deploy_maas_sim(test_namespace, maas_cfg)
+        if reuse_deployment:
+            svc_endpoint = _reuse_maas_sim_endpoint(test_namespace, maas_cfg)
+        else:
+            svc_endpoint = _deploy_maas_sim(test_namespace, maas_cfg)
         endpoint_map["svc"] = (svc_endpoint, None)
         logger.info("SVC endpoint: %s", svc_endpoint)
 
@@ -705,11 +840,15 @@ def _prepare_test_endpoints(test_namespace, maas_cfg):
         llmisvc_name = maas_cfg["llmisvc_name"]
         maas_endpoint = f"{maas_gateway_url}/{test_namespace}/{llmisvc_name}"
         logger.info("MaaS external endpoint: %s", maas_endpoint)
+        endpoint_map["maas/default"] = (maas_endpoint, None)
         endpoint_map["maas/ipp"] = (maas_endpoint, None)
         endpoint_map["maas/praxis"] = (maas_endpoint, None)
 
     if "gw" in selected:
-        gw_endpoint = _deploy_gw_sim(test_namespace)
+        if reuse_deployment:
+            gw_endpoint = _reuse_gw_sim_endpoint(test_namespace)
+        else:
+            gw_endpoint = _deploy_gw_sim(test_namespace)
         endpoint_map["gw"] = (gw_endpoint, None)
 
         if "svc" in selected and "svc" not in endpoint_map:
@@ -770,14 +909,16 @@ def _run_test_matrix(
             if sim_combo.artifact_dirname
             else contextlib.nullcontext()
         )
-        with activate_combination(sim_combo), sim_dir:
+        # enter the artifact dir first so that activate_combination() records
+        # the applied presets inside the combination's own artifact dir
+        with sim_dir, activate_combination(sim_combo):
             for dep_combo in deployment_combos:
                 dep_dir = (
                     env.NextArtifactDir(dep_combo.artifact_dirname)
                     if dep_combo.artifact_dirname
                     else contextlib.nullcontext()
                 )
-                with activate_combination(dep_combo), dep_dir:
+                with dep_dir, activate_combination(dep_combo):
                     endpoints, model_name, maas_endpoint = _prepare_test_endpoints(
                         test_namespace, maas_cfg
                     )
@@ -787,7 +928,7 @@ def _run_test_matrix(
                             if wl_combo.artifact_dirname
                             else contextlib.nullcontext()
                         )
-                        with activate_combination(wl_combo), wl_dir:
+                        with wl_dir, activate_combination(wl_combo):
                             if run_benchmark:
                                 _validate_benchmark_rates()
 
@@ -817,8 +958,14 @@ def do_test_praxis():
         prepare_user_workload_monitoring,
         validate_user_workload_monitoring,
     )
+    from projects.core.library.ci import ensure_kubeconfig_works
     from projects.core.library.matrix import compute_matrix
     from projects.core.orchestration.utils.k8s import ensure_namespace
+
+    # Fail fast if no kubeconfig is available: without it, oc falls back to the
+    # pod service account and user workload monitoring fails with a confusing
+    # 'Forbidden' error on the openshift-monitoring configmap.
+    ensure_kubeconfig_works()
 
     validate_user_workload_monitoring()
     prepare_user_workload_monitoring(during="test")
@@ -943,7 +1090,12 @@ def _run_cleanup(test_namespace, maas_cfg, primary_exc):
                 if primary_exc is None:
                     finalizer_exc = finalizer_exc or sys.exc_info()
 
-    if not config.project.get_config("test.skip_cleanup"):
+    # reuse_deployment implies skip_cleanup: the deployment was created by a
+    # previous run and must outlive this one
+    skip_cleanup = config.project.get_config("test.skip_cleanup") or config.project.get_config(
+        "test.reuse_deployment"
+    )
+    if not skip_cleanup:
         if has_maas or "svc" in selected:
             _safe_finalizer(
                 "cleaning up MaaS sim",
