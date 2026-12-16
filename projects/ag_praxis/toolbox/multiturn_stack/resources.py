@@ -2,7 +2,9 @@
 
 import json
 
+from projects.core.dsl.utils import truncate_k8s_name, write_yaml
 from projects.core.dsl.utils.k8s import matches_declared_fields, oc, oc_get_json
+from projects.core.library import env
 
 from .manifest_checks import check_existing_claim
 from .settings import OWNER
@@ -39,6 +41,14 @@ def create(obj):
         )
         obj = json.loads(result.stdout)
         obj["metadata"].update(metadata)
+
+    # Record the final request even if the API rejects it. Secrets stay on stdin only.
+    handled_secretly = obj["kind"] == "Secret"
+    if not handled_secretly:
+        name = obj["metadata"]["name"].replace("/", "_")
+        stem = truncate_k8s_name(f"{obj['kind'].lower()}-{name}")
+        write_yaml(env.ARTIFACT_DIR / "src" / f"{stem}.yaml", obj)
+
     oc(
         "create",
         "-f",
@@ -46,7 +56,7 @@ def create(obj):
         "-o",
         "name",
         input_text=json.dumps(obj),
-        handled_secretly=obj["kind"] == "Secret",
+        handled_secretly=handled_secretly,
     )
 
 

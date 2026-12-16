@@ -14,6 +14,7 @@ from projects.ag_praxis.toolbox import verify_praxis
 from projects.ag_praxis.toolbox.multiturn_stack import main, resources
 from projects.ag_praxis.toolbox.prepare_praxis import main as gateway
 from projects.cluster.toolbox.deploy_postgres import main as pg
+from projects.core.library import env
 from projects.kserve.toolbox.deploy_k8s_vllm_sim import main as sim
 from projects.kserve.toolbox.deploy_k8s_vllm_sim import retain
 
@@ -167,9 +168,11 @@ def phase(monkeypatch, tmp_path):
     monkeypatch.setattr(gateway, "deployment_pod_progress", Mock(return_value="Ready"))
     monkeypatch.setattr(main, "oc", oc)
     monkeypatch.setattr(resources, "oc_get_json", get)
-    return SimpleNamespace(
-        args=args, objects=objects, writes=writes, classes=classes, from_files=from_files
-    )
+    monkeypatch.setenv("ARTIFACT_DIR", str(tmp_path))
+    with env.TempArtifactDir(tmp_path):
+        yield SimpleNamespace(
+            args=args, objects=objects, writes=writes, classes=classes, from_files=from_files
+        )
 
 
 def provision(**settings):
@@ -459,24 +462,48 @@ def test_gateway_conflict_precedes_writes(phase, conflict, entrypoint):
     assert not phase.writes
 
 
+def test_gateway_records_both_manifest_kinds_before_create_failure(phase, monkeypatch, tmp_path):
+    oc = resources.oc
+
+    def reject_deployment(*cmd, **opts):
+        obj = json.loads(opts["input_text"])
+        if obj["kind"] == "Deployment":
+            assert yaml.safe_load((tmp_path / "src/deployment-praxis.yaml").read_text()) == obj
+            raise RuntimeError("admission denied")
+        return oc(*cmd, **opts)
+
+    monkeypatch.setattr(resources, "oc", reject_deployment)
+    with pytest.raises(RuntimeError, match="admission denied"):
+        gateway.run(**vars(phase.args))
+    service = yaml.safe_load((tmp_path / "src/service-praxis.yaml").read_text())
+    assert service == phase.objects["Service", "praxis"]
+
+
 @pytest.mark.usefixtures("praxis_tasks")
 def test_dependency_tasks_create_once_and_keep_credentials_out_of_artifacts(
     phase, monkeypatch, tmp_path
 ):
     from projects.core.dsl import execute_tasks
-    from projects.core.library import env
 
     monkeypatch.setattr(main, "execute_tasks", execute_tasks)
     # Forge records the environment. Isolate this run from the developer's session.
     monkeypatch.setattr("os.environ", {"ARTIFACT_DIR": str(tmp_path)})
-    with env.TempArtifactDir(tmp_path):
-        main.run(**vars(phase.args))
-        assert ("Secret", "praxis-file-client") in phase.writes
-        assert ("Service", "praxis") not in phase.writes
-        assert ("Deployment", "praxis") not in phase.writes
-        phase.writes.clear()
-        main.run(**vars(phase.args))
+    first = main.run(**vars(phase.args))
+    assert ("Secret", "praxis-file-client") in phase.writes
+    assert ("Service", "praxis") not in phase.writes
+    assert ("Deployment", "praxis") not in phase.writes
+    phase.writes.clear()
+    retry = main.run(**vars(phase.args))
     assert not phase.writes
+    assert not list((retry.artifact_dir / "src").glob("*.yaml"))
+    saved = {
+        p.stem: yaml.safe_load(p.read_text()) for p in (first.artifact_dir / "src").glob("*.yaml")
+    }
+    assert saved == {
+        f"{kind.lower()}-{name}": obj
+        for (kind, name), obj in phase.objects.items()
+        if kind != "Secret"
+    }
     artifacts = b"".join(p.read_bytes() for p in tmp_path.rglob("*") if p.is_file())
     for (kind, _), obj in phase.objects.items():
         if kind == "Secret":
