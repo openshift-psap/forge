@@ -36,12 +36,20 @@ qwen35-122b-a10b:
     replicas: 4
     tensor_parallelism: 4
   runtime.model_vllm_args:
+    dtype: bfloat16
+    async_scheduling: true
     # Single-quoted JSON survives the shell `eval` of VLLM_ADDITIONAL_ARGS.
+    default_chat_template_kwargs: "'{\"enable_thinking\":false}'"
+    enable_auto_tool_choice: true
+    tool_call_parser: qwen3_coder
+    limit_mm_per_prompt: "'{\"image\":0,\"video\":0}'"
     speculative_config: "'{\"method\":\"mtp\",\"num_speculative_tokens\":4}'"
     gpu_memory_utilization: 0.90
     seed: 42
     enable_prefix_caching: true
+    mamba_cache_mode: align
     enable_prompt_tokens_details: true
+    trust_remote_code: true
   runtime.model_vllm_env:
     - name: USER
       value: benchflow

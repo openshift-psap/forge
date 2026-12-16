@@ -1,0 +1,74 @@
+metadata:
+  labels:
+    name: constant-3k-prefix-tool-calling
+spec:
+  backend:
+    kind: openai_http
+    request_format: /v1/chat/completions
+    stream: false
+    # Natural EOS, with a runaway-generation cap. No fixed output-token target.
+    max_tokens: 2048
+    extras:
+      body:
+        stream: false
+        temperature: 0
+        seed: 42
+        chat_template_kwargs:
+          enable_thinking: false
+        tool_choice: required
+        parallel_tool_calls: false
+        tools:
+        - type: function
+          function:
+            name: route_request
+            description: >-
+              Classify the user's request and route it to the appropriate domain.
+              Include a concise explanation of the routing decision in 40 to 60 words.
+            parameters:
+              type: object
+              properties:
+                domain:
+                  type: string
+                  enum: [billing, technical_support, sales, account, general]
+                confidence:
+                  type: number
+                  minimum: 0
+                  maximum: 1
+                rationale:
+                  type: string
+                  description: Explain the routing decision in 40 to 60 words.
+              required: [domain, confidence, rationale]
+              additionalProperties: false
+  profile:
+    kind: constant
+    warmup: 75
+    rampup_duration: 35
+  seed:
+    kind: static
+    value: 42
+  data:
+  - kind: synthetic_text
+    # 3,000 shared + 1,232 unique + about 378 tool/chat-template tokens = 4,610.
+    # Calibrated with Qwen tokenizer revision dc4d348443bc740c68e2d77492492c11606384d5.
+    prompt_tokens: 1232
+    prompt_tokens_stdev: 611
+    prompt_tokens_min: 128
+    prompt_tokens_max: 4096
+    turns: 1
+    # Preserve tool_choice=required without a synthetic tool-result followup.
+    # Ordinary turns force tool_choice=none; client tool_call_turns add a second
+    # HTTP request. This mode keeps one tool-selection response per request.
+    server_tool_call_turns: [0]
+    prefix_buckets:
+    - bucket_weight: 100
+      prefix_tokens: 3000
+      prefix_count: 1
+    # Omit output_tokens: GuideLLM otherwise injects ignore_eos=true.
+  constraints:
+  - kind: max_duration
+    # Includes the 75-second warmup, leaving 1,200 measured seconds per rate.
+    seconds: 1275
+benchmarks:
+# Four replicas: 0.5 QPS/replica baseline and provisional 1.5 QPS/replica peak.
+- profile.rate: 2
+- profile.rate: 6

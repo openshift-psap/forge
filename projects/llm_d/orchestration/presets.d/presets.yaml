@@ -87,3 +87,33 @@ qwen35-122b-a10b-routing-comparison:
     warmup_seconds_per_concurrency: "75"
     rampup_seconds: "35"
     total_seconds_per_concurrency: "675"
+
+qwen35-122b-a10b-online-pilot:
+  extends:
+    - qwen35-122b-a10b
+    - constant-3k-prefix-tool-calling
+    - rhoai-3.6-rc2
+  runtime.selected_preset: qwen35-122b-a10b-online-pilot
+  runtime.deployment_profile:
+    - pilot-default
+    - pilot-stock-svc
+    - pilot-v023-svc
+  caliper.export.backend.mlflow.config.experiment: qwen35-122b-a10b-online-pilot
+  caliper.export.backend.mlflow.config.tags:
+    study: synthetic-tool-calling-rate-comparison
+    customer_scenario_reference: Scenario-P0-1
+    accelerator: H200
+    target_cluster: psap-h200-janus
+    prefix_caching: enabled
+    shared_prefix_tokens: "3000"
+    shared_prefix_count: "1"
+    target_mean_input_tokens: "4610"
+    unique_prompt_tokens_mean: "1232"
+    calibrated_tool_chat_overhead_tokens: "378"
+    traffic: constant-rate-non-streaming-natural-eos
+    offered_qps_per_replica: "0.5,1.5"
+    offered_qps_total: "2,6"
+    measured_seconds_per_rate: "1200"
+    tool_choice: required
+    max_completion_tokens: "2048"
+    quality_gate: not-evaluated-synthetic-data

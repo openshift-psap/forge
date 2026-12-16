@@ -1394,3 +1394,116 @@ def test_missing_local_config_file_raises_file_not_found() -> None:
         test_phase._resolve_benchmark_config_path(
             {"config_file": "manifests/workloads/does-not-exist.yaml"}
         )
+
+
+def test_qwen35_online_pilot_preset_renders_three_serving_paths() -> None:
+    _init_project_config()
+    core_config.project.apply_preset("qwen35-122b-a10b-online-pilot")
+    core_config.project.set_config("model_cache.enabled", False)
+
+    assert (
+        core_config.project.get_config(
+            "caliper.export.backend.mlflow.config.experiment", print=False
+        )
+        == "qwen35-122b-a10b-online-pilot"
+    )
+    assert (
+        core_config.project.get_config("cpt.kpi.labels.product_version", print=False)
+        == "RHOAI-3.6.0-RC2"
+    )
+
+    run_specs = runtime_config.get_run_specs()
+    assert [spec.deployment_profile_name for spec in run_specs] == [
+        "pilot-default",
+        "pilot-stock-svc",
+        "pilot-v023-svc",
+    ]
+    assert all(spec.model_name == "Qwen/Qwen3.5-122B-A10B" for spec in run_specs)
+    assert all(spec.benchmark_key == "constant-3k-prefix-tool-calling" for spec in run_specs)
+
+    expected_images = {
+        "pilot-default": None,
+        "pilot-stock-svc": (
+            "registry.redhat.io/rhaii/vllm-cuda-rhel9"
+            "@sha256:6685c88319c66c6456afd325bf4e1b97b9582fa3258aee3c9ff8cc9a230f3efa"
+        ),
+        "pilot-v023-svc": (
+            "docker.io/vllm/vllm-openai"
+            "@sha256:3a1e7f5904e1a1192a02aa0086ceaffc33985d7044c7bb25b3a43d61bdbe3ac0"
+        ),
+    }
+
+    for run_spec in run_specs:
+        with runtime_config.activate_run_spec(run_spec):
+            profile = runtime_config.get_deployment_profile()
+            workload = runtime_config.get_workload_config()
+            manifest = render_inference_service_from_parts(
+                config_dir=PROJECT_ORCHESTRATION_DIR,
+                namespace=runtime_config.get_namespace(),
+                inference_service=runtime_config.get_platform_config()["inference_service"],
+                model_name=runtime_config.get_model_name(),
+                model_slug=runtime_config.get_model_slug(),
+                deployment_profile=profile,
+                model_cache=runtime_config.get_model_cache_config(),
+                deployment_profile_name=run_spec.deployment_profile_name,
+                workload=workload,
+            )
+
+            assert manifest["spec"]["replicas"] == 4
+            assert manifest["spec"]["parallelism"]["tensor"] == 4
+
+            container = manifest["spec"]["template"]["containers"][0]
+            assert container.get("image") == expected_images[run_spec.deployment_profile_name]
+
+            env_map = {item["name"]: item["value"] for item in container["env"]}
+            vllm_args = env_map["VLLM_ADDITIONAL_ARGS"]
+            for expected_arg in (
+                "--dtype=bfloat16",
+                "--max-model-len=20480",
+                "--async-scheduling",
+                "--default-chat-template-kwargs='{\"enable_thinking\":false}'",
+                "--enable-auto-tool-choice",
+                "--tool-call-parser=qwen3_coder",
+                '--limit-mm-per-prompt=\'{"image":0,"video":0}\'',
+                '--speculative-config=\'{"method":"mtp","num_speculative_tokens":4}\'',
+                "--gpu-memory-utilization=0.9",
+                "--seed=42",
+                "--enable-prefix-caching",
+                "--mamba-cache-mode=align",
+                "--enable-prompt-tokens-details",
+                "--trust-remote-code",
+            ):
+                assert expected_arg in vllm_args
+
+            if run_spec.deployment_profile_name == "pilot-default":
+                assert "scheduler" in manifest["spec"]["router"]
+            else:
+                assert "router" not in manifest["spec"]
+
+    expected_path = (
+        PROJECT_ORCHESTRATION_DIR
+        / "manifests"
+        / "workloads"
+        / "constant-3k-prefix-tool-calling.yaml"
+    )
+    assert (
+        test_phase._resolve_benchmark_config_path(
+            core_config.project.get_config(
+                "workloads.benchmarks['constant-3k-prefix-tool-calling']", print=False
+            )
+        )
+        == expected_path
+    )
+    config_data = yaml.safe_load(expected_path.read_text(encoding="utf-8"))
+    assert config_data["spec"]["profile"] == {
+        "kind": "constant",
+        "warmup": 75,
+        "rampup_duration": 35,
+    }
+    assert config_data["spec"]["backend"]["stream"] is False
+    assert config_data["spec"]["backend"]["max_tokens"] == 2048
+    assert config_data["spec"]["backend"]["extras"]["body"]["tool_choice"] == "required"
+    assert config_data["spec"]["data"][0]["server_tool_call_turns"] == [0]
+    assert "output_tokens" not in config_data["spec"]["data"][0]
+    assert config_data["spec"]["constraints"] == [{"kind": "max_duration", "seconds": 1275}]
+    assert [entry["profile.rate"] for entry in config_data["benchmarks"]] == [2, 6]
