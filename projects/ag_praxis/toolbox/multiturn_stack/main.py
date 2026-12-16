@@ -99,30 +99,30 @@ def _setup_secrets(namespace, connection, existing_deployments):
         client: (CLIENT_TOKEN_KEY,),
         DIRECTORY: ("api-keys.yaml",),
     }
-    data = {}
+    existing_data = {}
     for name, keys in required.items():
         existing = _get_secret(namespace, name)
         if existing:
-            data[name] = _validate_secret(existing, keys)
-    if "postgres" in existing_deployments and "praxis-db" not in data:
+            existing_data[name] = _validate_secret(existing, keys)
+    if "postgres" in existing_deployments and "praxis-db" not in existing_data:
         raise ValueError(
             "Recover the missing PostgreSQL Secret for the existing database Deployment"
         )
-    if "praxis" in existing_deployments and data.keys() != required.keys():
+    if "praxis" in existing_deployments and existing_data.keys() != required.keys():
         raise ValueError("Recover the missing credentials for the existing Praxis Deployment")
-    if DIRECTORY in data and client not in data:
+    if DIRECTORY in existing_data and client not in existing_data:
         raise ValueError(
             "File-auth directory exists without its client Secret; recover the matching credential"
         )
-    db = data.get("praxis-db", {})
+    db = existing_data.get("praxis-db", {})
     if db and not (
         re.fullmatch(rb"[a-f0-9]{64}", db["password"])
         and re.fullmatch(rb"[a-f0-9]{32}", db["instance"])
     ):
         raise ValueError("Invalid managed PostgreSQL credential fields")
     token = (
-        data[client][CLIENT_TOKEN_KEY]
-        if client in data
+        existing_data[client][CLIENT_TOKEN_KEY]
+        if client in existing_data
         else ("sk-oai-" + secrets.token_hex(32)).encode()
     )
     if not re.fullmatch(rb"sk-oai-[a-f0-9]{64}", token):
@@ -136,9 +136,12 @@ def _setup_secrets(namespace, connection, existing_deployments):
             }
         ]
     }
-    if DIRECTORY in data and json.loads(data[DIRECTORY]["api-keys.yaml"]) != directory:
+    if (
+        DIRECTORY in existing_data
+        and json.loads(existing_data[DIRECTORY]["api-keys.yaml"]) != directory
+    ):
         raise ValueError("File-auth client and directory Secrets do not match")
-    new = {
+    desired = {
         "praxis-db": {
             "password": secrets.token_hex(32).encode(),
             "instance": secrets.token_hex(16).encode(),
@@ -146,18 +149,19 @@ def _setup_secrets(namespace, connection, existing_deployments):
         client: {CLIENT_TOKEN_KEY: token},
         DIRECTORY: {"api-keys.yaml": json.dumps(directory).encode()},
     }
-    for name, values in new.items():
-        if name not in data:
-            create(
-                {
-                    "apiVersion": "v1",
-                    "kind": "Secret",
-                    "type": "Opaque",
-                    "immutable": True,
-                    "metadata": {"name": name, "namespace": namespace, "labels": OWNER},
-                    "data": {k: base64.b64encode(v).decode("ascii") for k, v in values.items()},
-                }
-            )
+    for name, values in desired.items():
+        if name in existing_data:
+            continue
+
+        secret_obj = {
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "type": "Opaque",
+            "immutable": True,
+            "metadata": {"name": name, "namespace": namespace, "labels": OWNER},
+            "data": {k: base64.b64encode(v).decode("ascii") for k, v in values.items()},
+        }
+        create(secret_obj)
 
 
 @entrypoint
