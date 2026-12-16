@@ -5,6 +5,8 @@ import re
 PRAXIS_SERVICE = "praxis"
 PRAXIS_PORT = 8080
 OWNER = {"forge.openshift.io/component": "ag-praxis-multiturn"}
+# sclorg is the Software Collections project (maintainer: sclorg@redhat.com).
+# Pin its CentOS Stream 10 image so benchmarks use the same PostgreSQL build.
 DEFAULT_POSTGRES_IMAGE = (
     "quay.io/sclorg/postgresql-18-c10s@"
     "sha256:4ed0ea7bc926897b096c542e1010d20ef5c77486b32f4819232121bf9287d9f4"
