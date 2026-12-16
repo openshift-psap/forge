@@ -15,7 +15,14 @@ from .pod_readiness import deployment_pod_progress
 
 @entrypoint
 def run(*, namespace: str, connection: dict, stack: dict):
-    """Prepare the standalone Praxis Service and Deployment."""
+    """Prepare Praxis after the caller provisions the simulator.
+
+    In provision mode, standalone_cli.py calls deploy_k8s_vllm_sim with
+    wait_for_ready=False to create or retain the simulator Deployment and Service.
+    This toolbox waits for the simulator Pod to be Running and Ready, then
+    inspects the gateway resources. It creates or verifies the Praxis Service
+    first, then the Deployment, and waits for the Praxis Pod to become Ready.
+    """
     validate_settings(stack)
     return execute_tasks(locals())
 
@@ -23,7 +30,7 @@ def run(*, namespace: str, connection: dict, stack: dict):
 @retry(attempts=13, delay=5, backoff=1)
 @task
 def wait_simulator_running(args, ctx):
-    """Wait for the selected simulator Pod to be Running."""
+    """Wait for the simulator Pod provisioned by the caller to reach Running."""
     return deployment_pod_progress(
         args.namespace, args.stack["simulator"]["name"], "sim", ctx, ready=False
     )
