@@ -244,3 +244,12 @@ def test_ai_eval_export_excludes_results_marked_skip_from_postprocessing(tmp_pat
 
     assert str(measured.relative_to(tmp_path)) in files
     assert str(burnin.relative_to(tmp_path)) not in files
+
+
+def test_extract_concurrency_falls_back_to_constant_rate() -> None:
+    parser = GuideLLMParser()
+    assert parser._extract_concurrency({"type_": "constant", "rate": 2.0}, {}) == 2.0
+    assert parser._extract_concurrency({}, {"strategy": {"type_": "constant", "rate": 6}}) == 6.0
+    assert (
+        parser._extract_concurrency({"type_": "concurrent", "streams": 16, "rate": 2}, {}) == 16.0
+    )

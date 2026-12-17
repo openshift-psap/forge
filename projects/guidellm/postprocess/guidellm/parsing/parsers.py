@@ -505,27 +505,19 @@ class GuideLLMParser:
     def _extract_concurrency(
         self, strategy_info: dict[str, Any], scheduler: dict[str, Any]
     ) -> float:
-        """Extract concurrency (streams) from strategy or scheduler info."""
-        # Try multiple paths for concurrency extraction
-        try:
-            # First try: config.strategy.streams
-            concurrency = float(strategy_info.get("streams", 0))
-            if concurrency > 0:
-                return concurrency
-        except (ValueError, TypeError):
-            pass
-
-        try:
-            # Second try: scheduler.strategy.streams
-            sched_strategy = scheduler.get("strategy", {})
-            streams = sched_strategy.get("streams")
-            if streams and streams > 0:
-                return float(streams)
-        except (ValueError, TypeError):
-            pass
+        """Extract concurrency (streams) or rate from strategy or scheduler info."""
+        sched_strategy = scheduler.get("strategy", {})
+        for source in (strategy_info, sched_strategy):
+            for key in ("streams", "rate"):
+                try:
+                    value = source.get(key)
+                    if value is not None and float(value) > 0:
+                        return float(value)
+                except (ValueError, TypeError):
+                    pass
 
         logger.warning(
-            "Could not find concurrency 'streams' for benchmark. Using default value 1.0"
+            "Could not find concurrency 'streams' or 'rate' for benchmark. Using default value 1.0"
         )
         return 1.0
 

@@ -322,17 +322,18 @@ def _extract_dashboard_metrics(node: BaseTestNode) -> tuple[dict[str, Any], dict
         request_type = args["request_type"]
     elif spec.get("backend", {}).get("request_format"):
         request_type = spec["backend"]["request_format"]
+
+    def _optional_int(mapping: dict[str, Any], key: str) -> int | str:
+        value = mapping.get(key)
+        return int(float(value)) if value is not None else ""
+
     extra = {
         "guidellm_version": metadata.get("guidellm_version", ""),
-        "prompt_toks": int(float(tokens["prompt_tokens"])) if "prompt_tokens" in tokens else "",
-        "output_toks": int(float(tokens["output_tokens"])) if "output_tokens" in tokens else "",
-        "turns": int(float(tokens["turns"])) if "turns" in tokens else "",
-        "prefix_tokens": (
-            int(float(token_data["prefix_tokens"])) if "prefix_tokens" in token_data else ""
-        ),
-        "prefix_count": (
-            int(float(token_data["prefix_count"])) if "prefix_count" in token_data else ""
-        ),
+        "prompt_toks": _optional_int(tokens, "prompt_tokens"),
+        "output_toks": _optional_int(tokens, "output_tokens"),
+        "turns": _optional_int(tokens, "turns"),
+        "prefix_tokens": _optional_int(token_data, "prefix_tokens"),
+        "prefix_count": _optional_int(token_data, "prefix_count"),
         "request_type": request_type,
         "guidellm_start_time_ms": int(min(starts) * 1000) if starts else "",
         "guidellm_end_time_ms": int(max(ends) * 1000) if ends else "",

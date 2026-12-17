@@ -142,3 +142,24 @@ def test_results_marked_skip_from_postprocessing_are_not_benchmark_artifacts(
 
     (results / SKIP_FROM_POSTPROCESSING_MARKER).write_text("", encoding="utf-8")
     assert not dashboard.is_benchmarks_artifact(benchmark_file)
+
+
+def test_null_output_tokens_in_config_spec_returns_empty_string(tmp_path: Path) -> None:
+    extra = _extract(
+        tmp_path,
+        spec={
+            "data": [
+                {
+                    "prompt_tokens": 1232,
+                    "output_tokens": None,
+                    "turns": 1,
+                    "prefix_buckets": [{"prefix_tokens": 3000, "prefix_count": 1}],
+                }
+            ]
+        },
+    )
+    assert extra["prompt_toks"] == 1232
+    assert extra["output_toks"] == ""
+    assert extra["turns"] == 1
+    assert extra["prefix_tokens"] == 3000
+    assert extra["prefix_count"] == 1
