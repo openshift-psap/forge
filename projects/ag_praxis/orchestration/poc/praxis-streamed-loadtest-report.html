@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Praxis STREAMED LoadTest — c=1000 / c=2000 / c=3000 / c=3000 ic / c=4000 ic / c=5000 ic</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#f4ead8;color:#3c3228;padding:24px 40px 80px}
+h1{font-size:26px;font-weight:700;margin-bottom:6px;background:linear-gradient(90deg,#2563a8,#7c3aed);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text}
+.subtitle{color:#6f6358;font-size:13px;margin-bottom:20px;line-height:1.55;max-width:1100px}
+h2{font-size:18px;font-weight:600;color:#2c241c;margin:28px 0 8px;border-bottom:1px solid #e0d4c0;padding-bottom:8px}
+.note{color:#6f6358;font-size:13px;line-height:1.6;margin:8px 0 16px;max-width:1100px}
+.stats-row{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0 20px}
+.stat-card{background:#fffbf3;border:1px solid #e0d4c0;border-radius:10px;padding:14px 18px;min-width:140px;flex:1}
+.stat-val{font-size:24px;font-weight:700;color:#2563a8}
+.stat-val.good{color:#1a7f37}
+.stat-val.warn{color:#c05621}
+.stat-label{font-size:11px;color:#6f6358;margin-top:4px}
+.chart-container{background:#fffbf3;border:1px solid #e0d4c0;border-radius:10px;padding:16px 18px;margin:12px 0}
+.chart-row{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.chart-wrap{position:relative;height:280px}
+.chart-wrap.tall{height:260px}
+.chart-caption{font-size:11px;color:#6f6358;margin-top:8px;line-height:1.45}
+.chart-title{font-size:13px;font-weight:600;color:#2c241c;margin-bottom:4px}
+.limit-badge{display:inline-block;margin:4px 0 8px;padding:2px 8px;border-radius:8px;font-size:11px;background:#efe4d0;color:#6f6358;border:1px dashed #c4b39a}
+.limit-badge.none{border-style:solid;color:#c05621;border-color:#e0b48a}
+.table-wrap{overflow-x:auto;margin:12px 0}
+table{width:100%;border-collapse:collapse;font-size:12.5px;margin:0}
+th{text-align:left;padding:8px 10px;background:#efe4d0;border-bottom:2px solid #e0d4c0;color:#6f6358;font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.4px;vertical-align:bottom}
+td{padding:8px 10px;border-bottom:1px solid #e8dcc8;vertical-align:top;line-height:1.45}
+tr:hover td{background:#efe4d088}
+.tab-bar{display:flex;gap:4px;margin:8px 0 0;border-bottom:1px solid #e0d4c0}
+.tab{padding:10px 18px;cursor:pointer;color:#6f6358;font-size:13px;font-weight:600;border:none;background:transparent;border-bottom:2px solid transparent}
+.tab:hover{color:#3c3228}
+.tab.active{color:#2563a8;border-bottom-color:#2563a8}
+.tab-content{display:none;padding-top:8px}
+.tab-content.active{display:block}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;background:#efe4d0;padding:1px 5px;border-radius:4px;color:#2c241c}
+.pill{display:inline-block;padding:1px 7px;border-radius:10px;font-size:11px;font-weight:600}
+.pill-ok{background:#1a7f3722;color:#1a7f37}
+.pill-bad{background:#c5303022;color:#c53030}
+.pill-fix{background:#c5303022;color:#c53030}
+.chg{color:#c53030;font-weight:700}
+.chg-v{display:inline-block;background:#c5303022;border:1px solid #c5303044;padding:0 5px;border-radius:4px;color:#c53030;font-weight:700}
+.chg code,code.chg{color:#c53030;background:#c5303028}
+.was{color:#6f6358;font-weight:400}
+.comp{display:inline-block;font-size:10px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;padding:1px 7px;border-radius:8px;border:1px solid #e0d4c0;color:#6f6358;margin-bottom:4px}
+.comp.envoy{color:#2563a8;border-color:#2563a855}
+.comp.praxis{color:#c05621;border-color:#c0562155}
+.comp.authorino{color:#7c3aed;border-color:#7c3aed55}
+.comp.kuadrant{color:#1a7f37;border-color:#1a7f3755}
+.comp.op{color:#c53030;border-color:#c5303055}
+.comp.maas{color:#0d9488;border-color:#0d948855}
+.comp.postgres{color:#a16207;border-color:#a1620755}
+.settings{width:100%;table-layout:fixed}
+.settings th,.settings td{min-width:0;max-width:none;overflow-wrap:break-word}
+.settings th:first-child,.settings td:first-child{width:15%;position:sticky;left:0;background:#f4ead8;z-index:1}
+.perf-table td,.perf-table th{white-space:nowrap}
+@media(max-width:1000px){.chart-row{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<h1>Praxis STREAMED gateway LoadTest</h1>
+<div class="subtitle">
+Cluster <code>my-cluster.ibm.rhperfscale.org</code> · RHOAI <code>3.6.0-ea.2</code> · STREAMED ext_proc ·
+model <code>gpt-4o-openai</code> · prompt 100 / output 500 · sim TTFT=1s ITL=30ms · 300s per level ·
+abort &gt;10% errors · 23 Nov 2026 08:49–09:00 MST (c=1000/2000) and 10:31–10:39 MST (c=3000 via IBM LB) ·
+25 Nov 13:29–13:35 MST (c=3000 ic, one GuideLLM pod) ·
+25 Nov 14:30–14:36 MST (c=4000 ic, two GuideLLM pods × c=2000) ·
+30 Nov 11:53–11:59 MST (c=5000 ic, two GuideLLM pods × c=2500, Authorino 4).
+Expected closed-loop latency ≈ 16s (1s TTFT + 500×30ms).
+</div>
+
+<div class="tab-bar">
+  <button class="tab active" data-tab="perf">Performance</button>
+  <button class="tab" data-tab="settings">Settings &amp; errors by concurrency</button>
+</div>
+
+<div id="perf" class="tab-content active">
+  <div class="stats-row">
+    <div class="stat-card"><div class="stat-val good">0%</div><div class="stat-label">c=1000 error rate (18 432 reqs)</div></div>
+    <div class="stat-card"><div class="stat-val good">0.0%</div><div class="stat-label">c=2000 error rate (7 / 29 846)</div></div>
+    <div class="stat-card"><div class="stat-val good">0.2% / 0.1% / 0%</div><div class="stat-label">c=3000 / 3000 ic / 4000 ic / 5000 ic error (70 · 58 · 2 · 0)</div></div>
+    <div class="stat-card"><div class="stat-val">58.1 / 92.6 / 103.4 / 177 / 236 / 297</div><div class="stat-label">RPS c=1000 / 2000 / 3000 / 3000 ic / 4000 ic / 5000 ic (in-window)</div></div>
+    <div class="stat-card"><div class="stat-val">16.6s / 19.8s / 22.3s / 16.3s / 16.3s / 16.3s</div><div class="stat-label">Latency p50 c=1000 / 2000 / 3000 / 3000 ic / 4000 ic / 5000 ic</div></div>
+    <div class="stat-card"><div class="stat-val">3.5s / 5.6s / 7.4s / 3.2s / 3.2s / 3.2s</div><div class="stat-label">TTFT p50 c=1000 / 2000 / 3000 / 3000 ic / 4000 ic / 5000 ic</div></div>
+  </div>
+
+  <div class="note">c=100 and c=500 metrics are from the 20 Nov 0-error sweep (same payload, WASM 2s). c=1000 and c=2000 are from the 23 Nov morning run (WASM 5s + CB 2048). c=3000 is the 23 Nov 10:31 MST pass from the laptop via the IBM LB (CB 10500, cache warmup). <strong>c=3000 ic</strong> is 25 Nov 13:29 MST from one GuideLLM pod. <strong>c=4000 ic</strong> is 25 Nov 14:30 MST from two GuideLLM pods at c=2000 each (pod pid cap is 4096). <strong>c=5000 ic</strong> is 30 Nov 11:53 MST from two GuideLLM pods at c=2500 each, Authorino scaled to 4, cache warmup c=10 then c=80; RPS is the sum of both pods (~297/s, 0 errors). CPU and memory charts are peak per concurrency. Dashed lines are container <em>limits</em>; Authorino has none configured.</div>
+
+  <h2>LoadTest metrics</h2>
+  <div class="table-wrap">
+  <table class="perf-table">
+    <thead><tr>
+      <th>Conc</th><th>Reqs</th><th>RPS</th><th>Lat p50</th><th>Lat p95</th><th>Lat p99</th><th>Lat max</th><th>TTFT p50</th><th>TTFT p95</th><th>Errors</th><th>Source</th>
+    </tr></thead>
+    <tbody id="perf-tbody"></tbody>
+  </table>
+  </div>
+
+  <div class="chart-row">
+    <div class="chart-container"><div class="chart-wrap"><canvas id="rpsChart"></canvas></div>
+      <div class="chart-caption">Achieved closed-loop RPS. Simulator floor is ~c / 16s (100→6.3, 500→31, 1000→62.5, 2000→125, 3000→187.5, 4000→250, 5000→312.5). In-cluster multi-pod runs (c=4000 ic, c=5000 ic) use the sum of both GuideLLM pods’ in-window RPS.</div></div>
+    <div class="chart-container"><div class="chart-wrap"><canvas id="latChart"></canvas></div>
+      <div class="chart-caption">End-to-end latency. Dashed line = 16s simulator floor (TTFT 1s + 500×30ms ITL).</div></div>
+  </div>
+  <div class="chart-container"><div class="chart-wrap"><canvas id="ttftChart"></canvas></div>
+    <div class="chart-caption">Time to first token. Simulator TTFT is 1s; the rest is gateway + Authorino WASM + path to the client. WASM <code>auth-service</code> timeout (5s) is only the Check RPC, not TTFT. Laptop c=3000 p50 7.4s / p95 21.1s; in-cluster c=3000 ic / 4000 ic / 5000 ic all p50 3.2s — extra 7s on the laptop run was IBM LB, not Envoy/Praxis.</div></div>
+
+  <h2>CPU</h2>
+  <div class="note">Peak cores during each 300s window (OpenShift <code>sum_irate</code>). c=1000 = 08:49–08:55 MST, c=2000 = 08:55–09:00, c=3000 = 10:31–10:39, c=3000 ic = 13:29–13:35, c=4000 ic = 14:30–14:36, c=5000 ic = 11:53–11:59 (30 Nov). No Prom scrape for c=100 / c=500. Dashed lines are container CPU <em>limits</em>. Each component is on its own scale so usage is not flattened by a much larger limit.</div>
+  <div class="chart-row">
+    <div class="chart-container">
+      <div class="chart-title">Authorino</div>
+      <div class="limit-badge none">no CPU limit · peak 0.83 / 1.31 / 1.70 / 2.31 / 2.88 / 3.47 cores</div>
+      <div class="chart-wrap tall"><canvas id="cpuAuthorino"></canvas></div>
+    </div>
+    <div class="chart-container">
+      <div class="chart-title">Limitador (Kuadrant)</div>
+      <div class="limit-badge">limit 500m · peak 4m / 8m / 10m / 19m / 25m / 32m</div>
+      <div class="chart-wrap tall"><canvas id="cpuLimitador"></canvas></div>
+    </div>
+  </div>
+  <div class="chart-row">
+    <div class="chart-container">
+      <div class="chart-title">Envoy (istio-proxy)</div>
+      <div class="limit-badge">limit 25 cores · peak 1.31 / 2.12 / 2.36 / 3.60 / 4.83 / 5.75 (23% at c=5000 ic)</div>
+      <div class="chart-wrap tall"><canvas id="cpuEnvoy"></canvas></div>
+    </div>
+    <div class="chart-container">
+      <div class="chart-title">Praxis ext_proc</div>
+      <div class="limit-badge">limit 500m each · post 65m / 110m / 125m / 185m / 249m / 299m · pre 20m / 33m / 39m / 52m / 74m / 89m</div>
+      <div class="chart-wrap tall"><canvas id="cpuPraxis"></canvas></div>
+    </div>
+  </div>
+
+  <h2>Memory (working set)</h2>
+  <div class="note">Peak working set during each 300s window. Same splits as CPU: c=1000 = 08:49–08:55 MST, c=2000 = 08:55–09:00, c=3000 = 10:31–10:39, c=3000 ic = 13:29–13:35, c=4000 ic = 14:30–14:36, c=5000 ic = 11:53–11:59 (30 Nov). No Prom scrape for c=100 / c=500. Dashed = container memory limit. Authorino has none.</div>
+  <div class="chart-row">
+    <div class="chart-container">
+      <div class="chart-title">Authorino</div>
+      <div class="limit-badge none">no memory limit · peak 4.0 / 3.8 / 5.2 / 9.6 / 8.6 / 14.8 GiB</div>
+      <div class="chart-wrap tall"><canvas id="memAuthorino"></canvas></div>
+    </div>
+    <div class="chart-container">
+      <div class="chart-title">Limitador (Kuadrant)</div>
+      <div class="limit-badge">limit 64 MiB · peak 14 / 14 / 14 / 36 / 36 / 34 MiB</div>
+      <div class="chart-wrap tall"><canvas id="memLimitador"></canvas></div>
+    </div>
+  </div>
+  <div class="chart-row">
+    <div class="chart-container">
+      <div class="chart-title">Envoy (istio-proxy)</div>
+      <div class="limit-badge">limit 8 GiB · peak 1.27 / 1.38 / 1.75 / 3.07 / 3.26 / 3.20 GiB (40% at c=5000 ic)</div>
+      <div class="chart-wrap tall"><canvas id="memEnvoy"></canvas></div>
+    </div>
+    <div class="chart-container">
+      <div class="chart-title">Praxis ext_proc</div>
+      <div class="limit-badge">limit 512 MiB each · post 154 / 193 / 291 / 372 / 412 / 499 MiB · pre 72 / 73 / 105 / 117 / 150 / 185 MiB</div>
+      <div class="chart-wrap tall"><canvas id="memPraxis"></canvas></div>
+    </div>
+  </div>
+</div>
+
+<div id="settings" class="tab-content">
+  <div class="note">Circuit breakers and H2 streams were changed on <strong>Envoy only</strong> (the gateway). Praxis and Authorino processes were not given a 1024/2048/10500 cap. Cluster names are the Envoy upstreams. <span class="chg">Red</span> = changed from stock. “—” = not changed for that level. c=3000 required an Authorino cache warmup (c=1, 8 reqs) first: WASM still Checks every request; without a warm key the start stampede hits the 5s WASM timeout. <strong>c=5000 ic</strong> used <strong>4 Authorino pods</strong> (was 2) plus warmup c=10 then c=80 from two GuideLLM pods; 0 errors.</div>
+  <div class="table-wrap">
+  <table class="settings">
+    <thead>
+      <tr>
+        <th style="width:22%">Setting</th>
+        <th>c=100</th>
+        <th>c=500</th>
+        <th>c=1000</th>
+        <th>c=2000</th>
+        <th>c=3000</th>
+        <th>c=5000 ic</th>
+      </tr>
+    </thead>
+    <tbody>
+<tr>
+        <td><strong>Result</strong></td>
+        <td><span class="pill pill-ok">pass</span> 0 errors</td>
+        <td><span class="pill pill-ok">pass</span> 0 errors</td>
+        <td><span class="pill pill-ok">pass</span> 0 errors</td>
+        <td><span class="pill pill-ok">pass</span> 7 errors (0.0%, no abort)</td>
+        <td><span class="pill pill-ok">pass</span> 70 errors (0.2%, no abort, 0 HTTP 500)</td>
+        <td><span class="pill pill-ok">pass</span> 0 errors (93 955 reqs)</td>
+      </tr>
+<tr>
+        <td><strong>Errors</strong></td>
+        <td>HTTP 500 · Envoy <code>upstream_rq_pending_overflow</code></td>
+        <td>HTTP 500 · WASM <code>Internal Server Error.\n</code></td>
+        <td>0</td>
+        <td>HTTP 500 · Envoy Praxis overflow (716)<br>HTTP 500 · Envoy Authorino overflow (1770)<br>HTTP 500 · WASM timeout (1428)<br>Passing run: 3 DNS <code>URLError</code> + 4 <code>RemoteDisconnected</code></td>
+        <td>3 DNS <code>URLError</code> + 58 <code>RemoteDisconnected</code> + 9 <code>TimeoutError</code></td>
+        <td>0</td>
+      </tr>
+<tr>
+        <td>
+          <span class="comp envoy">Envoy</span><br>
+          <span class="chg">processing_mode</span> (response)
+        </td>
+        <td><span class="chg-v">STREAMED</span></td>
+        <td><span class="chg-v">STREAMED</span></td>
+        <td><span class="chg-v">STREAMED</span></td>
+        <td><span class="chg-v">STREAMED</span></td>
+        <td><span class="chg-v">STREAMED</span></td>
+        <td><span class="chg-v">STREAMED</span></td>
+      </tr>
+<tr>
+        <td>
+          <span class="comp envoy">Envoy</span><br>
+          <span class="chg">max_connections</span>
+          <div class="was">payload-pre-processing-extproc</div>
+        </td>
+        <td><span class="chg-v">1024</span></td>
+        <td><span class="chg-v">1024</span></td>
+        <td><span class="chg-v">1024</span></td>
+        <td><span class="chg-v">2048</span></td>
+        <td><span class="chg-v">10500</span></td>
+        <td><span class="chg-v">10500</span></td>
+      </tr>
+<tr>
+        <td>
+          <span class="comp envoy">Envoy</span><br>
+          <span class="chg">max_pending_requests</span>
+          <div class="was">payload-pre-processing-extproc</div>
+        </td>
+        <td><span class="chg-v">1024</span></td>
+        <td><span class="chg-v">1024</span></td>
+        <td><span class="chg-v">1024</span></td>
+        <td><span class="chg-v">2048</span></td>
+        <td><span class="chg-v">10500</span></td>
+        <td><span class="chg-v">10500</span></td>
+      </tr>
+<tr>
+        <td>
+          <span class="comp envoy">Envoy</span><br>
+          <span class="chg">max_requests</span>
+          <div class="was">payload-pre-processing-extproc</div>
+        </td>
+        <td><span class="chg-v">1024</span></td>
+        <td><span class="chg-v">1024</span></td>
+        <td><span class="chg-v">1024</span></td>
+        <td><span class="chg-v">2048</span></td>
+        <td><span class="chg-v">10500</span></td>
+        <td><span class="chg-v">10500</span></td>
+      </tr>
+<tr>
+        <td>
+          <span class="comp envoy">Envoy</span><br>
+          <span class="chg">max_connections</span>
+          <div class="was">payload-processing-extproc</div>
+        </td>
+        <td><span class="chg-v">1024</span></td>
+        <td><span class="chg-v">1024</span></td>
+        <td><span class="chg-v">1024</span></td>
+        <td><span class="chg-v">2048</span></td>
+        <td><span class="chg-v">10500</span></td>
+        <td><span class="chg-v">10500</span></td>
+      </tr>
+<tr>
+        <td>
+          <span class="comp envoy">Envoy</span><br>
+          <span class="chg">max_pending_requests</span>
+          <div class="was">payload-processing-extproc</div>
+        </td>
+        <td><span class="chg-v">1024</span></td>
+        <td><span class="chg-v">1024</span></td>
+        <td><span class="chg-v">1024</span></td>
+        <td><span class="chg-v">2048</span></td>
+        <td><span class="chg-v">10500</span></td>
+        <td><span class="chg-v">10500</span></td>
+      </tr>
+<tr>
+        <td>
+          <span class="comp envoy">Envoy</span><br>
+          <span class="chg">max_requests</span>
+          <div class="was">payload-processing-extproc</div>
+        </td>
+        <td><span class="chg-v">1024</span></td>
+        <td><span class="chg-v">1024</span></td>
+        <td><span class="chg-v">1024</span></td>
+        <td><span class="chg-v">2048</span></td>
+        <td><span class="chg-v">10500</span></td>
+        <td><span class="chg-v">10500</span></td>
+      </tr>
+<tr>
+        <td>
+          <span class="comp envoy">Envoy</span><br>
+          <span class="chg">http2.max_concurrent_streams</span>
+          <div class="was">both Praxis ext_proc clusters</div>
+        </td>
+        <td><span class="chg-v">1024</span></td>
+        <td><span class="chg-v">1024</span></td>
+        <td><span class="chg-v">1024</span></td>
+        <td><span class="chg-v">2048</span></td>
+        <td><span class="chg-v">2048</span></td>
+        <td><span class="chg-v">2048</span></td>
+      </tr>
+<tr>
+        <td>
+          <span class="comp envoy">Envoy</span><br>
+          <span class="chg">max_connections</span>
+          <div class="was">kuadrant-auth-service</div>
+        </td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td><span class="chg-v">2048</span></td>
+        <td><span class="chg-v">10500</span></td>
+        <td><span class="chg-v">10500</span></td>
+      </tr>
+<tr>
+        <td>
+          <span class="comp envoy">Envoy</span><br>
+          <span class="chg">max_pending_requests</span>
+          <div class="was">kuadrant-auth-service</div>
+        </td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td><span class="chg-v">2048</span></td>
+        <td><span class="chg-v">10500</span></td>
+        <td><span class="chg-v">10500</span></td>
+      </tr>
+<tr>
+        <td>
+          <span class="comp envoy">Envoy</span><br>
+          <span class="chg">max_requests</span>
+          <div class="was">kuadrant-auth-service</div>
+        </td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td><span class="chg-v">2048</span></td>
+        <td><span class="chg-v">10500</span></td>
+        <td><span class="chg-v">10500</span></td>
+      </tr>
+<tr>
+        <td>
+          <span class="comp envoy">Envoy</span><br>
+          <span class="chg">WASM auth-service timeout</span>
+          <div class="was">Envoy WASM plugin (Kuadrant)</div>
+        </td>
+        <td>—</td>
+        <td><span class="chg-v">2s</span></td>
+        <td><span class="chg-v">2s</span></td>
+        <td><span class="chg-v">5s</span></td>
+        <td><span class="chg-v">5s</span></td>
+        <td><span class="chg-v">5s</span></td>
+      </tr>
+<tr>
+        <td>
+          <span class="comp authorino">Authorino</span><br>
+          <span class="chg">cache TTL</span>
+        </td>
+        <td>—</td>
+        <td><span class="chg-v">3600s</span></td>
+        <td><span class="chg-v">3600s</span></td>
+        <td><span class="chg-v">3600s</span></td>
+        <td><span class="chg-v">3600s</span></td>
+        <td><span class="chg-v">3600s</span></td>
+      </tr>
+      <tr>
+        <td>
+          <span class="comp authorino">Authorino</span><br>
+          <span class="chg">replicas</span>
+          <div class="was">kuadrant-system deploy/authorino</div>
+        </td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td>2</td>
+        <td><span class="chg-v">4 pods</span></td>
+      </tr>
+<tr>
+        <td>
+          <span class="comp authorino">Authorino</span><br>
+          <span class="chg">cache pre-warm</span>
+          <div class="was">c=1 then c=3000 (same API key)</div>
+        </td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td><span class="chg-v">c=1 pre-warming cache</span><br>
+        <span class="chg-v">Also fixed cache expressions on cluster</span></td>
+        <td><span class="chg-v">c=10 then c=80 from 2 GuideLLM pods</span></td>
+      </tr>
+<tr>
+        <td>
+          <span class="comp maas">maas-api</span><br>
+          <span class="chg">DB_MAX_OPEN_CONNS</span>
+          <div class="was">Go sql.DB pool</div>
+        </td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td><span class="chg-v">100</span></td>
+        <td><span class="chg-v">100</span></td>
+        <td><span class="chg-v">100</span></td>
+      </tr>
+<tr>
+        <td>
+          <span class="comp maas">maas-api</span><br>
+          <span class="chg">DB_MAX_IDLE_CONNS</span>
+          <div class="was">Go sql.DB pool</div>
+        </td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td><span class="chg-v">25</span></td>
+        <td><span class="chg-v">25</span></td>
+        <td><span class="chg-v">25</span></td>
+      </tr>
+<tr>
+        <td>
+          <span class="comp postgres">Postgres</span><br>
+          <span class="chg">max_connections</span>
+          <div class="was">POSTGRESQL_MAX_CONNECTIONS</div>
+        </td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td><span class="chg-v">200</span></td>
+        <td><span class="chg-v">200</span></td>
+        <td><span class="chg-v">200</span></td>
+      </tr>
+<tr>
+        <td>
+          <span class="comp op">Operator</span><br>
+          <span class="chg">rhods-operator</span>
+        </td>
+        <td><span class="chg-v">0</span></td>
+        <td><span class="chg-v">0</span></td>
+        <td><span class="chg-v">0</span></td>
+        <td><span class="chg-v">0</span></td>
+        <td><span class="chg-v">0</span></td>
+        <td><span class="chg-v">0</span></td>
+      </tr>
+<tr>
+        <td>
+          <span class="comp op">Operator</span><br>
+          <span class="chg">ai-gateway-operator</span>
+        </td>
+        <td><span class="chg-v">0</span></td>
+        <td><span class="chg-v">0</span></td>
+        <td><span class="chg-v">0</span></td>
+        <td><span class="chg-v">0</span></td>
+        <td><span class="chg-v">0</span></td>
+        <td><span class="chg-v">0</span></td>
+      </tr>
+<tr>
+        <td>
+          <span class="comp op">Operator</span><br>
+          <span class="chg">maas-controller</span>
+        </td>
+        <td>—</td>
+        <td><span class="chg-v">0</span></td>
+        <td><span class="chg-v">0</span></td>
+        <td><span class="chg-v">0</span></td>
+        <td><span class="chg-v">0</span></td>
+        <td><span class="chg-v">0</span></td>
+      </tr>
+<tr>
+        <td>
+          <span class="comp op">Operator</span><br>
+          <span class="chg">ai-gateway-controller</span>
+        </td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td><span class="chg-v">0</span></td>
+        <td><span class="chg-v">0</span></td>
+        <td><span class="chg-v">0</span></td>
+      </tr>
+<tr>
+        <td>
+          <span class="comp op">Operator</span><br>
+          <span class="chg">odh-model-controller</span>
+        </td>
+        <td>—</td>
+        <td>—</td>
+        <td>—</td>
+        <td><span class="chg-v">0</span></td>
+        <td><span class="chg-v">0</span></td>
+        <td><span class="chg-v">0</span></td>
+      </tr>
+</tbody>
+  </table>
+  </div>
+</div>
+
+<script>
+const DATA = {"cpuLabels":["08:48:00","08:48:15","08:48:30","08:48:45","08:49:00","08:49:15","08:49:30","08:49:45","08:50:00","08:50:15","08:50:30","08:50:45","08:51:00","08:51:15","08:51:30","08:51:45","08:52:00","08:52:15","08:52:30","08:52:45","08:53:00","08:53:15","08:53:30","08:53:45","08:54:00","08:54:15","08:54:30","08:54:45","08:55:00","08:55:15","08:55:30","08:55:45","08:56:00","08:56:15","08:56:30","08:56:45","08:57:00","08:57:15","08:57:30","08:57:45","08:58:00","08:58:15","08:58:30","08:58:45","08:59:00","08:59:15","08:59:30","08:59:45","09:00:00","09:00:15","09:00:30","09:00:45","09:01:00","09:01:15","09:01:30","09:01:45","09:02:00","…","10:30:00","10:30:15","10:30:30","10:30:45","10:31:00","10:31:15","10:31:30","10:31:45","10:32:00","10:32:15","10:32:30","10:32:45","10:33:00","10:33:15","10:33:30","10:33:45","10:34:00","10:34:15","10:34:30","10:34:45","10:35:00","10:35:15","10:35:30","10:35:45","10:36:00","10:36:15","10:36:30","10:36:45","10:37:00","10:37:15","10:37:30","10:37:45","10:38:00","10:38:15","10:38:30","10:38:45","10:39:00","10:39:15","10:39:30","10:39:45","10:40:00","…","13:29:00","13:29:15","13:29:30","13:29:45","13:30:00","13:30:15","13:30:30","13:30:45","13:31:00","13:31:15","13:31:30","13:31:45","13:32:00","13:32:15","13:32:30","13:32:45","13:33:00","13:33:15","13:33:30","13:33:45","13:34:00","13:34:15","13:34:30","13:34:45","13:35:00","13:35:15","13:35:30","13:35:45","13:36:00","…","14:30:00","14:30:15","14:30:30","14:30:45","14:31:00","14:31:15","14:31:30","14:31:45","14:32:00","14:32:15","14:32:30","14:32:45","14:33:00","14:33:15","14:33:30","14:33:45","14:34:00","14:34:15","14:34:30","14:34:45","14:35:00","14:35:15","14:35:30","14:35:45","14:36:00","…","5000 11:53:00","5000 11:53:15","5000 11:53:30","5000 11:53:45","5000 11:54:00","5000 11:54:15","5000 11:54:30","5000 11:54:45","5000 11:55:00","5000 11:55:15","5000 11:55:30","5000 11:55:45","5000 11:56:00","5000 11:56:15","5000 11:56:30","5000 11:56:45","5000 11:57:00","5000 11:57:15","5000 11:57:30","5000 11:57:45","5000 11:58:00","5000 11:58:15","5000 11:58:30","5000 11:58:45","5000 11:59:00"],"memLabels":["08:48:00","08:48:15","08:48:30","08:48:45","08:49:00","08:49:15","08:49:30","08:49:45","08:50:00","08:50:15","08:50:30","08:50:45","08:51:00","08:51:15","08:51:30","08:51:45","08:52:00","08:52:15","08:52:30","08:52:45","08:53:00","08:53:15","08:53:30","08:53:45","08:54:00","08:54:15","08:54:30","08:54:45","08:55:00","08:55:15","08:55:30","08:55:45","08:56:00","08:56:15","08:56:30","08:56:45","08:57:00","08:57:15","08:57:30","08:57:45","08:58:00","08:58:15","08:58:30","08:58:45","08:59:00","08:59:15","08:59:30","08:59:45","09:00:00","09:00:15","09:00:30","09:00:45","09:01:00","09:01:15","09:01:30","09:01:45","09:02:00","…","10:30:00","10:30:15","10:30:30","10:30:45","10:31:00","10:31:15","10:31:30","10:31:45","10:32:00","10:32:15","10:32:30","10:32:45","10:33:00","10:33:15","10:33:30","10:33:45","10:34:00","10:34:15","10:34:30","10:34:45","10:35:00","10:35:15","10:35:30","10:35:45","10:36:00","10:36:15","10:36:30","10:36:45","10:37:00","10:37:15","10:37:30","10:37:45","10:38:00","10:38:15","10:38:30","10:38:45","10:39:00","10:39:15","10:39:30","10:39:45","10:40:00","…","13:29:00","13:29:15","13:29:30","13:29:45","13:30:00","13:30:15","13:30:30","13:30:45","13:31:00","13:31:15","13:31:30","13:31:45","13:32:00","13:32:15","13:32:30","13:32:45","13:33:00","13:33:15","13:33:30","13:33:45","13:34:00","13:34:15","13:34:30","13:34:45","13:35:00","13:35:15","13:35:30","13:35:45","13:36:00","…","14:30:00","14:30:15","14:30:30","14:30:45","14:31:00","14:31:15","14:31:30","14:31:45","14:32:00","14:32:15","14:32:30","14:32:45","14:33:00","14:33:15","14:33:30","14:33:45","14:34:00","14:34:15","14:34:30","14:34:45","14:35:00","14:35:15","14:35:30","14:35:45","14:36:00","…","5000 11:53:00","5000 11:53:15","5000 11:53:30","5000 11:53:45","5000 11:54:00","5000 11:54:15","5000 11:54:30","5000 11:54:45","5000 11:55:00","5000 11:55:15","5000 11:55:30","5000 11:55:45","5000 11:56:00","5000 11:56:15","5000 11:56:30","5000 11:56:45","5000 11:57:00","5000 11:57:15","5000 11:57:30","5000 11:57:45","5000 11:58:00","5000 11:58:15","5000 11:58:30","5000 11:58:45","5000 11:59:00"],"cpu":{"Authorino":[0.008281240201410668,0.008281240201410668,0.008281240201410668,0.008281240201410668,0.0005119474002959325,0.0005119474002959325,0.0005119474002959325,0.0005119474002959325,0.007490524103235076,0.007490524103235076,0.007490524103235076,0.007490524103235076,0.8191827418752334,0.8191827418752334,0.8191827418752334,0.8191827418752334,0.6851172905651074,0.6851172905651074,0.6851172905651074,0.6851172905651074,0.8024876977152937,0.8024876977152937,0.8024876977152937,0.8024876977152937,0.7341902450345208,0.7341902450345208,0.7341902450345208,0.7341902450345208,0.8259164474950271,0.8259164474950271,0.8259164474950271,0.8259164474950271,0.909190364296364,0.909190364296364,0.909190364296364,0.909190364296364,1.2742573958542955,1.2742573958542955,1.2742573958542955,1.2742573958542955,1.236173013625578,1.236173013625578,1.236173013625578,1.236173013625578,1.3052033587891827,1.3052033587891827,1.3052033587891827,1.3052033587891827,0.9932802126945398,0.9932802126945398,0.9932802126945398,0.9932802126945398,0.6801959612083242,0.6801959612083242,0.6801959612083242,0.6801959612083242,0.0005202676618247925,null,0.0008714683088114166,0.0008714683088114166,0.0008714683088114166,0.0008714683088114166,0.008450765403748577,0.008450765403748577,0.008450765403748577,0.008450765403748577,1.1908264677411924,1.1908264677411924,1.1908264677411924,1.1908264677411924,1.3037365624999993,1.3037365624999993,1.3037365624999993,1.3037365624999993,1.2215769794721416,1.2215769794721416,1.2215769794721416,1.2215769794721416,1.2528772451588108,1.2528772451588108,1.2528772451588108,1.2528772451588108,1.704585923753666,1.704585923753666,1.704585923753666,1.704585923753666,0.5363439730873714,0.5363439730873714,0.5363439730873714,0.5363439730873714,0.0005407168760509904,0.0005407168760509904,0.0005407168760509904,0.0005407168760509904,0.011511062380778208,0.011511062380778208,0.011511062380778208,0.011511062380778208,0.00047814609429112475,null,0.01320216775848489,0.01320216775848489,0.003411552597211048,0.003411552597211048,0.02029751280984529,0.02029751280984529,0.4382727974195607,0.4382727974195607,1.3450283674765795,1.3450283674765795,2.3062747094884037,2.3062747094884037,2.0783133213137406,2.0783133213137406,1.9629083148679334,1.9629083148679334,2.0890282339273325,2.0890282339273325,2.2335289546893122,2.2335289546893122,2.1439358800174912,2.1439358800174912,1.9235468624568093,1.9235468624568093,1.9851882957371354,1.9851882957371354,1.6827261236078228,1.6827261236078228,1.0393585746522582,null,0.0036982716320073617,0.0036982716320073617,0.011296546133118656,0.011296546133118656,0.036749556900327114,0.036749556900327114,0.9920342559522106,0.9920342559522106,1.9025796770037118,1.9025796770037118,2.6042474680690484,2.6042474680690484,2.6824087108285273,2.6824087108285273,2.7452901397293097,2.7452901397293097,2.820286167064221,2.820286167064221,2.881452436981806,2.881452436981806,2.7911412550368326,2.7911412550368326,2.6867735622879954,2.6867735622879954,2.739026547897425,null,0.0286534960203896,0.0286534960203896,0.054284823061791616,0.054284823061791616,0.4427608930032618,0.4427608930032618,0.968376747600874,0.968376747600874,3.156376015352008,3.156376015352008,3.4668861883609616,3.4668861883609616,3.3008688230943775,3.3008688230943775,3.229687912328202,3.229687912328202,3.084719748972775,3.084719748972775,3.153422039762492,3.153422039762492,3.2046826470202903,3.2046826470202903,3.289788760865815,3.289788760865815,3.2890937430187606],"Limitador":[0.0002053872053883181,0.0002053872053883181,0.0002053872053883181,0.0002053872053883181,0.00018712210336198462,0.00018712210336198462,0.00018712210336198462,0.00018712210336198462,0.00018123501082162563,0.00018123501082162563,0.00018123501082162563,0.00018123501082162563,0.0024306356654016483,0.0024306356654016483,0.0024306356654016483,0.0024306356654016483,0.004130169726359395,0.004130169726359395,0.004130169726359395,0.004130169726359395,0.003548906854930812,0.003548906854930812,0.003548906854930812,0.003548906854930812,0.003425461489497207,0.003425461489497207,0.003425461489497207,0.003425461489497207,0.0035970897529952485,0.0035970897529952485,0.0035970897529952485,0.0035970897529952485,0.003462514189822924,0.003462514189822924,0.003462514189822924,0.003462514189822924,0.007522029539406534,0.007522029539406534,0.007522029539406534,0.007522029539406534,0.0077227994934084615,0.0077227994934084615,0.0077227994934084615,0.0077227994934084615,0.007709963111117931,0.007709963111117931,0.007709963111117931,0.007709963111117931,0.006899092292176077,0.006899092292176077,0.006899092292176077,0.006899092292176077,0.005432569797396318,0.005432569797396318,0.005432569797396318,0.005432569797396318,0.00019333222878765177,null,0.00017441754916786543,0.00017441754916786543,0.00017441754916786543,0.00017441754916786543,0.00018869200595188093,0.00018869200595188093,0.00018869200595188093,0.00018869200595188093,0.003341628633824978,0.003341628633824978,0.003341628633824978,0.003341628633824978,0.008274154725639306,0.008274154725639306,0.008274154725639306,0.008274154725639306,0.008819649861867732,0.008819649861867732,0.008819649861867732,0.008819649861867732,0.008824067338666947,0.008824067338666947,0.008824067338666947,0.008824067338666947,0.010148704181415287,0.010148704181415287,0.010148704181415287,0.010148704181415287,0.009094075007878356,0.009094075007878356,0.009094075007878356,0.009094075007878356,0.00040071025910724215,0.00040071025910724215,0.00040071025910724215,0.00040071025910724215,0.00019272709083595113,0.00019272709083595113,0.00019272709083595113,0.00019272709083595113,0.00018456125233393562,null,0.0011073258007616535,0.0011073258007616535,0.0011989293662887893,0.0011989293662887893,0.0013708510484008677,0.0013708510484008677,0.0012987338971852296,0.0012987338971852296,0.010954634828282047,0.010954634828282047,0.011062405174064935,0.011062405174064935,0.017855802116470153,0.017855802116470153,0.01777053462851189,0.01777053462851189,0.01852750289567199,0.01852750289567199,0.018568509762455162,0.018568509762455162,0.017511538127645547,0.017511538127645547,0.017373305079094455,0.017373305079094455,0.019165137539379776,0.019165137539379776,0.01931956655297551,0.01931956655297551,0.007349411834319575,null,0.001298799663467457,0.001298799663467457,0.0012334031770075602,0.0012334031770075602,0.001763104652206535,0.001763104652206535,0.0018328786474768048,0.0018328786474768048,0.015776089962384807,0.015776089962384807,0.015815580287404013,0.015815580287404013,0.023331050305442816,0.023331050305442816,0.023344897050839527,0.023344897050839527,0.024842502388122738,0.024842502388122738,0.0247351628757791,0.0247351628757791,0.024934215441332973,0.024934215441332973,0.025039317863217236,0.025039317863217236,0.02529775231062452,null,0.0012436409385177245,0.0012436409385177245,0.0011647756056568676,0.0011647756056568676,0.005816260995020337,0.005816260995020337,0.0058711280433280345,0.0058711280433280345,0.02541849957120375,0.02541849957120375,0.02530700718679491,0.02530700718679491,0.03024502314532981,0.03024502314532981,0.03029978016708606,0.03029978016708606,0.030595815055676268,0.030595815055676268,0.030586399665268802,0.030586399665268802,0.028017900776414667,0.028017900776414667,0.028017544440713842,0.028017544440713842,0.032363381950889704],"Envoy":[0.014202170898480583,0.014202170898480583,0.014202170898480583,0.014202170898480583,0.01433168397408702,0.01433168397408702,0.01433168397408702,0.01433168397408702,0.017962760420974323,0.017962760420974323,0.017962760420974323,0.017962760420974323,1.2984772255204935,1.2984772255204935,1.2984772255204935,1.2984772255204935,1.2487339682284069,1.2487339682284069,1.2487339682284069,1.2487339682284069,1.281787144560921,1.281787144560921,1.281787144560921,1.281787144560921,1.1865618004905647,1.1865618004905647,1.1865618004905647,1.1865618004905647,1.3135407996513866,1.3135407996513866,1.3135407996513866,1.3135407996513866,1.4305513764585929,1.4305513764585929,1.4305513764585929,1.4305513764585929,2.1216004565842925,2.1216004565842925,2.1216004565842925,2.1216004565842925,1.9431893493071761,1.9431893493071761,1.9431893493071761,1.9431893493071761,1.9906557047863576,1.9906557047863576,1.9906557047863576,1.9906557047863576,1.9564357682619749,1.9564357682619749,1.9564357682619749,1.9564357682619749,0.8266867618921911,0.8266867618921911,0.8266867618921911,0.8266867618921911,0.028066931378965935,null,0.01518823119430468,0.01518823119430468,0.01518823119430468,0.01518823119430468,0.016291939419181656,0.016291939419181656,0.016291939419181656,0.016291939419181656,1.7887817823618015,1.7887817823618015,1.7887817823618015,1.7887817823618015,2.2715640843366174,2.2715640843366174,2.2715640843366174,2.2715640843366174,1.9527700568916178,1.9527700568916178,1.9527700568916178,1.9527700568916178,1.902354469615107,1.902354469615107,1.902354469615107,1.902354469615107,2.364327402002763,2.364327402002763,2.364327402002763,2.364327402002763,1.4611569512881335,1.4611569512881335,1.4611569512881335,1.4611569512881335,0.033782796943289305,0.033782796943289305,0.033782796943289305,0.033782796943289305,0.01857688054664792,0.01857688054664792,0.01857688054664792,0.01857688054664792,0.016554218449159917,null,0.03314393110660839,0.03314393110660839,0.03314393110660839,0.03314393110660839,0.3184994926920932,0.3184994926920932,0.3184994926920932,0.3184994926920932,2.8332458136424297,2.8332458136424297,2.8332458136424297,2.8332458136424297,3.454929490353477,3.454929490353477,3.454929490353477,3.454929490353477,3.6019276617434848,3.6019276617434848,3.6019276617434848,3.6019276617434848,3.46605948943902,3.46605948943902,3.46605948943902,3.46605948943902,3.468101346775896,3.468101346775896,3.468101346775896,3.468101346775896,1.0385722964496586,null,0.030522313101561886,0.030522313101561886,0.030522313101561886,0.030522313101561886,0.5497659801043087,0.5497659801043087,0.5497659801043087,0.5497659801043087,4.330506038542694,4.330506038542694,4.330506038542694,4.330506038542694,4.4838437373903,4.4838437373903,4.4838437373903,4.4838437373903,4.83145474402225,4.83145474402225,4.83145474402225,4.83145474402225,4.747844697252953,4.747844697252953,4.747844697252953,4.747844697252953,4.53242647943766,null,0.05501504161800583,0.05501504161800583,0.05501504161800583,0.05501504161800583,1.3642146636951624,1.3642146636951624,1.3642146636951624,1.3642146636951624,5.590493446055589,5.590493446055589,5.590493446055589,5.590493446055589,5.748215659483511,5.748215659483511,5.748215659483511,5.748215659483511,5.73849293123995,5.73849293123995,5.73849293123995,5.73849293123995,5.671114554835004,5.671114554835004,5.671114554835004,5.671114554835004,5.727754572598975],"Praxis pre":[0.0006296192569979646,0.0006296192569979646,0.0006296192569979646,0.0006296192569979646,0.0006817998681414622,0.0006817998681414622,0.0006817998681414622,0.0006817998681414622,0.0006654985967302954,0.0006654985967302954,0.0006654985967302954,0.0006654985967302954,0.0160681054491291,0.0160681054491291,0.0160681054491291,0.0160681054491291,0.01756964411101641,0.01756964411101641,0.01756964411101641,0.01756964411101641,0.01951801408070207,0.01951801408070207,0.01951801408070207,0.01951801408070207,0.017635166830596707,0.017635166830596707,0.017635166830596707,0.017635166830596707,0.015243674860936663,0.015243674860936663,0.015243674860936663,0.015243674860936663,0.018631519072842863,0.018631519072842863,0.018631519072842863,0.018631519072842863,0.03302076381726655,0.03302076381726655,0.03302076381726655,0.03302076381726655,0.025866863398381606,0.025866863398381606,0.025866863398381606,0.025866863398381606,0.028310407025740236,0.028310407025740236,0.028310407025740236,0.028310407025740236,0.03101544684728729,0.03101544684728729,0.03101544684728729,0.03101544684728729,0.01750872409262406,0.01750872409262406,0.01750872409262406,0.01750872409262406,0.0011841485604191816,null,0.0010306067393687933,0.0010306067393687933,0.0010306067393687933,0.0010306067393687933,0.0010458423555975598,0.0010458423555975598,0.0010458423555975598,0.0010458423555975598,0.01819024775227844,0.01819024775227844,0.01819024775227844,0.01819024775227844,0.03710420403126292,0.03710420403126292,0.03710420403126292,0.03710420403126292,0.032684088659502585,0.032684088659502585,0.032684088659502585,0.032684088659502585,0.031864802390483275,0.031864802390483275,0.031864802390483275,0.031864802390483275,0.03900548375668135,0.03900548375668135,0.03900548375668135,0.03900548375668135,0.024495780445968476,0.024495780445968476,0.024495780445968476,0.024495780445968476,0.00119668027927828,0.00119668027927828,0.00119668027927828,0.00119668027927828,0.0011138471534152903,0.0011138471534152903,0.0011138471534152903,0.0011138471534152903,0.0011044515191110983,null,0.0019868615190049687,0.0019868615190049687,0.0019868615190049687,0.0019868615190049687,0.010969355591874968,0.010969355591874968,0.010969355591874968,0.010969355591874968,0.038826238549557926,0.038826238549557926,0.038826238549557926,0.038826238549557926,0.05131113999133578,0.05131113999133578,0.05131113999133578,0.05131113999133578,0.0520814814814815,0.0520814814814815,0.0520814814814815,0.0520814814814815,0.04659871218564011,0.04659871218564011,0.04659871218564011,0.04659871218564011,0.04529381021463292,0.04529381021463292,0.04529381021463292,0.04529381021463292,0.014520400680282965,null,0.002243739295051418,0.002243739295051418,0.002243739295051418,0.002243739295051418,0.017245507548684414,0.017245507548684414,0.017245507548684414,0.017245507548684414,0.05374280242892542,0.05374280242892542,0.05374280242892542,0.05374280242892542,0.07401479206907352,0.07401479206907352,0.07401479206907352,0.07401479206907352,0.06824625921238715,0.06824625921238715,0.06824625921238715,0.06824625921238715,0.07198146334759262,0.07198146334759262,0.07198146334759262,0.07198146334759262,0.0669859731048768,null,0.002764715971460331,0.002764715971460331,0.002764715971460331,0.002764715971460331,0.01823378954927771,0.01823378954927771,0.01823378954927771,0.01823378954927771,0.08101475969077636,0.08101475969077636,0.08101475969077636,0.08101475969077636,0.07846089385474771,0.07846089385474771,0.07846089385474771,0.07846089385474771,0.08912582245340951,0.08912582245340951,0.08912582245340951,0.08912582245340951,0.08205160191920673,0.08205160191920673,0.08205160191920673,0.08205160191920673,0.07075696663446587],"Praxis post":[0.0006053349403710424,0.0006053349403710424,0.0006053349403710424,0.0006053349403710424,0.0006611780834158687,0.0006611780834158687,0.0006611780834158687,0.0006611780834158687,0.000710390633392353,0.000710390633392353,0.000710390633392353,0.000710390633392353,0.05042775801775419,0.05042775801775419,0.05042775801775419,0.05042775801775419,0.06469365982523916,0.06469365982523916,0.06469365982523916,0.06469365982523916,0.06316033630798705,0.06316033630798705,0.06316033630798705,0.06316033630798705,0.06445353811514963,0.06445353811514963,0.06445353811514963,0.06445353811514963,0.06313612641083462,0.06313612641083462,0.06313612641083462,0.06313612641083462,0.06982819375860848,0.06982819375860848,0.06982819375860848,0.06982819375860848,0.11032609429703763,0.11032609429703763,0.11032609429703763,0.11032609429703763,0.09548647895994221,0.09548647895994221,0.09548647895994221,0.09548647895994221,0.09886926651848839,0.09886926651848839,0.09886926651848839,0.09886926651848839,0.09791034016269481,0.09791034016269481,0.09791034016269481,0.09791034016269481,0.060781654159348705,0.060781654159348705,0.060781654159348705,0.060781654159348705,0.0011746003638170891,null,0.0010931378316368235,0.0010931378316368235,0.0010931378316368235,0.0010931378316368235,0.001070534444218794,0.001070534444218794,0.001070534444218794,0.001070534444218794,0.06812988661364049,0.06812988661364049,0.06812988661364049,0.06812988661364049,0.11113572642642097,0.11113572642642097,0.11113572642642097,0.11113572642642097,0.10711788534157285,0.10711788534157285,0.10711788534157285,0.10711788534157285,0.10285198834030601,0.10285198834030601,0.10285198834030601,0.10285198834030601,0.12488392653866577,0.12488392653866577,0.12488392653866577,0.12488392653866577,0.07840092172640807,0.07840092172640807,0.07840092172640807,0.07840092172640807,0.0011833341420419044,0.0011833341420419044,0.0011833341420419044,0.0011833341420419044,0.0010888561257138454,0.0010888561257138454,0.0010888561257138454,0.0010888561257138454,0.0011022378453316897,null,0.0015894475811068804,0.0015894475811068804,0.0016140142955305518,0.0016140142955305518,0.0022760864433333267,0.0022760864433333267,0.020998619525517924,0.020998619525517924,0.09808911585421469,0.09808911585421469,0.15926638835316886,0.15926638835316886,0.17152341262579185,0.17152341262579185,0.17992812814601056,0.17992812814601056,0.18357954890184083,0.18357954890184083,0.18369579191933252,0.18369579191933252,0.18463115117860995,0.18463115117860995,0.17892466362188603,0.17892466362188603,0.17671524196250749,0.17671524196250749,0.1675654398689168,0.1675654398689168,0.08771809251115961,null,0.0017796105824390586,0.0017796105824390586,0.0018026237326349728,0.0018026237326349728,0.010108291852508765,0.010108291852508765,0.05239289377289464,0.05239289377289464,0.15769979406857865,0.15769979406857865,0.2176484374905389,0.2176484374905389,0.22671139343500923,0.22671139343500923,0.2381708656974046,0.2381708656974046,0.24545896805724784,0.24545896805724784,0.2463492681412419,0.2463492681412419,0.24333856988639543,0.24333856988639543,0.24918361278216736,0.24918361278216736,0.24835341855753837,null,0.002461963849169467,0.002461963849169467,0.006642189934759248,0.006642189934759248,0.03669219785862125,0.03669219785862125,0.10214775447363399,0.10214775447363399,0.21761482658696793,0.21761482658696793,0.2790220766868383,0.2790220766868383,0.2933080427148722,0.2933080427148722,0.2984330119711861,0.2984330119711861,0.29612175268827823,0.29612175268827823,0.2948098844635173,0.2948098844635173,0.2988187520189956,0.2988187520189956,0.2988891506086052,0.2988891506086052,0.2957438342983122]},"mem":{"Authorino":[3716.75390625,3716.75390625,3716.75390625,3716.75390625,3716.75390625,3716.75390625,3716.75390625,3716.75390625,3716.75390625,3716.75390625,3716.75390625,3716.75390625,4086.2265625,4086.2265625,4086.2265625,4042.08984375,4042.08984375,4042.08984375,4042.08984375,4042.08984375,3998.34765625,3998.34765625,3998.34765625,3966.9375,3966.9375,3966.9375,3966.9375,3929.45703125,3929.45703125,3929.45703125,3929.45703125,3899.55078125,3899.55078125,3899.55078125,3899.55078125,3899.55078125,3849.59765625,3849.59765625,3849.59765625,3823.09765625,3823.09765625,3823.09765625,3823.09765625,3849.25390625,3849.25390625,3849.25390625,3849.25390625,3849.48046875,3849.48046875,3849.48046875,3849.48046875,3839.140625,3839.140625,3839.140625,3839.140625,3836.23828125,3836.23828125,null,3760.57421875,3760.57421875,3760.57421875,3760.57421875,3760.57421875,3760.57421875,3760.57421875,5372.96875,5372.96875,5372.96875,5372.96875,5028.30859375,5028.30859375,5028.30859375,5028.30859375,5028.3046875,5028.3046875,5028.3046875,5028.3046875,5028.3125,5028.3125,5028.3125,5028.3125,5028.07421875,5028.07421875,5028.07421875,5028.07421875,5028.07421875,5028.06640625,5028.06640625,5028.06640625,5028.06640625,5028.0625,5028.0625,5028.0625,4582.1640625,4582.1640625,4582.1640625,4582.1640625,4582.1640625,4582.1640625,null,7260.38671875,7260.38671875,7267.234375,7170.96875,8627.28125,8627.28125,9825.69921875,9825.69921875,9825.69921875,9773.08203125,9772.94140625,9772.94140625,9531.859375,9531.859375,9531.859375,9534.28125,9534.28125,9690.125,9689.87890625,9701.05078125,9701.05078125,9692.88671875,9692.88671875,9695.84375,9695.84375,9666.171875,9666.46484375,9666.69921875,9666.69921875,null,8463.4375,8336.16015625,7567.09375,7567.09765625,8029.94140625,8029.94140625,8782.58203125,8777.6875,8777.6875,8756.41015625,8756.41796875,8755.3828125,8755.3828125,8655.88671875,8655.88671875,8657.37890625,8575.77734375,8575.77734375,8575.68359375,8575.6875,8575.6875,8789.3984375,8789.39453125,8790.68359375,8790.68359375,null,9695.875,9695.875,9696.125,13399.8515625,13815.52734375,13815.52734375,13993.49609375,15058.47265625,15058.47265625,15107.6640625,15109.07421875,14977.93359375,14977.93359375,14971.87109375,14971.015625,14970.30078125,14970.30078125,14934.3984375,14935.39453125,14932.94140625,14932.94140625,15025.390625,15025.26953125,15026.27734375,14922.11328125],"Limitador":[13.140625,13.140625,13.140625,13.14453125,13.14453125,13.14453125,13.140625,13.140625,13.140625,13.140625,13.140625,13.140625,13.140625,13.140625,13.140625,13.625,13.625,13.625,13.140625,13.140625,13.140625,13.140625,13.140625,13.14453125,13.14453125,13.14453125,13.140625,13.140625,13.140625,13.140625,14.36328125,14.36328125,14.36328125,14.36328125,13.8828125,13.8828125,13.8828125,13.8828125,13.8828125,13.3828125,13.3828125,13.3828125,13.3828125,14.13671875,14.13671875,14.13671875,14.13671875,13.8671875,13.8671875,13.8671875,13.8671875,13.13671875,13.13671875,13.13671875,13.140625,13.140625,13.140625,null,13.14453125,13.14453125,13.140625,13.140625,13.140625,13.140625,13.140625,13.140625,13.140625,13.140625,13.625,13.625,13.625,13.625,13.625,14.37109375,14.37109375,14.37109375,13.8828125,13.8828125,13.8828125,13.8828125,13.8828125,14.33203125,14.33203125,14.33203125,13.875,13.875,13.875,13.875,13.140625,13.140625,13.140625,13.140625,13.140625,13.140625,13.140625,13.140625,13.140625,13.140625,13.140625,null,35.66015625,35.66015625,35.66015625,35.66015625,35.6640625,35.6640625,35.6640625,35.66796875,35.6640625,35.6640625,35.6640625,35.6640625,35.6640625,35.6640625,35.6640625,35.6640625,35.91796875,35.91796875,35.9140625,35.9140625,35.9140625,35.9140625,36.0078125,36.0078125,36.0078125,35.76171875,35.671875,35.671875,35.671875,null,35.671875,35.671875,35.67578125,35.67578125,35.67578125,36.18359375,36.1796875,36.1796875,36.1796875,35.6796875,35.6796875,35.73046875,35.73046875,35.97265625,35.97265625,35.921875,35.921875,35.921875,35.921875,36.2109375,35.96875,35.96875,35.765625,35.765625,35.76171875,null,33.1875,33.1875,33.1875,33.1875,33.1875,33.1875,33.1875,33.1875,33.44140625,33.44140625,33.46484375,33.46484375,33.46484375,33.2109375,33.26171875,33.26171875,33.26171875,33.26171875,33.19140625,33.19140625,33.19140625,33.19140625,33.19140625,33.203125,33.44921875],"Envoy":[1282.328125,1282.328125,1282.328125,1282.328125,1282.41015625,1282.41015625,1282.41015625,1282.41015625,1282.23828125,1282.23828125,1282.23828125,1282.23828125,1293.25390625,1293.25390625,1293.25390625,1295.63671875,1295.63671875,1295.63671875,1295.63671875,1296.73046875,1296.73046875,1296.73046875,1296.73046875,1295.15625,1295.15625,1295.15625,1295.15625,1298.05078125,1298.05078125,1298.05078125,1298.05078125,1356.359375,1356.359375,1356.359375,1356.359375,1394.39453125,1394.39453125,1394.39453125,1394.39453125,1401.8359375,1401.8359375,1401.8359375,1401.8359375,1407.28125,1407.28125,1407.28125,1407.28125,1407.28125,1412.98828125,1412.98828125,1412.98828125,1412.98828125,1406.51171875,1406.51171875,1406.51171875,1396.38671875,1396.38671875,null,1705.890625,1705.890625,1705.890625,1705.890625,1705.73046875,1705.73046875,1705.73046875,1754.43359375,1754.43359375,1754.43359375,1754.43359375,1781.66796875,1781.66796875,1781.66796875,1781.66796875,1776.28515625,1776.28515625,1776.28515625,1776.28515625,1776.78515625,1776.78515625,1776.78515625,1776.78515625,1785.34375,1785.34375,1785.34375,1785.34375,1785.34375,1789.81640625,1789.81640625,1789.81640625,1775.8203125,1775.8203125,1775.8203125,1775.8203125,1775.8203125,1772.4296875,1772.4296875,1772.4296875,1772.4296875,1772.4296875,null,3068.1640625,3068.1640625,3067.98828125,3067.98828125,3076.76171875,3076.76171875,3076.76171875,3116.22265625,3116.22265625,3116.22265625,3126.8671875,3126.671875,3126.671875,3126.671875,3126.671875,3132.640625,3135.26171875,3135.26171875,3139.34375,3134.046875,3134.046875,3134.046875,3135.07421875,3134.97265625,3134.97265625,3134.97265625,3131.72265625,3126.078125,3126.078125,null,3171.421875,3171.421875,3171.5625,3188.15234375,3188.15234375,3188.15234375,3188.15234375,3290.4375,3300.10546875,3300.10546875,3327.4375,3328.75390625,3328.75390625,3328.75390625,3331.44140625,3331.44140625,3333.0078125,3333.0078125,3338.22265625,3338.22265625,3336.68359375,3336.68359375,3336.68359375,3340.23828125,3338.77734375,null,3196.89453125,3196.89453125,3195.14453125,3195.14453125,3207.8125,3207.8125,3207.8125,3237.78125,3237.78125,3237.78125,3247.53515625,3251.1484375,3251.1484375,3251.1484375,3251.1484375,3264.8203125,3264.8203125,3264.8203125,3267.07421875,3267.07421875,3268.26953125,3268.26953125,3273.6328125,3273.296875,3273.296875],"Praxis pre":[71.46484375,71.46484375,71.46484375,71.453125,71.453125,71.453125,71.453125,71.47265625,71.47265625,71.47265625,71.47265625,71.54296875,71.54296875,71.54296875,71.54296875,71.46875,71.46875,71.46875,71.46875,71.46875,71.46875,71.46875,71.46875,71.46875,71.4765625,71.4765625,71.4765625,71.4765625,71.47265625,71.47265625,71.47265625,71.76171875,71.76171875,71.76171875,71.76171875,71.76171875,73.28515625,73.28515625,73.28515625,73.265625,73.265625,73.265625,73.265625,73.265625,73.28515625,73.28515625,73.28515625,73.3125,73.3125,73.3125,73.3125,73.28125,73.28125,73.28125,73.28125,73.27734375,73.27734375,null,104.02734375,104.02734375,104.02734375,104.26953125,104.26953125,104.26953125,104.26953125,104.73046875,104.73046875,104.73046875,104.73046875,104.73046875,104.85546875,104.85546875,104.85546875,104.87890625,104.87890625,104.87890625,104.87890625,104.8828125,104.8828125,104.8828125,104.8828125,104.9453125,104.9453125,104.9453125,104.9453125,104.91015625,104.91015625,104.91015625,104.91015625,104.91015625,104.91015625,104.91015625,104.91015625,104.91015625,104.91015625,104.91015625,104.91015625,104.91015625,104.91015625,null,114.2265625,114.2265625,114.2265625,114.2265625,114.31640625,114.31640625,114.31640625,114.31640625,115.63671875,115.63671875,115.63671875,115.63671875,115.875,115.875,115.875,115.875,116.08203125,116.08203125,116.08203125,116.12890625,116.12890625,116.12890625,116.12890625,116.2890625,116.2890625,116.2890625,116.2890625,116.51171875,116.51171875,null,134.9765625,134.9765625,134.9765625,140.72265625,140.72265625,140.72265625,140.72265625,148.7265625,148.7265625,148.7265625,148.7265625,149.5703125,149.5703125,149.5703125,149.5703125,149.5703125,149.77734375,149.77734375,149.77734375,149.77734375,149.90234375,149.90234375,149.90234375,150.1875,150.1875,null,180.7890625,180.7890625,180.7890625,181.04296875,181.04296875,181.04296875,181.04296875,182.34765625,182.34765625,182.34765625,182.34765625,182.34765625,183.734375,183.734375,183.734375,184.16015625,184.16015625,184.16015625,184.16015625,184.16015625,184.3671875,184.3671875,184.3671875,184.89453125,184.89453125],"Praxis post":[154.19140625,154.19140625,154.19140625,154.19140625,154.19140625,154.19140625,154.19140625,154.1953125,154.1953125,154.1953125,154.1953125,154.1953125,154.2265625,154.2265625,154.2265625,154.2265625,154.2265625,154.2265625,154.2265625,154.2265625,154.2265625,154.2265625,154.2265625,154.2265625,154.2265625,154.2265625,154.2265625,154.2265625,154.2265625,154.2265625,154.2265625,192.73046875,192.73046875,192.73046875,192.73046875,193.1953125,193.1953125,193.1953125,193.1953125,193.1953125,189.81640625,189.81640625,189.81640625,189.06640625,189.06640625,189.06640625,189.06640625,189.3203125,189.3203125,189.3203125,189.3203125,189.04296875,189.04296875,189.04296875,189.04296875,189.04296875,189.04296875,null,237.609375,237.609375,237.609375,237.6171875,237.6171875,237.6171875,237.6171875,290.92578125,290.92578125,290.92578125,290.92578125,260.734375,260.734375,260.734375,260.734375,227.89453125,227.89453125,227.89453125,227.89453125,227.89453125,225.828125,225.828125,225.828125,232.89453125,232.89453125,232.89453125,232.89453125,232.89453125,224.1484375,224.1484375,224.1484375,224.1484375,224.13671875,224.13671875,224.13671875,224.140625,224.140625,224.140625,224.140625,224.140625,224.140625,null,302.52734375,302.52734375,302.52734375,302.77734375,349.3046875,349.3046875,349.3046875,349.3046875,349.3046875,371.5234375,371.5234375,371.28125,371.28125,371.7890625,371.7890625,371.7890625,371.78515625,371.171875,371.171875,371.66015625,371.8203125,371.8203125,371.8203125,371.8203125,371.578125,361.47265625,361.47265625,361.22265625,361.22265625,null,361.21875,361.21875,361.21875,361.21875,361.21875,410.3046875,410.3046875,410.3046875,411.22265625,411.22265625,411.22265625,411.22265625,411.40625,411.40625,411.40625,411.40625,411.69140625,411.69140625,411.69140625,411.20703125,411.1796875,411.1796875,411.1796875,411.1796875,410.93359375,null,411.140625,410.9375,410.9375,411.4296875,411.4296875,478.2734375,478.2734375,496.296875,496.296875,498.26953125,498.26953125,497.79296875,497.79296875,498.01171875,498.01171875,498.01171875,498.828125,498.828125,498.828125,498.6328125,498.484375,498.484375,498.484375,498.203125,498.203125]},"limitsCpu":{"Authorino":null,"Limitador":0.5,"Envoy":25.0,"Praxis pre":0.5,"Praxis post":0.5},"limitsMem":{"Authorino":null,"Limitador":64.0,"Envoy":8192.0,"Praxis pre":512.0,"Praxis post":512.0},"split":"08:55:07","perf":[{"c":100,"reqs":1889,"rate":6.0,"p50":16635.1,"p95":16805.3,"p99":17144.4,"max":17199.1,"ttft50":3438.3,"ttft95":3621.5,"errs":0,"err_rate":0,"src":"20 Nov (TTL 3600 / WASM 2s)"},{"c":500,"reqs":9491,"rate":30.0,"p50":16583.7,"p95":16807.4,"p99":17282.6,"max":17629.8,"ttft50":3480.5,"ttft95":3706.5,"errs":0,"err_rate":0,"src":"20 Nov (TTL 3600 / WASM 2s)"},{"c":1000,"reqs":18432,"rate":58.1,"p50":16618.2,"p95":16934.6,"p99":17840.7,"max":18561.1,"ttft50":3527.2,"ttft95":3868.6,"errs":0,"err_rate":0,"src":"23 Nov (WASM 5s, CB 2048)"},{"c":2000,"reqs":29846,"rate":92.6,"p50":19829.3,"p95":26099.1,"p99":29804.1,"max":83324.0,"ttft50":5613.1,"ttft95":8434.6,"errs":7,"err_rate":0.023,"src":"23 Nov (WASM 5s, CB 2048)"},{"c":3000,"reqs":34022,"rate":103.4,"p50":22346.1,"p95":55198.7,"p99":77426.3,"max":229587.6,"ttft50":7406.1,"ttft95":21068.9,"errs":70,"err_rate":0.206,"src":"23 Nov (CB 10500, cache warmup)"},{"c":3000,"label":"3000 ic","reqs":56203,"rate":177.3,"p50":16322.4,"p95":17079.6,"p99":19674.7,"max":21401.3,"ttft50":3158.3,"ttft95":3931.8,"errs":58,"err_rate":0.103,"src":"25 Nov in-cluster STREAMED"},{"c":4000,"label":"4000 ic","reqs":74654,"rate":235.5,"p50":16324.7,"p95":17395.8,"p99":19346.4,"max":21305.4,"ttft50":3156.2,"ttft95":4229.9,"errs":2,"err_rate":0.003,"src":"25 Nov in-cluster STREAMED 2×c=2000"},{"c":5000,"label":"5000 ic","reqs":93955,"rate":296.5,"p50":16318.8,"p95":17339.7,"p99":18349.5,"max":20892.1,"ttft50":3152.8,"ttft95":3946.4,"errs":0,"err_rate":0,"src":"30 Nov in-cluster STREAMED 2×c=2500, Authorino 4"}],"split2":"10:31:08","split3":"13:29:00","split4":"14:30:00","split5":"5000 "};
+const C = DATA.perf.map(p => 'c=' + (p.label || p.c));
+function el(id){return document.getElementById(id)}
+document.querySelectorAll('.tab').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.tab-content').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    el(btn.dataset.tab).classList.add('active');
+  });
+});
+el('perf-tbody').innerHTML = DATA.perf.map(p => `<tr>
+  <td><strong>${p.label || p.c}</strong></td><td>${p.reqs.toLocaleString()}</td>
+  <td>${p.rate.toFixed(1)}/s</td>
+  <td>${(p.p50/1000).toFixed(2)}s</td><td>${(p.p95/1000).toFixed(2)}s</td>
+  <td>${(p.p99/1000).toFixed(2)}s</td><td>${(p.max/1000).toFixed(2)}s</td>
+  <td>${(p.ttft50/1000).toFixed(2)}s</td><td>${(p.ttft95/1000).toFixed(2)}s</td>
+  <td>${p.errs} (${p.err_rate.toFixed(3)}%)</td><td>${p.src}</td>
+</tr>`).join('');
+
+const grid = {color:'#e8dcc8'};
+const ticks = {color:'#6f6358', font:{size:11}};
+Chart.defaults.color = '#6f6358';
+Chart.defaults.borderColor = '#e0d4c0';
+Chart.defaults.font.family = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif";
+
+new Chart(el('rpsChart'), {
+  type:'bar',
+  data:{labels:C, datasets:[
+    {label:'RPS', data:DATA.perf.map(p=>p.rate), backgroundColor:'#58a6ff88', borderColor:'#58a6ff', borderWidth:1},
+    {label:'Sim floor c/16s', data:DATA.perf.map(p=>p.c/16), type:'line', borderDash:[6,4], borderColor:'#f0883e', pointRadius:0, tension:0}
+  ]},
+  options:{responsive:true, maintainAspectRatio:false, plugins:{legend:{labels:{color:'#3c3228'}}, title:{display:true,text:'RPS vs concurrency',color:'#2c241c'}},
+    scales:{y:{beginAtZero:true, grid, ticks, title:{display:true,text:'req/s',color:'#6f6358'}}, x:{grid, ticks}}}
+});
+new Chart(el('latChart'), {
+  type:'bar',
+  data:{labels:C, datasets:[
+    {label:'p50', data:DATA.perf.map(p=>p.p50/1000), backgroundColor:'#3fb95088', borderColor:'#3fb950', borderWidth:1},
+    {label:'p95', data:DATA.perf.map(p=>p.p95/1000), backgroundColor:'#58a6ff88', borderColor:'#58a6ff', borderWidth:1},
+    {label:'p99', data:DATA.perf.map(p=>p.p99/1000), backgroundColor:'#d2a8ff88', borderColor:'#d2a8ff', borderWidth:1},
+    {label:'16s sim floor', data:DATA.perf.map(()=>16), type:'line', borderDash:[6,4], borderColor:'#f0883e', pointRadius:0}
+  ]},
+  options:{responsive:true, maintainAspectRatio:false, plugins:{legend:{labels:{color:'#3c3228'}}, title:{display:true,text:'End-to-end latency',color:'#2c241c'}},
+    scales:{y:{beginAtZero:true, grid, ticks, title:{display:true,text:'seconds',color:'#6f6358'}}, x:{grid, ticks}}}
+});
+new Chart(el('ttftChart'), {
+  type:'bar',
+  data:{labels:C, datasets:[
+    {label:'TTFT p50', data:DATA.perf.map(p=>p.ttft50/1000), backgroundColor:'#3fb95088', borderColor:'#3fb950', borderWidth:1},
+    {label:'TTFT p95', data:DATA.perf.map(p=>p.ttft95/1000), backgroundColor:'#58a6ff88', borderColor:'#58a6ff', borderWidth:1},
+    {label:'sim TTFT 1s', data:DATA.perf.map(()=>1), type:'line', borderDash:[6,4], borderColor:'#f0883e', pointRadius:0}
+  ]},
+  options:{responsive:true, maintainAspectRatio:false, plugins:{legend:{labels:{color:'#3c3228'}}, title:{display:true,text:'Time to first token',color:'#2c241c'}},
+    scales:{y:{beginAtZero:true, grid, ticks, title:{display:true,text:'seconds',color:'#6f6358'}}, x:{grid, ticks}}}
+});
+
+function fmtCpu(v){
+  if (v == null) return '';
+  return v >= 1 ? v.toFixed(2) + ' cores' : (v * 1000).toFixed(1) + 'm';
+}
+function fmtMem(v){
+  if (v == null) return '';
+  return v >= 1024 ? (v / 1024).toFixed(2) + ' GiB' : Math.round(v) + ' MiB';
+}
+function peakByConc(series, labels){
+  labels = labels || DATA.cpuLabels;
+  const b = [[], [], [], [], [], []];
+  labels.forEach((t, i) => {
+    const v = series[i];
+    if (v == null || t === '\u2026') return;
+    if (t >= '08:49:00' && t < DATA.split) b[0].push(v);
+    else if (t >= DATA.split && t < '10:00:00') b[1].push(v);
+    else if (t >= DATA.split2 && t < DATA.split3) b[2].push(v);
+    else if (t >= DATA.split3 && t < DATA.split4) b[3].push(v);
+    else if (t >= DATA.split4 && t < DATA.split5) b[4].push(v);
+    else if (t >= DATA.split5) b[5].push(v);
+  });
+  return b.map(a => a.length ? Math.max(...a) : null);
+}
+const CpuC = ['c=1000', 'c=2000', 'c=3000', 'c=3000 ic', 'c=4000 ic', 'c=5000 ic'];
+function concBar(canvas, datasets, yTitle, yMax, fmt){
+  const valuePlugin = {
+    id: 'barValue_' + canvas.id,
+    afterDatasetsDraw(chart){
+      const {ctx} = chart;
+      chart.data.datasets.forEach((ds, di) => {
+        if (ds.type === 'line') return;
+        const meta = chart.getDatasetMeta(di);
+        meta.data.forEach((pt, i) => {
+          const v = ds.data[i];
+          if (v == null || !pt) return;
+          ctx.save();
+          ctx.fillStyle = '#3c3228';
+          ctx.font = '11px -apple-system,BlinkMacSystemFont,sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'bottom';
+          ctx.fillText(fmt(v), pt.x, pt.y - 3);
+          ctx.restore();
+        });
+      });
+    }
+  };
+  new Chart(canvas, {
+    type: 'bar',
+    data: {labels: CpuC, datasets},
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: {
+        legend: {labels: {color: '#3c3228', boxWidth: 12}},
+        tooltip: {callbacks: {label(ctx){
+          const v = ctx.parsed.y;
+          if (v == null) return;
+          return ctx.dataset.label + ': ' + fmt(v);
+        }}}
+      },
+      scales: {
+        y: {beginAtZero: true, suggestedMax: yMax, grid, ticks, title: {display: true, text: yTitle, color: '#6f6358'}},
+        x: {grid, ticks}
+      }
+    },
+    plugins: [valuePlugin]
+  });
+}
+function barDs(label, data, color){
+  return {label, data, backgroundColor: color + '88', borderColor: color, borderWidth: 1};
+}
+function limLine(label, v){
+  return {label, data: CpuC.map(() => v), type: 'line', borderDash: [7, 4], borderColor: '#6f6358', pointRadius: 0, borderWidth: 2};
+}
+concBar(el('cpuAuthorino'), [
+  barDs('Authorino', peakByConc(DATA.cpu.Authorino), '#d2a8ff'),
+], 'CPU cores', undefined, fmtCpu);
+concBar(el('cpuLimitador'), [
+  barDs('Limitador', peakByConc(DATA.cpu.Limitador), '#3fb950'),
+  limLine('limit 500m', DATA.limitsCpu.Limitador),
+], 'CPU cores', 0.55, fmtCpu);
+concBar(el('cpuEnvoy'), [
+  barDs('Envoy', peakByConc(DATA.cpu.Envoy), '#58a6ff'),
+  limLine('limit 25 cores', DATA.limitsCpu.Envoy),
+], 'CPU cores', 26, fmtCpu);
+concBar(el('cpuPraxis'), [
+  barDs('Praxis post', peakByConc(DATA.cpu['Praxis post']), '#f0883e'),
+  barDs('Praxis pre', peakByConc(DATA.cpu['Praxis pre']), '#e3b341'),
+  limLine('limit 500m', DATA.limitsCpu['Praxis post']),
+], 'CPU cores', 0.55, fmtCpu);
+const Lm = DATA.memLabels;
+concBar(el('memAuthorino'), [
+  barDs('Authorino', peakByConc(DATA.mem.Authorino, Lm), '#d2a8ff'),
+], 'MiB', undefined, fmtMem);
+concBar(el('memLimitador'), [
+  barDs('Limitador', peakByConc(DATA.mem.Limitador, Lm), '#3fb950'),
+  limLine('limit 64 MiB', DATA.limitsMem.Limitador),
+], 'MiB', 70, fmtMem);
+concBar(el('memEnvoy'), [
+  barDs('Envoy', peakByConc(DATA.mem.Envoy, Lm), '#58a6ff'),
+  limLine('limit 8 GiB', DATA.limitsMem.Envoy),
+], 'MiB', 8500, fmtMem);
+concBar(el('memPraxis'), [
+  barDs('Praxis post', peakByConc(DATA.mem['Praxis post'], Lm), '#f0883e'),
+  barDs('Praxis pre', peakByConc(DATA.mem['Praxis pre'], Lm), '#e3b341'),
+  limLine('limit 512 MiB', DATA.limitsMem['Praxis post']),
+], 'MiB', 550, fmtMem);
+</script>
+</body>
+</html>
