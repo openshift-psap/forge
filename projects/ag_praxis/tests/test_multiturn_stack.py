@@ -159,7 +159,7 @@ def phase(monkeypatch, tmp_path):
     for module in (main, gateway):
 
         def execute(values, module=module):
-            args, ctx = SimpleNamespace(**values), SimpleNamespace()
+            args, ctx = SimpleNamespace(**values, artifact_dir=tmp_path), SimpleNamespace()
             for task in vars(module).values():
                 if getattr(task, "is_dsl_task", False) is True:
                     task.__wrapped__(args, ctx)
@@ -252,10 +252,10 @@ def test_external_postgres_and_class_backed_results(phase, storage_class):
 def test_incomplete_secret_stage_retries_with_same_token(phase, monkeypatch):
     create = main.create
 
-    def interrupted(obj):
+    def interrupted(obj, *, artifact_dir):
         if obj["metadata"]["name"] == main.DIRECTORY:
             raise RuntimeError("interrupted")
-        create(obj)
+        create(obj, artifact_dir=artifact_dir)
 
     with monkeypatch.context() as temporary:
         temporary.setattr(main, "create", interrupted)
@@ -430,10 +430,10 @@ def test_gateway_retry_keeps_service_and_certificate(phase, monkeypatch, owner_m
     settings = vars(phase.args)
     create = gateway.create
 
-    def interrupted(obj):
+    def interrupted(obj, *, artifact_dir):
         if obj["kind"] == "Deployment":
             raise RuntimeError("interrupted")
-        create(obj)
+        create(obj, artifact_dir=artifact_dir)
 
     with monkeypatch.context() as fault:
         fault.setattr(gateway, "create", interrupted)
@@ -551,6 +551,20 @@ def test_gateway_does_not_mask_other_create_errors(phase, monkeypatch):
     with pytest.raises(CalledProcessError) as failure:
         gateway.run(**vars(phase.args))
     assert failure.value is denied
+
+
+def test_public_manifests_use_the_task_artifact_dir(phase, tmp_path):
+    other = tmp_path / "other-run"
+    with env.TempArtifactDir(other):
+        provision(**vars(phase.args))
+
+    src = tmp_path / "src"
+    assert (src / "namespace-praxis-multi-turn.yaml").is_file()
+    assert (src / "persistentvolumeclaim-postgres-data.yaml").is_file()
+    assert (src / "configmap-praxis-file-policy.yaml").is_file()
+    assert (src / "service-praxis.yaml").is_file()
+    assert (src / "deployment-praxis.yaml").is_file()
+    assert not (other / "src").exists()
 
 
 def test_gateway_records_both_manifest_kinds_before_create_failure(phase, monkeypatch, tmp_path):

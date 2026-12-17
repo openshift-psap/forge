@@ -71,12 +71,12 @@ def inspect_gateway_resources(args, ctx):
     check_serving_certificate(args.namespace, PRAXIS_SERVICE, live_service)
 
 
-def _ensure(obj):
+def _ensure(obj, *, artifact_dir):
     """Create missing resources without applying changes to a concurrent creator's object."""
     existing = lookup(obj)
     if existing is None:
         try:
-            create(obj)
+            create(obj, artifact_dir=artifact_dir)
             return
         except CalledProcessError as exc:
             # oc can print warnings before the server error. Only recover from AlreadyExists.
@@ -99,13 +99,13 @@ def _ensure(obj):
 @task
 def create_or_verify_gateway_service(args, ctx):
     """Ensure the Service that requests the OpenShift serving certificate."""
-    _ensure(ctx.service)
+    _ensure(ctx.service, artifact_dir=args.artifact_dir)
 
 
 @task
 def create_or_verify_gateway_deployment(args, ctx):
     """Create the gateway or verify the retained Deployment."""
-    _ensure(ctx.deployment)
+    _ensure(ctx.deployment, artifact_dir=args.artifact_dir)
 
 
 @retry(attempts=13, delay=5, backoff=1)
