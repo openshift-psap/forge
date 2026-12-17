@@ -19,5 +19,7 @@ nightly-epp-status:
     caliper.export.backend.mlflow.config.workspace: llm-d-nightly
   caliper.export.backend.mlflow.config.workspace: llm-d-nightly
   caliper.export.backend.mlflow.config.experiment: llm-d-nightly-checker
+  caliper.export.backend.mlflow.config.run_naming.prefix: llm-d-epp-nightly
+  caliper.export.backend.mlflow.config.run_naming.single_run: "{prefix}-{timestamp}-{outcome}"
   caliper.postprocess.s3.import.enabled: false
   caliper.postprocess.s3.export.enabled: false
