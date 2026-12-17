@@ -523,6 +523,19 @@ def get_deployment_profile() -> dict[str, Any]:
     if model_vllm_args:
         profile = deep_merge(profile, {"vllm_extra": {"args": model_vllm_args}})
 
+    model_vllm_env = config.project.get_config("runtime.model_vllm_env", print=False)
+    if model_vllm_env:
+        existing_env = copy.deepcopy(profile.get("vllm_extra", {}).get("env", []))
+        existing_names = {
+            item["name"] for item in existing_env if isinstance(item, dict) and "name" in item
+        }
+        merged_env = [
+            copy.deepcopy(item)
+            for item in model_vllm_env
+            if not (isinstance(item, dict) and item.get("name") in existing_names)
+        ] + existing_env
+        profile = deep_merge(profile, {"vllm_extra": {"env": merged_env}})
+
     defaults = copy.deepcopy(deployment_config.get("defaults", {}))
 
     scheduler_manifest = profile.pop("scheduler_manifest", None)

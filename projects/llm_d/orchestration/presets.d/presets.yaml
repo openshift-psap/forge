@@ -52,3 +52,68 @@ benchmark-short:
   runtime.model_name: meta-llama/Llama-3.1-8B-Instruct
   runtime.smoke_request_key: default
   runtime.benchmark_key: short
+
+qwen35-122b-a10b-routing-comparison:
+  extends:
+    - qwen35-122b-a10b
+    - concurrent-3k-prefix-1k-100
+    - rhoai-3.6-rc2
+  runtime.selected_preset: qwen35-122b-a10b-routing-comparison
+  runtime.deployment_profile:
+    - intelligentrouting-tp4-x4
+    - simple-tp4-x4
+  deployments.defaults.serving_image: registry.redhat.io/rhaii/vllm-cuda-rhel9@sha256:6685c88319c66c6456afd325bf4e1b97b9582fa3258aee3c9ff8cc9a230f3efa
+  caliper.export.backend.mlflow.config.experiment: qwen35-122b-a10b-routing-comparison
+  caliper.export.backend.mlflow.config.tags:
+    comparison: rhoai-default-gateway-epp-vs-simple-kubernetes-service
+    requested_rhoai_build: 3.6.0-RC2
+    installed_rhoai_csv: rhods-operator.3.6.0
+    rhoai_catalog_digest: sha256:c5a570fe31d082c10d524689cac39faac073afde79a3868c26b0807b498baf3a
+    matched_serving_image_digest: sha256:6685c88319c66c6456afd325bf4e1b97b9582fa3258aee3c9ff8cc9a230f3efa
+    target_cluster: psap-h200-janus
+    accelerator: H200
+    replicas: "4"
+    tensor_parallelism_per_replica: "4"
+    shared_prefix_tokens: "3000"
+    shared_prefix_count: "1"
+    unique_prompt_tokens: "1000"
+    output_tokens: "100"
+    random_seed: "42"
+    speculative_method: mtp
+    num_speculative_tokens: "4"
+    max_num_seqs: engine-default
+    cpu_memory_overrides: none
+    seconds_per_concurrency: "600"
+    warmup_seconds_per_concurrency: "75"
+    rampup_seconds: "35"
+    total_seconds_per_concurrency: "675"
+
+qwen35-122b-a10b-online-pilot:
+  extends:
+    - qwen35-122b-a10b
+    - constant-3k-prefix-tool-calling
+    - rhoai-3.6-rc2
+  runtime.selected_preset: qwen35-122b-a10b-online-pilot
+  runtime.deployment_profile:
+    - pilot-default
+    - pilot-stock-svc
+    - pilot-v023-svc
+  caliper.export.backend.mlflow.config.experiment: qwen35-122b-a10b-online-pilot
+  caliper.export.backend.mlflow.config.tags:
+    study: synthetic-tool-calling-rate-comparison
+    customer_scenario_reference: Scenario-P0-1
+    accelerator: H200
+    target_cluster: psap-h200-janus
+    prefix_caching: enabled
+    shared_prefix_tokens: "3000"
+    shared_prefix_count: "1"
+    target_mean_input_tokens: "4610"
+    unique_prompt_tokens_mean: "1232"
+    calibrated_tool_chat_overhead_tokens: "378"
+    traffic: constant-rate-non-streaming-natural-eos
+    offered_qps_per_replica: "0.5,1.5"
+    offered_qps_total: "2,6"
+    measured_seconds_per_rate: "1200"
+    tool_choice: required
+    max_completion_tokens: "2048"
+    quality_gate: not-evaluated-synthetic-data

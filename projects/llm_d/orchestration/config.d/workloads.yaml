@@ -60,3 +60,15 @@ benchmarks:
       max_model_len: 40960
     timeout_seconds: 7200
     benchconf: psap-inference/concurrent-128-128-multiturn
+
+  concurrent-3k-prefix-1k-100:
+    timeout_seconds: 7200
+    vllm_args:
+      max_model_len: 8192
+    config_file: manifests/workloads/concurrent-3k-prefix-1k-100.yaml
+
+  constant-3k-prefix-tool-calling:
+    timeout_seconds: 3600
+    vllm_args:
+      max_model_len: 20480
+    config_file: manifests/workloads/constant-3k-prefix-tool-calling.yaml

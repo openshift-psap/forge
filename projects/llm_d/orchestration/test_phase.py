@@ -1197,6 +1197,25 @@ def _should_run_burnin() -> bool:
     return True
 
 
+def _resolve_benchmark_config_path(benchmark: dict[str, Any]) -> Path | None:
+    """Resolve a benchmark's GuideLLM config YAML from a local file or BenchConf."""
+    config_file = benchmark.get("config_file")
+    if config_file:
+        resolved = runtime_config.get_config_dir() / config_file
+        if not resolved.exists():
+            raise FileNotFoundError(f"Benchmark config_file not found at {resolved}")
+        return resolved
+
+    benchconf_ref = benchmark.get("benchconf")
+    if benchconf_ref and benchconf_lib._is_enabled():
+        benchconf_lib.maybe_install_custom_version()
+        config_path = benchconf_lib.resolve_config_path(benchconf_ref)
+        benchconf_lib.save_version()
+        return config_path
+
+    return None
+
+
 def _run_burnin_if_enabled(*, endpoint_url: str) -> None:
     """Run burn-in phase if enabled to prime KV cache and CUDA kernels.
 
@@ -1223,26 +1242,24 @@ def _run_burnin_if_enabled(*, endpoint_url: str) -> None:
 
     burnin_args = []
 
-    benchconf_ref = benchmark.get("benchconf")
-    if not benchconf_ref:
+    source_config_path = _resolve_benchmark_config_path(benchmark)
+    if not source_config_path:
         raise ValueError(
-            "Burn-in is enabled but the benchmark has no 'benchconf' profile. "
-            "Either disable burn-in or add a 'benchconf' entry to the benchmark configuration."
+            "Burn-in is enabled but the benchmark has no 'config_file' or 'benchconf' profile. "
+            "Either disable burn-in or add a 'config_file' or 'benchconf' entry to the benchmark configuration."
         )
-    benchconf_lib.maybe_install_custom_version()
-    source_config_path = benchconf_lib.resolve_config_path(benchconf_ref)
     source_config = load_yaml(source_config_path)
 
     try:
         burnin_data = source_config["spec"]["data"]
     except (KeyError, TypeError) as exc:
-        raise ValueError(f"Benchconf scenario has no data for burn-in: {benchconf_ref}") from exc
+        raise ValueError(f"Benchmark config has no data for burn-in: {source_config_path}") from exc
 
     # Keep only the selected scenario's data. The burn-in profile and duration
     # are set separately below and should not inherit the benchmark matrix.
     burnin_config_path = env.ARTIFACT_DIR / "burnin-guidellm-config.yaml"
     write_yaml(burnin_config_path, {"spec": {"data": burnin_data}})
-    logger.info("Using data from Benchconf scenario %s for burn-in", benchconf_ref)
+    logger.info("Using data from benchmark config %s for burn-in", source_config_path)
 
     # Set burn-in profile: high concurrency, short duration
     burnin_args.append(f"--profile=kind=concurrent,streams={burnin_rate}")
@@ -1287,13 +1304,8 @@ def run_guidellm_benchmark(test_dir, *, endpoint_url: str) -> tuple[datetime, da
     try:
         benchmark_key = runtime_config.get_benchmark_keys()[0]
 
-        # Resolve benchconf config if enabled and the benchmark references one
-        config_path = None
-        benchconf_ref = benchmark.get("benchconf")
-        if benchconf_ref and benchconf_lib._is_enabled():
-            benchconf_lib.maybe_install_custom_version()
-            config_path = benchconf_lib.resolve_config_path(benchconf_ref)
-            benchconf_lib.save_version()
+        # Resolve local config_file or benchconf config if referenced by the benchmark
+        config_path = _resolve_benchmark_config_path(benchmark)
 
         guidellm_args = build_guidellm_args(benchmark)
         if not any(arg.startswith(("--tokenizer=", "--processor=")) for arg in guidellm_args):

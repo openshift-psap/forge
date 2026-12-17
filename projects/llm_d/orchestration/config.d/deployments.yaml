@@ -6,6 +6,8 @@ defaults:
   tensor_parallelism: 1
   serving_image: null
   router_image: null
+  shmem_size: null
+  startup_probe: null
   enable_monitors: true
   node_selector: {} # pinned onto the serving/prefill pod templates, not the scheduler
   vllm_extra:
@@ -151,6 +153,23 @@ profiles:
   default-3.5GA-router:
     scheduler_manifest: manifests/deployments/default-3.5GA.yaml
     topology_from_model: true
+
+  pilot-default:
+    scheduler_manifest: {}
+    replicas: 4
+    tensor_parallelism: 4
+
+  pilot-stock-svc:
+    scheduler_manifest: null
+    replicas: 4
+    tensor_parallelism: 4
+    serving_image: registry.redhat.io/rhaii/vllm-cuda-rhel9@sha256:6685c88319c66c6456afd325bf4e1b97b9582fa3258aee3c9ff8cc9a230f3efa
+
+  pilot-v023-svc:
+    scheduler_manifest: null
+    replicas: 4
+    tensor_parallelism: 4
+    serving_image: docker.io/vllm/vllm-openai@sha256:3a1e7f5904e1a1192a02aa0086ceaffc33985d7044c7bb25b3a43d61bdbe3ac0
 
 # Template flavor configurations with name-based extraction
 templates:

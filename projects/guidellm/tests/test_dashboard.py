@@ -142,3 +142,72 @@ def test_results_marked_skip_from_postprocessing_are_not_benchmark_artifacts(
 
     (results / SKIP_FROM_POSTPROCESSING_MARKER).write_text("", encoding="utf-8")
     assert not dashboard.is_benchmarks_artifact(benchmark_file)
+
+
+def test_null_output_tokens_in_config_spec_returns_empty_string(tmp_path: Path) -> None:
+    extra = _extract(
+        tmp_path,
+        spec={
+            "data": [
+                {
+                    "prompt_tokens": 1232,
+                    "output_tokens": None,
+                    "turns": 1,
+                    "prefix_buckets": [{"prefix_tokens": 3000, "prefix_count": 1}],
+                }
+            ]
+        },
+    )
+    assert extra["prompt_toks"] == 1232
+    assert extra["output_toks"] == ""
+    assert extra["turns"] == 1
+    assert extra["prefix_tokens"] == 3000
+    assert extra["prefix_count"] == 1
+
+
+def test_constant_rate_uses_rate_over_max_concurrency(tmp_path: Path) -> None:
+    benchmark_path = tmp_path / "benchmarks-default.json"
+    benchmark_path.write_text(
+        json.dumps(
+            {
+                "metadata": {"guidellm_version": "0.8.1"},
+                "benchmarks": [
+                    {
+                        "config": {
+                            "run_id": "run-rate-2",
+                            "strategy": {
+                                "type_": "constant",
+                                "rate": 2.0,
+                                "max_concurrency": 20480,
+                            },
+                        },
+                        "metrics": {
+                            "requests_per_second": {"successful": {"mean": 2.0}},
+                            "output_tokens_per_second": {"successful": {"mean": 220.0}},
+                        },
+                    },
+                    {
+                        "config": {
+                            "run_id": "run-rate-6",
+                            "strategy": {
+                                "type_": "constant",
+                                "rate": 6.0,
+                                "max_concurrency": 20480,
+                            },
+                        },
+                        "metrics": {
+                            "requests_per_second": {"successful": {"mean": 6.0}},
+                            "output_tokens_per_second": {"successful": {"mean": 660.0}},
+                        },
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    node = BaseTestNode(directory=tmp_path, test_labels={}, artifact_paths=[benchmark_path])
+    _, curves = dashboard._extract_dashboard_metrics(node)
+
+    assert curves["intended_concurrency"] == [2.0, 6.0]
+    assert curves["measured_rps"] == [2.0, 6.0]
+    assert curves["output_tok_per_sec"] == [220.0, 660.0]

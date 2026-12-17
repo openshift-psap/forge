@@ -896,3 +896,25 @@ def test_push_trim_script_pushed_with_drop_request_details(monkeypatch, tmp_path
     assert copied["container"] == "guidellm-sidecar"
     # the staged script is kept in the artifacts for traceability
     assert (tmp_path / "scripts" / "trim_benchmark.py").exists()
+
+
+def test_build_multi_run_script_omits_default_profile_when_config_file_is_provided() -> None:
+    from projects.guidellm.toolbox.run_guidellm_benchmark.utils import (
+        GuideLLMRun,
+        _build_multi_run_script,
+    )
+
+    script = _build_multi_run_script(
+        endpoint_url="https://example.test",
+        runs=[
+            GuideLLMRun(
+                rate=None,
+                label="default",
+                args=["--tokenizer=kind=huggingface_auto,model=Qwen/Qwen3.5-122B-A10B"],
+            )
+        ],
+        config_content="spec:\n  profile:\n    kind: constant\n",
+    )
+
+    assert "--config=/tmp/guidellm-config.yaml" in script
+    assert "--profile=" not in script

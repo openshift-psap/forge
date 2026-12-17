@@ -468,6 +468,20 @@ def _render_standard_deployment(
         copy.deepcopy(deployment_profile.get("vllm_extra", {}).get("env", []))
     )
 
+    shmem_size = deployment_profile.get("shmem_size")
+    if shmem_size is not None:
+        pod_template = manifest["spec"]["template"]
+        pod_template.setdefault("volumes", []).append(
+            {"name": "shm", "emptyDir": {"medium": "Memory", "sizeLimit": str(shmem_size)}}
+        )
+        serving_container.setdefault("volumeMounts", []).append(
+            {"name": "shm", "mountPath": "/dev/shm"}
+        )
+
+    startup_probe = deployment_profile.get("startup_probe")
+    if startup_probe:
+        serving_container["startupProbe"] = copy.deepcopy(startup_probe)
+
     # Configure router/scheduler
     has_scheduler_key = "scheduler" in deployment_profile
     is_simple_deployment = not has_scheduler_key and not has_scheduler_manifest
@@ -684,6 +698,10 @@ def _build_pd_pod_template(
         )
     if serving_image:
         container["image"] = serving_image
+
+    startup_probe = deployment_profile.get("startup_probe")
+    if startup_probe:
+        container["startupProbe"] = copy.deepcopy(startup_probe)
 
     # Build pod template with anti-affinity for P/D deployments
     component_type = "prefill" if is_prefill else "decode"
