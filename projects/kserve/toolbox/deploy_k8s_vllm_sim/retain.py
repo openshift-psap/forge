@@ -2,6 +2,8 @@
 
 import json
 
+import yaml
+
 from projects.core.dsl.utils.k8s import matches_declared_fields, oc, oc_get_json
 
 
@@ -21,14 +23,9 @@ def check_pair(deployment, service):
         raise ValueError("Simulator Service belongs to a different owner")
 
 
-def create_or_verify(manifest, labels):
+def create_or_verify(path):
+    manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
     meta = manifest["metadata"]
-    if any(
-        key in meta["labels"] and meta["labels"][key] != value
-        for key, value in (labels or {}).items()
-    ):
-        raise ValueError("Resource labels conflict with the simulator labels")
-    meta["labels"].update(labels or {})
     kind, name, namespace = manifest["kind"], meta["name"], meta["namespace"]
     live = oc_get_json(kind, name=name, namespace=namespace, ignore_not_found=True)
     if live is None:

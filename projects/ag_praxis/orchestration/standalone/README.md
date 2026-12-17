@@ -98,6 +98,12 @@ existing lab simulator without writing to the cluster. The toolbox defaults to r
 its existing callers. A newly created Service references the live Deployment UID, which is
 only available during provisioning.
 
+Both modes write the intended simulator manifests to \`src/deployment.yaml\` and
+\`src/service.yaml\` in the simulator toolbox run directory. Offline preview renders
+in memory and omits the live owner reference. The \`minimal\` project uses the shared
+toolbox's default replacement and readiness checks. Standalone Praxis requests
+retention and checks simulator readiness in \`prepare-praxis\`.
+
 Set `platform.sim.inter_token_latency: "15ms"` to render `--inter-token-latency=15ms` on a new simulator. Standalone and one-turn use the same simulator image and ITL settings. The default ITL is `30ms`. Reuse checks the live container argument and reports a mismatch. To change a retained deployment, update that single argument via its owner, wait for the simulator rollout and then run prepare with the matching override. The requested simulator delay and the client's observed streaming interval are separate measurements.
 
 ## Prepare and verify the gateway

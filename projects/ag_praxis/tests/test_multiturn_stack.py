@@ -336,7 +336,7 @@ def test_repeated_prepare_preserves_existing_resource_limits(phase):
         assert pod["containers"][0]["resources"]["limits"] == {"cpu": "2", "memory": "2Gi"}
 
 
-def test_simulator_service_retry_and_legacy_retention(phase):
+def test_simulator_service_retry_and_legacy_retention(phase, tmp_path):
     settings = vars(phase.args)
     provision(**settings)
     key = ("Service", "sim-llm")
@@ -345,11 +345,20 @@ def test_simulator_service_retry_and_legacy_retention(phase):
         phase.objects[key]["metadata"]["ownerReferences"][0]["uid"]
         == original_deploy["metadata"]["uid"]
     )
+    for kind in ("Deployment", "Service"):
+        source = tmp_path / "src" / f"{kind.lower()}.yaml"
+        obj = yaml.safe_load(source.read_text())
+        live = phase.objects[kind, "sim-llm"]
+        assert obj["metadata"] == {k: v for k, v in live["metadata"].items() if k != "uid"}
+        assert obj["spec"] == live["spec"]
+        source.unlink()
     del phase.objects[key]
     phase.writes.clear()
     provision(**settings)
     assert phase.writes == [key]
     assert phase.objects["Deployment", "sim-llm"] is original_deploy
+    assert (tmp_path / "src/deployment.yaml").is_file()
+    assert (tmp_path / "src/service.yaml").is_file()
     phase.objects[key]["metadata"].pop("ownerReferences")
     phase.writes.clear()
     provision(**settings)

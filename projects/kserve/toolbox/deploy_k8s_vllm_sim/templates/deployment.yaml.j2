@@ -2,21 +2,21 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ name | tojson }}
-  namespace: {{ namespace | tojson }}
+  name: "{{ name }}"
+  namespace: "{{ namespace }}"
   labels:
     app.kubernetes.io/managed-by: forge
-    app: {{ name | tojson }}
+    app: "{{ name }}"
 spec:
   replicas: {{ replicas }}
   selector:
     matchLabels:
-      app: {{ name | tojson }}
+      app: "{{ name }}"
   template:
     metadata:
       labels:
         app.kubernetes.io/managed-by: forge
-        app: {{ name | tojson }}
+        app: "{{ name }}"
     spec:
       containers:
         - name: sim
