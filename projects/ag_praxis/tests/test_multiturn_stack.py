@@ -318,6 +318,22 @@ def test_provision_uses_selected_gateway_image(phase):
     assert gateway["image"] == image
 
 
+def test_repeated_prepare_preserves_existing_resource_limits(phase):
+    provision(**vars(phase.args))
+    for name in ("postgres", "praxis"):
+        pod = phase.objects["Deployment", name]["spec"]["template"]["spec"]
+        resources = pod["containers"][0]["resources"]
+        assert resources == {"requests": {"cpu": "1", "memory": "1Gi"}}
+        resources["limits"] = {"cpu": "2", "memory": "2Gi"}
+
+    phase.writes.clear()
+    provision(**vars(phase.args))
+    assert not phase.writes
+    for name in ("postgres", "praxis"):
+        pod = phase.objects["Deployment", name]["spec"]["template"]["spec"]
+        assert pod["containers"][0]["resources"]["limits"] == {"cpu": "2", "memory": "2Gi"}
+
+
 def test_simulator_service_retry_and_legacy_retention(phase):
     settings = vars(phase.args)
     provision(**settings)
