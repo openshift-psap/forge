@@ -17,6 +17,7 @@ def praxis_configmaps(namespace, simulator_name):
         {
             "namespace": namespace,
             "praxis_port": PRAXIS_PORT,
+            "postgres_port": deploy_postgres.POSTGRES_PORT,
             "simulator_host": f"{simulator_name}.{namespace}.svc",
         },
         templates_dir=directory,
@@ -40,7 +41,7 @@ def postgres_settings(namespace, connection, stack):
         namespace=namespace,
         image=component_image(stack, "postgres"),
         pvc="postgres-data",
-        credential_secret="praxis-db",
+        credential_secret_name="praxis-db",
         ca_configmap=connection["ca_configmap"],
         username="praxis",
         database="praxis",

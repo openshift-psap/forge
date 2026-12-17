@@ -136,7 +136,7 @@ def test_render_for_another_application():
         namespace="other",
         image="example.com/pg:18",
         pvc="history",
-        credential_secret="db-credential",
+        credential_secret_name="db-credential",
         ca_configmap="ca",
         username="loadtest",
         database="runs",
@@ -154,4 +154,19 @@ def test_render_for_another_application():
         env["POSTGRESQL_DATABASE"]["value"] == "runs"
         and env["POSTGRESQL_USER"]["value"] == "loadtest"
     )
-    assert env["POSTGRESQL_PASSWORD"]["valueFrom"]["secretKeyRef"]["name"] == "db-credential"
+    assert env["POSTGRESQL_PASSWORD"]["valueFrom"]["secretKeyRef"] == {
+        "name": "db-credential",
+        "key": "password",
+    }
+    init_env = {v["name"]: v for v in spec["initContainers"][0]["env"]}
+    assert init_env["FORGE_DB_INSTANCE"]["valueFrom"]["secretKeyRef"] == {
+        "name": "db-credential",
+        "key": "instance",
+    }
+    server = spec["containers"][0]
+    assert server["resources"] == {"requests": {"cpu": "1", "memory": "1Gi"}}
+    port = svc["spec"]["ports"][0]
+    assert port["port"] == port["targetPort"] == pg.POSTGRES_PORT == 5432
+    assert server["ports"][0]["containerPort"] == pg.POSTGRES_PORT
+    probe = server["readinessProbe"]["exec"]["command"]
+    assert probe[probe.index("-p") + 1] == str(pg.POSTGRES_PORT)

@@ -15,6 +15,7 @@ from projects.ag_praxis.toolbox.multiturn_stack.settings import (
     validate_settings,
 )
 from projects.ag_praxis.toolbox.multiturn_stack.templates import praxis_configmaps
+from projects.cluster.toolbox.deploy_postgres import POSTGRES_PORT
 from projects.core.dsl import entrypoint, execute_tasks, task
 from projects.core.dsl.utils.k8s import oc, oc_get_json
 
@@ -83,7 +84,11 @@ def run(*, namespace: str, connection: dict, stack: dict):
 def verify_postgres_endpoint_and_storage(args, ctx):
     """Verify the ready PostgreSQL endpoint and benchmark PVCs."""
     pg = _backend(
-        args.namespace, "postgres", 5432, "postgres", component_image(args.stack, "postgres")
+        args.namespace,
+        "postgres",
+        POSTGRES_PORT,
+        "postgres",
+        component_image(args.stack, "postgres"),
     )
     volumes = {
         v["name"]
@@ -179,10 +184,10 @@ def verify_postgres_login_over_tls(args, ctx):
     sql = """SELECT current_setting('server_version_num')::int / 10000 = 18
         AND current_user = 'praxis' AND current_database() = 'praxis'
         AND (SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid());"""
-    command = """export PGPASSWORD="$POSTGRESQL_PASSWORD" PGSSLMODE=verify-full
+    command = f"""export PGPASSWORD="$POSTGRESQL_PASSWORD" PGSSLMODE=verify-full
 export PGSSLROOTCERT=/etc/postgres-ca/service-ca.crt PGCONNECT_TIMEOUT=10
 export PGOPTIONS='-c default_transaction_read_only=on'
-exec psql -XAtqw -v ON_ERROR_STOP=1 -h "$1" -p 5432 -U praxis -d praxis"""
+exec psql -XAtqw -v ON_ERROR_STOP=1 -h "$1" -p {POSTGRES_PORT} -U praxis -d praxis"""
     value = oc(
         "exec",
         "-i",

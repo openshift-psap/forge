@@ -49,7 +49,7 @@ filter_chains:
         tenant_id: default
       - filter: openai_responses_store
         backend: postgres
-        database_url: "postgres://praxis@postgres.{{ namespace }}.svc:5432/praxis"
+        database_url: "postgres://praxis@postgres.{{ namespace }}.svc:{{ postgres_port }}/praxis"
         responses_table: openai_responses
         conversations_table: openai_conversations
         allow_private_database_url: true

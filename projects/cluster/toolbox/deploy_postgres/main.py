@@ -11,20 +11,24 @@ from projects.core.dsl import entrypoint, execute_tasks, retry, task
 from projects.core.dsl.template import render_template
 from projects.core.dsl.utils.k8s import matches_declared_fields, oc, oc_get_json
 
+POSTGRES_PORT = 5432
+
 
 def render(
     *,
     namespace,
     image,
     pvc,
-    credential_secret,
+    credential_secret_name,
     ca_configmap,
     username,
     database,
     resource_labels=None,
 ):
     text = render_template(
-        "postgres.yaml.j2", locals(), templates_dir=Path(__file__).with_name("templates")
+        "postgres.yaml.j2",
+        locals() | {"postgres_port": POSTGRES_PORT},
+        templates_dir=Path(__file__).with_name("templates"),
     )
     objects = list(yaml.safe_load_all(text))
     for obj in objects:
@@ -123,7 +127,7 @@ def run(
     namespace: str,
     image: str,
     pvc: str,
-    credential_secret: str,
+    credential_secret_name: str,
     ca_configmap: str,
     username: str,
     database: str,
@@ -140,7 +144,7 @@ def inspect_resources(args, ctx):
         namespace=args.namespace,
         image=args.image,
         pvc=args.pvc,
-        credential_secret=args.credential_secret,
+        credential_secret_name=args.credential_secret_name,
         ca_configmap=args.ca_configmap,
         username=args.username,
         database=args.database,
@@ -156,12 +160,14 @@ def inspect_resources(args, ctx):
     ):
         raise ValueError(f"PVC/{args.pvc} must be a usable filesystem claim")
     secret = oc_get_json(
-        "secret", name=args.credential_secret, namespace=args.namespace, handled_secretly=True
+        "secret", name=args.credential_secret_name, namespace=args.namespace, handled_secretly=True
     )
     if secret["metadata"].get("deletionTimestamp") or not all(
         secret.get("data", {}).get(key) for key in ("password", "instance")
     ):
-        raise ValueError(f"Secret/{args.credential_secret} requires password and instance keys")
+        raise ValueError(
+            f"Secret/{args.credential_secret_name} requires password and instance keys"
+        )
     cert = oc_get_json(
         "secret",
         name="postgres-serving-cert",
