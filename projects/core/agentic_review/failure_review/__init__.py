@@ -62,6 +62,7 @@ from projects.core.agentic_review.failure_review.report import (
     generate_html_report,
     text_to_code_block,
 )
+from projects.core.agentic_review.review.hard_disable import AGENTS_HARD_DISABLED
 from projects.core.agentic_review.review.models import create_llm_client, load_model_config
 from projects.core.library import ci as ci_lib
 from projects.core.library import config, env
@@ -142,6 +143,15 @@ def agent_review_on_failure(func):
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
         function_name = func.__name__
+
+        # Hard kill-switch: the LiteMaas endpoint is going EOL, the agents must not
+        # run whatever the project configuration says (Refs #565)
+        if AGENTS_HARD_DISABLED:
+            logger.debug(
+                f"🤖 Agents hard-disabled (LiteMaas endpoint EOL, Refs #565)"
+                f" - skipping agent review for '{function_name}'"
+            )
+            return func(*args, **kwargs)
 
         # Check if agentic dependencies are available
         if not _is_agentic_dependencies_available():
@@ -834,6 +844,14 @@ def _prepare_agent_llm(model_key: str = None, vault_name: str = None, vault_cont
         Tuple (llm, disable_reason) — exactly one of them is set.
         disable_reason is None when the agent can run.
     """
+    # Hard kill-switch: the LiteMaas endpoint is going EOL, the agents must not
+    # run whatever the project configuration says (Refs #565)
+    if AGENTS_HARD_DISABLED:
+        logger.info(
+            "🤖 Agents hard-disabled (LiteMaas endpoint EOL, Refs #565) - skipping failure analysis"
+        )
+        return None, "agents hard-disabled (LiteMaas endpoint EOL, Refs #565)"
+
     # Check if agentic dependencies are available
     if not _is_agentic_dependencies_available():
         return None, "missing agentic dependencies"
