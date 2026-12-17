@@ -601,3 +601,25 @@ def test_dependency_tasks_create_once_and_keep_credentials_out_of_artifacts(
             for encoded in obj["data"].values():
                 assert encoded.encode() not in artifacts
                 assert base64.b64decode(encoded) not in artifacts
+
+
+def test_retained_policy_accepts_old_layout_but_rejects_policy_drift(phase):
+    provision(**vars(phase.args))
+    data = phase.objects["ConfigMap", "praxis-file-policy"]["data"]
+    key = "api-key-policy.yaml"
+    original = yaml.safe_load(data[key])
+    legacy = yaml.safe_dump(original, sort_keys=False, default_flow_style=None)
+    assert legacy != data[key]
+    data[key] = legacy
+    phase.writes.clear()
+    provision(**vars(phase.args))
+    assert not phase.writes and data[key] == legacy
+    for invalid in (
+        legacy.replace("Authorization", "X-Other"),
+        "broken: [",
+        legacy + "global: {}\n",
+    ):
+        data[key] = invalid
+        with pytest.raises(ValueError, match="policy"):
+            provision(**vars(phase.args))
+        assert not phase.writes

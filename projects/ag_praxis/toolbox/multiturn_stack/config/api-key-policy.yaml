@@ -6,14 +6,18 @@ plugins:
     hooks: [identity.resolve]
     on_error: fail
     config:
-      credential: {kind: header, name: Authorization}
+      credential:
+        kind: header
+        name: Authorization
       prefix: "Bearer "
       provider:
         kind: file
         path: /etc/praxis/file-auth/api-keys.yaml
         index: sha256
       record_map:
-        subject: {id: username, roles: groups}
+        subject:
+          id: username
+          roles: groups
 global:
   authentication: [benchmark-file-keys]
   authorization:
