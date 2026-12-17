@@ -2,6 +2,8 @@
 
 import json
 
+import yaml
+
 import projects.core.nightly.handler as nightly_handler
 from projects.core.nightly.handler import _get_forge_job_env
 
@@ -42,7 +44,7 @@ def test_uses_image_commit_when_no_ref_is_configured_or_inherited(monkeypatch):
 
 def test_nightly_status_parameters_include_child_mlflow_parent_url(monkeypatch, tmp_path):
     monkeypatch.setattr(nightly_handler.env, "ARTIFACT_DIR", tmp_path)
-    (tmp_path / "result.txt").write_text("SUCCESS")
+    (tmp_path / "nightly_outcome.txt").write_text("success")
 
     nightly_handler._create_test_metadata(
         "0123456789abcdef",
@@ -54,7 +56,12 @@ def test_nightly_status_parameters_include_child_mlflow_parent_url(monkeypatch, 
     )
 
     parameters = json.loads((tmp_path / "parameters.json").read_text())
+    metadata = yaml.safe_load((tmp_path / "__caliper_test_metadata__.yaml").read_text())
     assert parameters["outcome"] == "success"
+    assert metadata["completion"] == {
+        "success": True,
+        "message": "The nightly child job completed successfully.",
+    }
     assert parameters["mcp_gateway_version"] == "0123456789abcdef"
     assert (
         parameters["child_mlflow_run_url"]

@@ -14,6 +14,7 @@ import json
 import logging
 import os
 
+from projects.caliper.engine.kpi.dataclasses import CompletionData
 from projects.core.library import ci as ci_lib
 from projects.core.library import config, env
 from projects.core.library.config import requires
@@ -21,6 +22,7 @@ from projects.core.library.postprocess import create_test_metadata
 from projects.core.nightly.base_receiver import ResolvedImage
 
 logger = logging.getLogger(__name__)
+NIGHTLY_OUTCOME_FILE = "nightly_outcome.txt"
 
 
 def _get_source_config() -> tuple[str, dict]:
@@ -107,7 +109,7 @@ def _confirm_nightly(
         ci_lib.add_notification_file(
             "nightly-noop", f"Version {image_version} already tested — no-op."
         )
-        (env.ARTIFACT_DIR / "result.txt").write_text("NO-OP")
+        (env.ARTIFACT_DIR / NIGHTLY_OUTCOME_FILE).write_text("no-op")
         return None
 
     logger.info("New version detected: %s (previous: %s)", image_version, last_version or "<none>")
@@ -115,7 +117,7 @@ def _confirm_nightly(
 
     result_msg = f"FournosJob completed for {project} version {image_version}"
     ci_lib.add_notification_file("nightly-triggered", result_msg)
-    (env.ARTIFACT_DIR / "result.txt").write_text("SUCCESS")
+    (env.ARTIFACT_DIR / NIGHTLY_OUTCOME_FILE).write_text("success")
     return child_mlflow_run_metadata
 
 
@@ -204,15 +206,27 @@ def _create_test_metadata(
 ) -> None:
     """Write Caliper test metadata so the caliper export ``run_naming``
     templates can resolve the ``{outcome}`` placeholder and export nightly parameters."""
-    result_file = env.ARTIFACT_DIR / "result.txt"
-    if not result_file.exists():
-        outcome = "error"
-    else:
-        result = result_file.read_text().strip()
-        outcome = {"NO-OP": "no-op", "SUCCESS": "success"}.get(result, "error")
+    outcome_file = env.ARTIFACT_DIR / NIGHTLY_OUTCOME_FILE
+    outcome = outcome_file.read_text().strip() if outcome_file.exists() else "error"
+    completion_messages = {
+        "no-op": "No new image version was detected, so no child job was launched.",
+        "success": "The nightly child job completed successfully.",
+        "error": "The nightly run failed. See task logs for failure details.",
+    }
+    completion_message = completion_messages.get(
+        outcome, "The nightly run failed. See task logs for failure details."
+    )
 
     labels = {"outcome": outcome}
-    create_test_metadata(env.ARTIFACT_DIR, labels, dump_config=False)
+    create_test_metadata(
+        env.ARTIFACT_DIR,
+        labels,
+        dump_config=False,
+        completion=CompletionData(
+            success=outcome in ("no-op", "success"),
+            message=completion_message,
+        ),
+    )
     logger.info("Wrote test labels: %s", labels)
 
     parameters = {"outcome": outcome}
@@ -248,6 +262,7 @@ def run():
             image_version = image.version
         except Exception as exc:
             logger.error("receive-image failed (%s); error details redacted", type(exc).__name__)
+            (env.ARTIFACT_DIR / NIGHTLY_OUTCOME_FILE).write_text("error")
             ci_lib.add_notification_file(
                 "nightly-receive-image-failed",
                 "FATAL: image receiver failed; error details were redacted to protect credentials.",
@@ -260,6 +275,7 @@ def run():
             child_mlflow_run_metadata = _confirm_nightly(project, image, source_name, verifier_cfg)
         except Exception as exc:
             logger.error("confirm-nightly failed (%s); error details redacted", type(exc).__name__)
+            (env.ARTIFACT_DIR / NIGHTLY_OUTCOME_FILE).write_text("error")
             ci_lib.add_notification_file(
                 "nightly-confirm-failed",
                 "FATAL: nightly verification or job submission failed; "
