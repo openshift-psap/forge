@@ -116,6 +116,22 @@ During standalone provisioning, `prepare-praxis` owns the simulator wait. The sh
 
 The task log identifies the selected Pod and reports container waiting reasons and scheduling conditions when available. A restarted container, a terminal Pod, or replacement of the tracked Running Pod fails preparation. These checks use Kubernetes reads. In `reuse`, the CLI continues to call the read-only verifier directly.
 
+### Troubleshooting standalone prepare
+
+Compare the submitted manifests in `src/` with the live snapshots in
+`artifacts/<workload>/` under the prepare-praxis run directory. Two final
+`@always` tasks read Praxis and the configured simulator on success or task failure.
+They capture the Forge-labelled Service and Deployment and the ReplicaSets and
+Pods controlled by that Deployment. Inspect Pod YAML for node and image ID,
+descriptions for events, and the last 200 log lines of the selected container
+(also the previous instance after a restart). Missing resources or denied reads
+can leave partial diagnostics. After a task failure, check `task-always.log`
+for collection errors.
+
+Diagnostics skip Secrets and ConfigMaps, omit annotations and literal container
+settings from YAML, and filter common credentials in text. Review logs before
+sharing them. Reuse and cleanup do not run these tasks.
+
 ## Cleanup
 
 ```bash

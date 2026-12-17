@@ -9,8 +9,9 @@ from projects.ag_praxis.toolbox.multiturn_stack.resources import (
     lookup,
 )
 from projects.ag_praxis.toolbox.multiturn_stack.settings import PRAXIS_SERVICE, validate_settings
-from projects.core.dsl import entrypoint, execute_tasks, retry, task
+from projects.core.dsl import always, entrypoint, execute_tasks, retry, task
 
+from .diagnostics import capture_workload
 from .manifests import render
 from .pod_readiness import deployment_pod_progress
 
@@ -115,3 +116,17 @@ def wait_praxis_running(args, ctx):
 def wait_praxis_ready(args, ctx):
     """Wait for the selected Praxis Pod to be Ready."""
     return deployment_pod_progress(args.namespace, PRAXIS_SERVICE, "praxis", ctx, ready=True)
+
+
+@always
+@task
+def capture_praxis_state(args, ctx):
+    """Record the live Praxis resources and container logs, including failed rollouts."""
+    capture_workload(args, PRAXIS_SERVICE, "praxis")
+
+
+@always
+@task
+def capture_simulator_state(args, ctx):
+    """Record simulator state after the readiness checks delegated to this toolbox."""
+    capture_workload(args, args.stack["simulator"]["name"], "sim")
