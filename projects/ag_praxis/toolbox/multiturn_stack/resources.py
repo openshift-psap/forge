@@ -2,6 +2,8 @@
 
 import json
 
+import yaml
+
 from projects.core.dsl.utils import truncate_k8s_name, write_yaml
 from projects.core.dsl.utils.k8s import matches_declared_fields, oc, oc_get_json
 from projects.core.library import env
@@ -60,6 +62,22 @@ def create(obj):
     )
 
 
+def _canonical_policy(obj):
+    # Ignore YAML presentation style while preserving tags, order and duplicate keys.
+    key = "api-key-policy.yaml"
+    text = obj.get("data", {}).get(key)
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("Missing file-backed API key policy")
+    try:
+        node = yaml.compose(text, Loader=yaml.SafeLoader)
+        if not isinstance(node, yaml.MappingNode):
+            raise ValueError("Expected a file-backed policy mapping")
+        policy = yaml.serialize(node, canonical=True)
+    except yaml.YAMLError:
+        raise ValueError("Invalid file-backed API key policy") from None
+    return obj | {"data": obj["data"] | {key: policy}}
+
+
 def check_existing(wanted, actual):
     kind, name = wanted["kind"], wanted["metadata"]["name"]
     if actual["metadata"].get("deletionTimestamp"):
@@ -73,6 +91,8 @@ def check_existing(wanted, actual):
         raise ValueError(
             f"Existing {kind}/{name} is not owned by this provisioner; use reuse for the live stack"
         )
+    if kind == "ConfigMap" and name == "praxis-file-policy":
+        wanted, actual = _canonical_policy(wanted), _canonical_policy(actual)
     if not matches_declared_fields(wanted, actual):
         raise ValueError(f"Existing {kind}/{name} differs from its reviewed manifest")
 
