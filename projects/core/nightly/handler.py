@@ -165,6 +165,7 @@ def _create_fournos_job(
     job_context = submit_and_wait(
         project,
         cluster_name=_cfg.cluster,
+        clusterless=_cfg.cluster is None,
         args=args_list,
         variables_overrides=overrides,
         namespace=namespace,
@@ -172,7 +173,7 @@ def _create_fournos_job(
         display_name=f"nightly {project} {version}",
         pipeline_name=_cfg.pipeline,
         env=job_env,
-        exclusive=True,
+        exclusive=_cfg.cluster is not None,
         wait=True,
     )
 

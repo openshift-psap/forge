@@ -1,0 +1,22 @@
+source: quay
+sources:
+  quay:
+    receiver:
+      class: projects.llm_d.nightly_resolvers.quay_receiver.QuayCatalogReceiver
+      repository: rhoai/rhoai-fbc-fragment
+      tag: rhoai-3.7-nightly
+      product_version_prefix: RHOAI-3.7.0-nightly
+    verifier:
+      class: projects.caliper.orchestration.mlflow_verifier.CaliperMLflowVerifier
+      experiment: nightly-rhoai-skeleton
+      version_parameter: rhoai_catalog_digest
+      missing_experiment_is_empty: true
+
+cluster: null  # Run the child without a target cluster
+pipeline: forge-full
+preset: null
+owner: ashtarkb
+version_key: caliper.export.backend.mlflow.config.parameters.rhoai_catalog_digest
+child_overrides:
+  caliper.postprocess.s3.import.enabled: false
+  caliper.postprocess.s3.export.enabled: false
