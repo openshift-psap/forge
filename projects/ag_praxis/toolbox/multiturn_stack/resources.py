@@ -1,12 +1,12 @@
 """Create-only resource operations shared by the standalone prerequisites and gateway."""
 
 import json
+from pathlib import Path
 
 import yaml
 
 from projects.core.dsl.utils import truncate_k8s_name, write_yaml
 from projects.core.dsl.utils.k8s import matches_declared_fields, oc, oc_get_json
-from projects.core.library import env
 
 from .manifest_checks import check_existing_claim
 from .settings import OWNER
@@ -23,7 +23,7 @@ def lookup(obj):
     )
 
 
-def create(obj):
+def create(obj, *, artifact_dir: Path):
     # Build single-file ConfigMaps from the exact payload shown by offline render.
     if obj["kind"] == "ConfigMap" and len(obj.get("data", {})) == 1:
         filename, contents = next(iter(obj["data"].items()))
@@ -49,7 +49,7 @@ def create(obj):
     if not handled_secretly:
         name = obj["metadata"]["name"].replace("/", "_")
         stem = truncate_k8s_name(f"{obj['kind'].lower()}-{name}")
-        write_yaml(env.ARTIFACT_DIR / "src" / f"{stem}.yaml", obj)
+        write_yaml(artifact_dir / "src" / f"{stem}.yaml", obj)
 
     oc(
         "create",

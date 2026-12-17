@@ -92,7 +92,7 @@ def _validate_secret(obj, keys):
     return {k: base64.b64decode(obj["data"][k], validate=True) for k in keys}
 
 
-def _setup_secrets(namespace, connection, existing_deployments):
+def _setup_secrets(namespace, connection, existing_deployments, *, artifact_dir):
     client = connection["client_secret"]
     required = {
         "praxis-db": ("password", "instance"),
@@ -161,7 +161,7 @@ def _setup_secrets(namespace, connection, existing_deployments):
             "metadata": {"name": name, "namespace": namespace, "labels": OWNER},
             "data": {k: base64.b64encode(v).decode("ascii") for k, v in values.items()},
         }
-        create(secret_obj)
+        create(secret_obj, artifact_dir=artifact_dir)
 
 
 @entrypoint
@@ -230,20 +230,22 @@ def inspect_existing_resources(args, ctx):
 def ensure_namespace(args, ctx):
     """Create the benchmark namespace if missing."""
     if ctx.namespace_to_create:
-        create(ctx.namespace_to_create)
+        create(ctx.namespace_to_create, artifact_dir=args.artifact_dir)
 
 
 @task
 def ensure_credentials(args, ctx):
     """Verify existing credentials and create missing Secrets without recording their contents."""
-    _setup_secrets(args.namespace, args.connection, ctx.existing_deployments)
+    _setup_secrets(
+        args.namespace, args.connection, ctx.existing_deployments, artifact_dir=args.artifact_dir
+    )
 
 
 @task
 def ensure_claims_and_configuration(args, ctx):
     """Create missing application claims and ConfigMaps."""
     for obj in ctx.to_create:
-        create(obj)
+        create(obj, artifact_dir=args.artifact_dir)
 
 
 @entrypoint
