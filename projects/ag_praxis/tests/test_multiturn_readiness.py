@@ -14,6 +14,7 @@ import yaml
 
 from projects.ag_praxis.toolbox.multiturn_stack.templates import render_group
 from projects.ag_praxis.toolbox.verify_praxis import main as readiness
+from projects.cluster.toolbox.deploy_postgres import POSTGRES_PORT
 
 
 @pytest.fixture(params=["postgres", "postgres-847bd9c-abcde"])
@@ -109,6 +110,8 @@ def deployment(monkeypatch, request):
         if "cat" in args:
             return SimpleNamespace(stdout=mounts[Path(args[-1]).name])
         assert "pod/" + request.param in args and args[-1] == f"postgres.{namespace}.svc"
+        assert f"-p {POSTGRES_PORT} " in args[args.index("-ec") + 1]
+        assert f"postgres.{namespace}.svc:{POSTGRES_PORT}/praxis" in mounts["praxis.yaml"]
         assert input_text.lstrip().startswith("SELECT")
         assert any(
             "default_transaction_read_only=on" in a and "PGSSLMODE=verify-full" in a for a in args

@@ -11,8 +11,8 @@ spec:
     app: postgres
   ports:
     - name: postgres
-      port: 5432
-      targetPort: 5432
+      port: {{ postgres_port }}
+      targetPort: {{ postgres_port }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -56,7 +56,7 @@ spec:
             - name: FORGE_DB_INSTANCE
               valueFrom:
                 secretKeyRef:
-                  name: {{ credential_secret | tojson }}
+                  name: {{ credential_secret_name | tojson }}
                   key: instance
           args:
             - |
@@ -121,10 +121,10 @@ spec:
             - name: POSTGRESQL_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ credential_secret | tojson }}
+                  name: {{ credential_secret_name | tojson }}
                   key: password
           ports:
-            - containerPort: 5432
+            - containerPort: {{ postgres_port }}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -134,9 +134,6 @@ spec:
             requests:
               cpu: '1'
               memory: 1Gi
-            limits:
-              cpu: '2'
-              memory: 2Gi
           readinessProbe:
             exec:
               command:
@@ -144,7 +141,7 @@ spec:
                 - -h
                 - 127.0.0.1
                 - -p
-                - '5432'
+                - '{{ postgres_port }}'
                 - -U
                 - {{ username | tojson }}
                 - -d

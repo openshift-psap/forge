@@ -1,5 +1,5 @@
 """Create-only PostgreSQL server for OpenShift."""
 
-from .main import check_consumers, render, run
+from .main import POSTGRES_PORT, check_consumers, render, run
 
-__all__ = ["check_consumers", "render", "run"]
+__all__ = ["POSTGRES_PORT", "check_consumers", "render", "run"]
