@@ -1,17 +1,7 @@
 """Read-only progress checks for the two single-replica standalone Deployments."""
 
+from projects.cluster.toolbox.workloads import controller_uid
 from projects.core.dsl.utils.k8s import oc_get_json
-
-
-def _controller_uid(obj, kind):
-    return next(
-        (
-            ref["uid"]
-            for ref in obj["metadata"].get("ownerReferences", [])
-            if ref.get("controller") and ref["kind"] == kind
-        ),
-        None,
-    )
 
 
 def _template_without_hash(obj):
@@ -56,14 +46,14 @@ def deployment_pod_progress(namespace, name, container, ctx, *, ready):
         rs
         for rs in revisions
         if not rs["metadata"].get("deletionTimestamp")
-        and _controller_uid(rs, "Deployment") == meta["uid"]
+        and controller_uid(rs, "Deployment") == meta["uid"]
         and _template_without_hash(rs) == desired
     ]
     owners = {rs["metadata"]["uid"] for rs in current}
     pods = [
         p
         for p in oc_get_json("pods", namespace=namespace, selector=selector)["items"]
-        if _controller_uid(p, "ReplicaSet") in owners
+        if controller_uid(p, "ReplicaSet") in owners
     ]
     if ready and not any(p["metadata"]["uid"] == tracked["pod"] for p in pods):
         raise RuntimeError(f"{label}: running Pod was replaced before readiness")

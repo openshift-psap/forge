@@ -26,3 +26,21 @@ It checks the Pod controller chain during startup and reports pending reasons in
 task log. Existing matching resources are retained. For an existing externally managed
 server, use the caller's read-only verification workflow. To review manifests offline,
 call the package's `render()` function with the same arguments.
+
+## Troubleshooting a run
+
+Compare the desired objects under the deploy-postgres run directory's \`src/\` with
+the observed state under \`artifacts/postgres/\`. The three source files are
+\`service-postgres.yaml\`, \`configmap-ca.yaml\` and \`deployment-postgres.yaml\`.
+The CA source requests injection. It contains no injected bundle. Forge saves paths
+and UIDs in the successful task context. Offline \`render()\` still returns objects.
+
+Two final \`@always\` tasks run on success and after a task failure. The first saves
+filtered YAML and descriptions for the verified Service, Deployment and owned
+ReplicaSets and Pods. It requests up to 200 lines from the server and init container,
+including previous logs after restarts. The second records the named PVC's binding
+and capacity in \`pvc.yaml\`. An early failure can leave only source files and PVC
+status. Missing permissions or unavailable logs can leave incomplete diagnostics.
+
+Diagnostics skip Secrets and live ConfigMaps. Inspect logs before sharing artifacts.
+For failed tasks, start with \`task.log\` and check \`task-always.log\` for collection errors.

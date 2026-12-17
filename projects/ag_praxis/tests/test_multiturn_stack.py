@@ -79,6 +79,8 @@ def phase(monkeypatch, tmp_path):
             assert key not in objects
             writes.append(key)
             objects[key] = obj
+            if key == ("Service", "postgres"):
+                obj["metadata"]["uid"] = "pg-service"
             if key == ("Deployment", "postgres"):
                 obj["metadata"]["uid"] = "pg-deploy"
                 objects["ReplicaSet", "pg-rs"] = {
@@ -137,7 +139,7 @@ def phase(monkeypatch, tmp_path):
         return ctx
 
     def execute_postgres_tasks(values):
-        args_pg, ctx = SimpleNamespace(**values), SimpleNamespace()
+        args_pg, ctx = SimpleNamespace(**values, artifact_dir=tmp_path), SimpleNamespace()
         for task in (
             pg.inspect_resources,
             pg.prepare_service,
