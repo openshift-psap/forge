@@ -3,12 +3,15 @@
 import copy
 import json
 from pathlib import Path
+from subprocess import TimeoutExpired
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 import yaml
 
+from projects.ag_praxis.toolbox.multiturn_stack.settings import OWNER
+from projects.ag_praxis.toolbox.prepare_praxis import diagnostics
 from projects.ag_praxis.toolbox.prepare_praxis import main as gateway
 from projects.ag_praxis.toolbox.prepare_praxis import pod_readiness as readiness
 from projects.core.dsl.runtime import TaskExecutionError
@@ -21,7 +24,7 @@ def rollout_fixture(name, container):
         "spec": {"containers": [{"name": container, "image": "example.org/test:v2"}]},
     }
     deployment = {
-        "metadata": {"name": name, "uid": name, "generation": 2},
+        "metadata": {"name": name, "uid": name, "generation": 2, "labels": OWNER},
         "spec": {"replicas": 1, "template": template},
         "status": {
             "observedGeneration": 2,
@@ -32,6 +35,7 @@ def rollout_fixture(name, container):
     }
     revision = {
         "metadata": {
+            "name": name + "-rs",
             "uid": name + "-rs",
             "ownerReferences": [{"kind": "Deployment", "uid": name, "controller": True}],
         },
@@ -44,6 +48,7 @@ def rollout_fixture(name, container):
             "uid": name + "-uid",
             "ownerReferences": [{"kind": "ReplicaSet", "uid": name + "-rs", "controller": True}],
         },
+        "spec": {"nodeName": "worker-1"},
         "status": {
             "phase": "Running",
             "conditions": [{"type": "Ready", "status": "True"}],
@@ -52,6 +57,7 @@ def rollout_fixture(name, container):
             ],
         },
     }
+    pod["status"]["containerStatuses"][0]["imageID"] = "example.org/test@sha256:" + "a" * 64
     return {
         "deployment": deployment,
         "replicasets": {"items": [revision]},
@@ -160,6 +166,25 @@ def test_forge_reports_failing_task_and_pod(cluster, inputs, fault, monkeypatch,
     monkeypatch.setattr(gateway, "check_serving_certificate", lambda *args: None)
     create = Mock()
     monkeypatch.setattr(gateway, "create", create)
+
+    def capture(*cmd, **opts):
+        assert not opts["log_stdout"] and not opts["log_stderr"] and not opts["check"]
+        assert cmd[-2:] == ("-n", "lab")
+        if cmd[:2] == ("get", "service"):
+            raise TimeoutExpired(cmd, opts["timeout_seconds"])
+        if cmd[0] == "get":
+            name = cmd[3].removeprefix("app=") if cmd[2] == "-l" else cmd[2]
+            if name == "praxis" and sim_failure:
+                return SimpleNamespace(returncode=1, stderr="NotFound")
+            return SimpleNamespace(returncode=0, stdout=json.dumps(cluster[name][cmd[1]]))
+        if cmd[0] == "describe":
+            return SimpleNamespace(returncode=1, stderr="sensitive diagnostic error")
+        assert cmd[0] == "logs"
+        return SimpleNamespace(
+            returncode=0, stdout="previous" if "--previous" in cmd else "current"
+        )
+
+    monkeypatch.setattr(diagnostics, "oc", capture)
     sim_failure = fault != "restarted-praxis"
     if fault == "unschedulable":
         pod = cluster["custom-sim"]["pods"]["items"][0]
@@ -205,7 +230,16 @@ def test_forge_reports_failing_task_and_pod(cluster, inputs, fault, monkeypatch,
     with env.TempArtifactDir(tmp_path), pytest.raises(TaskExecutionError, match=reason) as failure:
         gateway.run(**inputs)
     assert failure.value.task_name == failed
+    directory = Path(failure.value.artifact_dir)
+    diagnostics_log = (directory / "task-always.log").read_text()
+    assert "TimeoutExpired" in diagnostics_log and "Cannot capture" in diagnostics_log
+    name = "custom-sim" if sim_failure else "praxis"
+    captured = directory / "artifacts" / name
+    assert (captured / f"pod-{name}-pod.yaml").is_file()
+    if not sim_failure:
+        assert (captured / "praxis-pod-previous.log").read_text() == "previous"
     logs = "\n".join(p.read_text() for p in tmp_path.rglob("*.log"))
+    assert "sensitive diagnostic error" not in logs
     assert (
         failed in logs
         and reason in logs
@@ -216,6 +250,25 @@ def test_forge_reports_failing_task_and_pod(cluster, inputs, fault, monkeypatch,
     )
 
 
+def test_capture_skips_unowned_resources_and_ignores_invalid_json(tmp_path, monkeypatch):
+    args = SimpleNamespace(artifact_dir=tmp_path, namespace="lab")
+    read = Mock(
+        side_effect=[
+            SimpleNamespace(returncode=0, stdout="invalid JSON"),
+            SimpleNamespace(
+                returncode=0, stdout=json.dumps({"metadata": {"name": "praxis", "uid": "foreign"}})
+            ),
+        ]
+    )
+    monkeypatch.setattr(diagnostics, "oc", read)
+    diagnostics.capture_workload(args, "praxis", "praxis")
+    assert [call.args[:3] for call in read.call_args_list] == [
+        ("get", "service", "praxis"),
+        ("get", "deployment", "praxis"),
+    ]
+    assert not list(tmp_path.rglob("*"))
+
+
 def test_prepare_toolbox_creates_gateway_once_and_waits_in_order(inputs, tmp_path):
     import os
     import subprocess
@@ -223,6 +276,14 @@ def test_prepare_toolbox_creates_gateway_once_and_waits_in_order(inputs, tmp_pat
 
     for name, container in [("custom-sim", "sim"), ("praxis", "praxis")]:
         objects = rollout_fixture(name, container)
+        objects["deployment"]["metadata"]["annotations"] = {"private": "do-not-publish"}
+        objects["pods"]["items"][0]["spec"]["containers"] = [
+            {"env": [{"name": "LITERAL", "value": "do-not-publish"}]}
+        ]
+        foreign = rollout_fixture("foreign", container)
+        for kind in ("replicasets", "pods"):
+            objects[kind]["items"].extend(foreign[kind]["items"])
+        objects["service"] = {"metadata": {"name": name, "uid": name + "-svc", "labels": OWNER}}
         for kind, obj in objects.items():
             (tmp_path / f"status-{kind}-{name}").write_text(json.dumps(obj))
 
@@ -239,12 +300,18 @@ def test_prepare_toolbox_creates_gateway_once_and_waits_in_order(inputs, tmp_pat
         "    kind = args[1]\n"
         "    name = args[args.index('-l') + 1].split('=')[1] if '-l' in args else args[2]\n"
         "    if kind == 'deployment': record('probe ' + name)\n"
-        "    prefix = 'status-' if kind in ('deployment', 'replicasets', 'pods') else ''\n"
+        "    prefix = 'status-' if kind in ('service', 'deployment', 'replicasets', 'pods') else ''\n"
         "    obj = root / (prefix + kind + '-' + name)\n"
         "    if not obj.exists():\n"
         "        print('Error from server (NotFound): resource not found', file=sys.stderr)\n"
         "        sys.exit(1)\n"
         "    print(obj.read_text())\n"
+        "elif args[0] == 'describe':\n"
+        "    print('Events: Started\\nEnvironment:\\n  CUSTOM: do-not-publish')\n"
+        "elif args[0] == 'logs':\n"
+        "    assert args[args.index('-c') + 1] == ('praxis' if args[1]=='praxis-pod' else 'sim')\n"
+        "    assert '--tail=200' in args and '--previous' not in args\n"
+        "    print('started\\nAuthorization: Bearer do-not-publish\\nhttps://host/path?sig=do-not-publish')\n"
         "elif args[:3] == ['create', '-f', '-']:\n"
         "    obj = json.load(sys.stdin)\n"
         "    kind = obj['kind']\n"
@@ -278,6 +345,27 @@ def test_prepare_toolbox_creates_gateway_once_and_waits_in_order(inputs, tmp_pat
             text=True,
         )
         assert result.returncode == 0, result.stdout + result.stderr
+        assert "do-not-publish" not in result.stdout + result.stderr
+    for name in ("praxis", "custom-sim"):
+        captures = list((tmp_path / "artifacts").glob(f"*/artifacts/{name}"))
+        assert len(captures) == 2
+        for directory in captures:
+            for stem in (
+                f"service-{name}",
+                f"deployment-{name}",
+                f"replicaset-{name}-rs",
+                f"pod-{name}-pod",
+            ):
+                assert (directory / f"{stem}.yaml").is_file()
+                assert "Started" in (directory / f"{stem}.txt").read_text()
+            pod = yaml.safe_load((directory / f"pod-{name}-pod.yaml").read_text())
+            assert pod["spec"]["nodeName"] == "worker-1"
+            assert pod["status"]["containerStatuses"][0]["imageID"].endswith("a" * 64)
+            assert "started" in (directory / f"{name}-pod.log").read_text()
+            assert not list(directory.glob("*foreign*"))
+    for path in (tmp_path / "artifacts").rglob("*"):
+        if path.is_file():
+            assert b"do-not-publish" not in path.read_bytes()
     assert (tmp_path / "calls").read_text().splitlines() == [
         "probe custom-sim",
         "probe custom-sim",
@@ -285,8 +373,12 @@ def test_prepare_toolbox_creates_gateway_once_and_waits_in_order(inputs, tmp_pat
         "create Deployment",
         "probe praxis",
         "probe praxis",
+        "probe praxis",
+        "probe custom-sim",
         "probe custom-sim",
         "probe custom-sim",
         "probe praxis",
         "probe praxis",
+        "probe praxis",
+        "probe custom-sim",
     ]

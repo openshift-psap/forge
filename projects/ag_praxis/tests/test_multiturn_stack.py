@@ -167,6 +167,7 @@ def phase(monkeypatch, tmp_path):
     monkeypatch.setattr(verify_praxis, "run", Mock())
     monkeypatch.setattr(resources, "oc", oc)
     monkeypatch.setattr(gateway, "deployment_pod_progress", Mock(return_value="Ready"))
+    monkeypatch.setattr(gateway, "capture_workload", Mock())
     monkeypatch.setattr(main, "oc", oc)
     monkeypatch.setattr(resources, "oc_get_json", get)
     monkeypatch.setenv("ARTIFACT_DIR", str(tmp_path))
