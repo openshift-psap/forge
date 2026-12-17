@@ -37,6 +37,8 @@ Image pulls use the cluster’s normal configuration. Provision creates the name
 
 Provision checks existing objects, creates missing resources, waits for PostgreSQL and the simulator, starts Praxis and verifies readiness. A repeated prepare refuses conflicting objects or changes to an existing declared deployment. Use reuse for an application deployed outside this provisioner.
 
+If another process creates the Praxis Service or Deployment between lookup and creation, `prepare-praxis` reads it again on `AlreadyExists`. It continues only if the resource still exists, is not terminating and matches the Forge ownership label and declared fields. For the Service, any existing serving certificate must also belong to its UID. Forge never patches or replaces the competing resource.
+
 ## PostgreSQL lifecycle
 
 For the running Phase 1 database use `multiturn.lifecycle: reuse`. Forge resolves the single
