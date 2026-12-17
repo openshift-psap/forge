@@ -1,0 +1,33 @@
+project:
+  name: nightly
+  args: []
+
+nightly:
+  project: null
+  source: null
+
+vaults:
+  all:
+    - psap-forge-mlflow-export
+  all-optional: []
+
+caliper:
+  export:
+    from: null
+    verbose: true
+    dry_run: false
+    backend:
+      mlflow:
+        enabled: true
+        secrets:
+          vault:
+            name: psap-forge-mlflow-export
+            mlflow_secret: mlflow-secret.yaml
+        config:
+          run_name: null
+          description: Nightly pipeline status
+          source_script: Forge nightly project
+          tags: {}
+          parameters: {}
+          metrics: {}
+          run_naming: {}

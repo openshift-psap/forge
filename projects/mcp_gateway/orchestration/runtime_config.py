@@ -51,7 +51,7 @@ class MCPGatewayConfig(BaseRuntimeConfig):
     # --- Infrastructure accessors ---
 
     def get_deployed_version(self) -> str:
-        """Detect the deployed MCP Gateway version from the container image tag."""
+        """Return the deployed release version or commit SHA from its image tag."""
         import re
 
         from projects.core.dsl.utils.k8s import oc as run_oc
@@ -69,7 +69,7 @@ class MCPGatewayConfig(BaseRuntimeConfig):
         if result.returncode == 0 and result.stdout.strip():
             match = re.search(r":v?(.+)$", result.stdout.strip())
             if match:
-                return match.group(1)
+                return match.group(1).removeprefix("sha-")
 
         raise RuntimeError(
             "Could not detect MCP Gateway version from deployment mcp-gateway in mcp-system. "
