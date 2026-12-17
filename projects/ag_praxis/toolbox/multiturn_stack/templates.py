@@ -4,7 +4,7 @@ from pathlib import Path
 
 from projects.cluster.toolbox import deploy_postgres
 from projects.core.dsl.template import render_template
-from projects.kserve.toolbox.deploy_k8s_vllm_sim import manifests as sim_manifests
+from projects.kserve.toolbox.deploy_k8s_vllm_sim import main as simulator
 
 from .settings import OWNER, PRAXIS_PORT, component_image
 
@@ -55,11 +55,9 @@ def render_group(group, namespace, connection, stack):
     if group == "file-auth":
         return praxis_configmaps(namespace, stack["simulator"]["name"])
     if group == "simulator":
-        sim = stack["simulator"]
-        return [
-            sim_manifests.deployment(namespace=namespace, model_name=connection["model"], **sim),
-            sim_manifests.service(namespace=namespace, name=sim["name"]),
-        ]
+        return simulator.preview(
+            namespace=namespace, model_name=connection["model"], **stack["simulator"]
+        )
     if group == "praxis":
         from projects.ag_praxis.toolbox.prepare_praxis import render
 
