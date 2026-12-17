@@ -266,11 +266,12 @@ def cleanup_pod(args, ctx):
     """Remove temp files from the Prometheus pod."""
 
     temp_dir = getattr(ctx, "temp_dir", None)
-    kwargs = _pod_kwargs(ctx)
+    if not temp_dir:
+        # validate_parameters failed before anything was created on the pod:
+        # ctx.namespace/pod_name/container were never set, and there is nothing to clean.
+        return "Nothing to clean up on the Prometheus pod"
 
-    for path in (temp_dir,):
-        if path:
-            oc_exec("rm", "-rf", path, check=False, **kwargs)
+    oc_exec("rm", "-rf", temp_dir, check=False, **_pod_kwargs(ctx))
 
     return "Cleaned up temp files on Prometheus pod"
 
