@@ -249,6 +249,20 @@ def _read_job_mlflow_destination() -> dict[str, str]:
     }
 
 
+def _extract_strategy_load(strategy: dict[str, Any]) -> Any:
+    """Return the primary target load for a GuideLLM strategy.
+
+    Concurrent profiles set ``streams``; rate-based profiles (``constant``,
+    ``poisson``) set ``rate`` alongside a high default ``max_concurrency``
+    cap (e.g. 20480), so ``rate`` must take precedence over ``max_concurrency``.
+    """
+    for key in ("streams", "rate", "max_concurrency"):
+        value = strategy.get(key)
+        if value is not None:
+            return value
+    return None
+
+
 def _extract_dashboard_metrics(node: BaseTestNode) -> tuple[dict[str, Any], dict[str, list]]:
     files = sorted(path for path in node.artifact_paths if is_benchmarks_artifact(path))
     benchmarks: list[dict[str, Any]] = []
@@ -270,10 +284,10 @@ def _extract_dashboard_metrics(node: BaseTestNode) -> tuple[dict[str, Any], dict
 
     benchmarks.sort(
         key=lambda benchmark: float(
-            (
+            _extract_strategy_load(
                 benchmark.get("config", {}).get("strategy", {})
                 or benchmark.get("scheduler", {}).get("strategy", {})
-            ).get("streams", 0)
+            )
             or 0
         )
     )
@@ -347,7 +361,7 @@ def _extract_dashboard_metrics(node: BaseTestNode) -> tuple[dict[str, Any], dict
         strategy = benchmark.get("config", {}).get("strategy", {}) or benchmark.get(
             "scheduler", {}
         ).get("strategy", {})
-        intended_concurrency = strategy.get("streams", strategy.get("max_concurrency"))
+        intended_concurrency = _extract_strategy_load(strategy)
 
         totals = (
             benchmark.get("scheduler_metrics", {}).get("requests_made", {})
@@ -580,7 +594,7 @@ def _turn_metric_values(
         "total_tok_per_sec": _mean(tps),
         "request_concurrency": None,
         "measured_rps": None,
-        "intended_concurrency": strategy.get("streams", strategy.get("max_concurrency")),
+        "intended_concurrency": _extract_strategy_load(strategy),
         "successful_requests": len(reqs),
         "errored_requests": errored_count,
         "ttft_median": _milliseconds_to_seconds(_median(ttft)),
