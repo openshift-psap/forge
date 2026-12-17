@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 from pathlib import Path
+from subprocess import CalledProcessError
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -460,6 +461,68 @@ def test_gateway_conflict_precedes_writes(phase, conflict, entrypoint):
     with pytest.raises(ValueError, match=error):
         entrypoint(**settings)
     assert not phase.writes
+
+
+@pytest.mark.parametrize("kind", ["Service", "Deployment"])
+@pytest.mark.parametrize("outcome", ["match", "not owned", "differs", "terminating", "disappeared"])
+def test_gateway_concurrent_creation(phase, monkeypatch, kind, outcome):
+    oc = resources.oc
+    key = (kind, "praxis")
+    attempts = []
+
+    def race(*cmd, **opts):
+        obj = json.loads(opts["input_text"])
+        if obj["kind"] != kind:
+            return oc(*cmd, **opts)
+        attempts.append(cmd[0])
+        obj["metadata"]["uid"] = "winner"
+        if outcome == "not owned":
+            obj["metadata"]["labels"] = {}
+        elif outcome == "differs":
+            obj["spec"] = {}
+        elif outcome == "terminating":
+            obj["metadata"]["deletionTimestamp"] = "today"
+        if outcome != "disappeared":
+            phase.objects[key] = obj
+        raise CalledProcessError(
+            1, cmd, stderr="Warning: test\nError from server (AlreadyExists): ..."
+        )
+
+    monkeypatch.setattr(resources, "oc", race)
+    if outcome == "match":
+        gateway.run(**vars(phase.args))
+        assert phase.objects[key]["metadata"]["uid"] == "winner"
+        assert phase.writes == [("Deployment" if kind == "Service" else "Service", "praxis")]
+    else:
+        error = RuntimeError if outcome == "disappeared" else ValueError
+        with pytest.raises(error, match=outcome):
+            gateway.run(**vars(phase.args))
+        assert phase.writes == ([] if kind == "Service" else [("Service", "praxis")])
+    assert attempts == ["create"]
+
+
+def test_concurrent_service_rechecks_serving_certificate(phase, monkeypatch):
+    def race(*cmd, **opts):
+        service = json.loads(opts["input_text"])
+        service["metadata"]["uid"] = "winner"
+        phase.objects["Service", "praxis"] = service
+        phase.objects["Secret", "praxis-serving-cert"] = {
+            "metadata": {"ownerReferences": [{"kind": "Service", "uid": "other"}]}
+        }
+        raise CalledProcessError(1, cmd, stderr="Error from server (AlreadyExists): ...")
+
+    monkeypatch.setattr(resources, "oc", race)
+    with pytest.raises(ValueError, match="does not belong"):
+        gateway.run(**vars(phase.args))
+    assert not phase.writes
+
+
+def test_gateway_does_not_mask_other_create_errors(phase, monkeypatch):
+    denied = CalledProcessError(1, "oc", stderr="Error from server (Forbidden): (AlreadyExists)")
+    monkeypatch.setattr(resources, "oc", Mock(side_effect=denied))
+    with pytest.raises(CalledProcessError) as failure:
+        gateway.run(**vars(phase.args))
+    assert failure.value is denied
 
 
 def test_gateway_records_both_manifest_kinds_before_create_failure(phase, monkeypatch, tmp_path):

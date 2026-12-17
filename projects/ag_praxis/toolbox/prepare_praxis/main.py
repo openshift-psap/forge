@@ -1,5 +1,7 @@
 """Prepare the standalone gateway once its dependencies are in place."""
 
+from subprocess import CalledProcessError
+
 from projects.ag_praxis.toolbox.multiturn_stack.resources import (
     check_existing,
     check_serving_certificate,
@@ -65,11 +67,28 @@ def inspect_gateway_resources(args, ctx):
 
 
 def _ensure(obj):
+    """Create missing resources without applying changes to a concurrent creator's object."""
     existing = lookup(obj)
     if existing is None:
-        create(obj)
-    else:
-        check_existing(obj, existing)
+        try:
+            create(obj)
+            return
+        except CalledProcessError as exc:
+            # oc can print warnings before the server error. Only recover from AlreadyExists.
+            if not any(
+                line.startswith("Error from server (AlreadyExists):")
+                for line in (exc.stderr or "").splitlines()
+            ):
+                raise
+            existing = lookup(obj)
+            if existing is None:
+                raise RuntimeError(
+                    f"{obj['kind']}/{obj['metadata']['name']} disappeared during concurrent creation"
+                ) from exc
+
+    check_existing(obj, existing)
+    if obj["kind"] == "Service":
+        check_serving_certificate(obj["metadata"]["namespace"], PRAXIS_SERVICE, existing)
 
 
 @task
