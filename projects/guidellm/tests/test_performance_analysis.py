@@ -122,7 +122,7 @@ def test_rps_scaling_plot_is_line_without_size_encoding() -> None:
 
 
 @needs_pandas
-def test_percentile_plots_include_max_series() -> None:
+def test_percentile_plots_drop_max_and_log_scale_by_default() -> None:
     from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
         create_dataframe_from_records,
         create_request_latency_percentiles_plot,
@@ -142,17 +142,33 @@ def test_percentile_plots_include_max_series() -> None:
         fig = build(df)
         assert fig is not None, build.__name__
         labels = [t.name.split(" - ")[-1] for t in fig.data]
-        for expected in ("P10", "P25", "P50", "P75", "P90", "Max"):
+        for expected in ("P10", "P25", "P50", "P75", "P90"):
             assert expected in labels, (build.__name__, labels)
+        # the per-update Max dwarfs the percentiles — dropped by default
+        assert "Max" not in labels, (build.__name__, labels)
 
-    rps_fig = create_rps_percentiles_plot(df)
+    # default: linear y-axis everywhere
+    for build in (
+        create_rps_percentiles_plot,
+        create_token_throughput_percentiles_plot,
+    ):
+        assert build(df).layout.yaxis.type is None, build.__name__
+
+    # flags re-enable the Max series and the log scale
+    rps_fig = create_rps_percentiles_plot(df, include_max=True, log_scale=True)
     max_trace = next(t for t in rps_fig.data if t.name.endswith(" - Max"))
     assert list(max_trace.y) == [30.0, 55.0]
-    # rate percentiles span orders of magnitude (per-update Max) — log y-axis
     assert rps_fig.layout.yaxis.type == "log"
-    assert create_token_throughput_percentiles_plot(df).layout.yaxis.type == "log"
-    # latency percentiles stay linear
-    assert create_request_latency_percentiles_plot(df).layout.yaxis.type is None
+    assert (
+        create_token_throughput_percentiles_plot(
+            df, include_max=True, log_scale=True
+        ).layout.yaxis.type
+        == "log"
+    )
+    # latency percentiles include Max but stay linear
+    latency_fig = create_request_latency_percentiles_plot(df, include_max=True)
+    assert any(t.name.endswith(" - Max") for t in latency_fig.data)
+    assert latency_fig.layout.yaxis.type is None
 
 
 @needs_pandas
@@ -414,8 +430,8 @@ def test_group_keys_composite_renders_key_value_pairs() -> None:
 
 
 @needs_pandas
-def test_percentile_plots_disclose_replica_averaged_percentiles() -> None:
-    """Merged replica levels must be labeled as averages of per-replica percentiles."""
+def test_percentile_plots_disclose_replica_merge_rules() -> None:
+    """Merged replica levels must disclose the per-family merge rules."""
     from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
         create_dataframe_from_records,
         create_rps_percentiles_plot,
@@ -433,8 +449,212 @@ def test_percentile_plots_disclose_replica_averaged_percentiles() -> None:
     for build in (create_rps_percentiles_plot, create_ttft_percentiles_plot):
         fig = build(df)
         assert fig is not None, build.__name__
-        assert "averages" in fig.layout.title.text, build.__name__
+        # rate percentiles summed (cumulated scale), latency percentiles averaged
+        assert "summed across replicas" in fig.layout.title.text, build.__name__
+        assert "latency percentiles averaged" in fig.layout.title.text, build.__name__
 
     # unmerged data keeps the plain title
     plain_fig = create_rps_percentiles_plot(plain_df)
-    assert "averages" not in plain_fig.layout.title.text
+    assert "summed across replicas" not in plain_fig.layout.title.text
+
+
+def _repeated_iterations(samples_by_level: dict[str, list[list[float]]]) -> dict:
+    """repeated_iterations metric for a 2-level sweep repeated 3 times.
+
+    samples_by_level: curve key -> [values of iteration 1, iteration 2,
+    iteration 3] at each level (one list per level of the mean curve).
+    """
+    iteration_ids = [1, 2, 3]
+    return {
+        "iteration_ids": iteration_ids,
+        "levels": [256, 512],
+        "samples": {
+            curve_key: {
+                str(it): [per_level[it - 1] for per_level in levels] for it in iteration_ids
+            }
+            for curve_key, levels in samples_by_level.items()
+        },
+    }
+
+
+@needs_pandas
+def test_iteration_samples_attach_to_rows_with_column_name_mapping() -> None:
+    """The per-iteration spread reaches the dataframe, latency keys gain _s."""
+    from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
+        create_dataframe_from_records,
+    )
+
+    record = _record("1s")
+    record.metrics["repeated_iterations"] = _repeated_iterations(
+        {
+            "request_rate": [[10.0, 14.0, 12.0], [20.0, 26.0, 24.0]],
+            "request_latency_p50": [[1.0, 1.2, 0.9], [1.5, 1.8, 1.6]],
+        }
+    )
+
+    df = create_dataframe_from_records([record])
+
+    assert "iteration_samples" in df.columns
+    row = df[df["intended_concurrency"] == 256].iloc[0]
+    assert row["iteration_samples"]["request_rate"] == [10.0, 14.0, 12.0]
+    assert row["iteration_samples"]["request_latency_p50_s"] == [1.0, 1.2, 0.9]
+
+    # plain records (no repeated sweep) keep the old shape
+    plain_df = create_dataframe_from_records([_record("5s")])
+    assert "iteration_samples" not in plain_df.columns
+
+
+@needs_pandas
+def test_iteration_samples_dropped_when_levels_do_not_align() -> None:
+    """Samples that do not line up with the mean curve must not be drawn."""
+    from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
+        create_dataframe_from_records,
+    )
+
+    record = _record("1s")
+    repeated = _repeated_iterations({"request_rate": [[10.0, 14.0, 12.0], [20.0, 26.0, 24.0]]})
+    repeated["levels"] = [111, 222]  # not the levels of the mean curve
+    record.metrics["repeated_iterations"] = repeated
+
+    df = create_dataframe_from_records([record])
+
+    assert "iteration_samples" not in df.columns
+
+
+@needs_pandas
+def test_main_plots_draw_min_max_error_bars_across_iterations() -> None:
+    from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
+        create_dataframe_from_records,
+        create_throughput_scaling_plot,
+    )
+
+    record = _record("1s")
+    record.metrics["request_rate"] = [12.0, 70 / 3]  # the means of the samples
+    record.metrics["repeated_iterations"] = _repeated_iterations(
+        {"request_rate": [[10.0, 14.0, 12.0], [20.0, 26.0, 24.0]]}
+    )
+
+    df = create_dataframe_from_records([record])
+    fig = create_throughput_scaling_plot(df)
+
+    assert fig is not None
+    line = next(t for t in fig.data if t.mode and "lines" in t.mode)
+    assert line.error_y.array is not None
+    assert list(line.error_y.array) == pytest.approx([14.0 - 12.0, 26.0 - 70 / 3])
+    # black, so the bars do not read as a series of their own
+    assert line.error_y.color == "black"
+    assert list(line.error_y.arrayminus) == pytest.approx([12.0 - 10.0, 70 / 3 - 20.0])
+    assert "error bars" in fig.layout.title.text
+
+    # single-iteration runs draw no bars and keep the plain title
+    plain_fig = create_throughput_scaling_plot(create_dataframe_from_records([_record("5s")]))
+    plain_line = next(t for t in plain_fig.data if t.mode and "lines" in t.mode)
+    assert plain_line.error_y.array is None
+    assert "error bars" not in plain_fig.layout.title.text
+
+
+@needs_pandas
+def test_percentile_plots_draw_iterations_for_every_series() -> None:
+    from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
+        create_dataframe_from_records,
+        create_request_latency_percentiles_plot,
+        create_rps_percentiles_plot,
+    )
+
+    record = _record("1s")
+    record.metrics["repeated_iterations"] = _repeated_iterations(
+        {
+            "request_latency_p10": [[0.8, 0.9, 0.7], [1.3, 1.4, 1.2]],
+            "request_latency_p25": [[0.9, 1.0, 0.8], [1.4, 1.5, 1.3]],
+            "request_latency_p50": [[1.0, 1.2, 0.9], [1.5, 1.8, 1.6]],
+            "request_latency_p75": [[1.4, 1.6, 1.2], [2.0, 2.2, 1.8]],
+            "request_latency_p90": [[2.0, 2.2, 1.8], [2.8, 3.0, 2.6]],
+            "request_rate_p10": [[5.0, 6.0, 4.0], [8.0, 9.0, 7.0]],
+            "request_rate_p25": [[7.0, 8.0, 6.0], [11.0, 12.0, 10.0]],
+            "request_rate_p50": [[10.0, 11.0, 9.0], [16.0, 17.0, 15.0]],
+            "request_rate_p75": [[13.0, 14.0, 12.0], [19.0, 20.0, 18.0]],
+            "request_rate_p90": [[16.0, 17.0, 15.0], [23.0, 24.0, 22.0]],
+        }
+    )
+
+    df = create_dataframe_from_records([record])
+
+    for build in (create_request_latency_percentiles_plot, create_rps_percentiles_plot):
+        fig = build(df)
+        assert fig is not None, build.__name__
+
+        marker_traces = [t for t in fig.data if t.name and t.name.endswith("(all iterations)")]
+        plotted = {
+            t.name.removesuffix(" (all iterations)").split(" - ")[-1]: t for t in marker_traces
+        }
+        assert sorted(plotted) == ["P10", "P25", "P50", "P75", "P90"], build.__name__
+        assert "every repeated-sweep iteration" in fig.layout.title.text, build.__name__
+
+    latency_fig = create_request_latency_percentiles_plot(df)
+    p50_markers = next(
+        t for t in latency_fig.data if t.name and t.name.endswith("- P50 (all iterations)")
+    )
+    # every iteration of both levels, ordered level-outer, iteration-inner
+    assert list(p50_markers.x) == [256, 256, 256, 512, 512, 512]
+    assert list(p50_markers.y) == [1.0, 1.2, 0.9, 1.5, 1.8, 1.6]
+    # the marker traces are grouped with their mean line: no extra legend rows
+    assert p50_markers.showlegend is False
+
+    # each point of a series carries its CV across the iterations, both as a
+    # text label on the point and in the hover
+    p50_line = next(t for t in latency_fig.data if t.name and t.name.endswith("- P50"))
+    assert "CV across iterations" in (p50_line.hovertemplate or "")
+    assert "text" in p50_line.mode  # the CV label is drawn on the point
+    # level 256: samples [1.0, 1.2, 0.9] -> sample std 0.1528 / mean 1.0333
+    assert p50_line.customdata[0][0] == "14.8%"
+    assert p50_line.customdata[0][1] == 3
+    # level 512: samples [1.5, 1.8, 1.6] -> 0.1528 / 1.6333
+    assert p50_line.customdata[1][0] == "9.4%"
+    assert list(p50_line.text) == ["14.8%", "9.4%"]
+
+    # single-iteration runs keep the plain plot
+    plain_fig = create_request_latency_percentiles_plot(
+        create_dataframe_from_records([_record("5s")])
+    )
+    assert not [t for t in plain_fig.data if t.name and "(all iterations)" in t.name]
+    plain_p50 = next(t for t in plain_fig.data if t.name and t.name.endswith("- P50"))
+    assert plain_p50.customdata is None
+    assert "text" not in plain_p50.mode
+
+
+@needs_pandas
+def test_rps_percentiles_cv_table_lists_every_point() -> None:
+    from projects.guidellm.postprocess.guidellm.plotting.performance_analysis import (
+        create_dataframe_from_records,
+        create_rps_percentiles_cv_table,
+    )
+
+    # single-iteration runs get no table
+    plain_fig = create_rps_percentiles_cv_table(create_dataframe_from_records([_record("1s")]))
+    assert plain_fig is None
+
+    record = _record("1s")
+    record.metrics["repeated_iterations"] = _repeated_iterations(
+        {
+            "request_rate_p10": [[5.0, 6.0, 4.0], [8.0, 9.0, 7.0]],
+            "request_rate_p50": [[10.0, 11.0, 9.0], [16.0, 17.0, 15.0]],
+        }
+    )
+    df = create_dataframe_from_records([record])
+
+    fig = create_rps_percentiles_cv_table(df)
+    assert fig is not None
+
+    table = fig.data[0]
+    assert table.type == "table"
+    assert list(table.header.values) == ["Percentile", "RPS", "CV"]
+    # 2 levels x 5 percentile series = 10 rows, one column group (3 columns)
+    assert len(table.cells.values) == 3
+    assert len(table.cells.values[0]) == 10
+
+    first = [column[0] for column in table.cells.values]
+    # level 256 P10: the record's mean rate 5.0; CV of [5, 6, 4] = 20.0%
+    assert first == ["P10 @ c=256", "5.0", "20.0%"]
+    # unsampled series keep their row with an n/a CV
+    cv_column = list(table.cells.values[2])
+    assert cv_column[1] == "n/a"  # P25 @ c=256 (row order: P10, P25, P50, P75, P90)

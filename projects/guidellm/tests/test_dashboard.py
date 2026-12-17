@@ -176,6 +176,7 @@ def test_enrich_flags_replica_merged_percentiles(tmp_path: Path) -> None:
                 "intended_concurrency": [4, 4],
                 "ttft_max": [1.0, 5.0],
                 "request_rate_p10": [3.0, 5.0],
+                "request_latency_p90": [7.0, 11.0],
             },
         },
         run_identity={"guidellm": True},
@@ -189,6 +190,10 @@ def test_enrich_flags_replica_merged_percentiles(tmp_path: Path) -> None:
     assert metrics["performance_curves"]["ttft_max"] == [5.0]
     # request_rate means are summed into the merged level's aggregate rate
     assert metrics["request_rate"] == [22.0]
+    # per-update rate percentiles merge on the cumulated scale: summed too
+    assert metrics["performance_curves"]["request_rate_p10"] == [8.0]
+    # latency percentiles stay per-replica averages
+    assert metrics["performance_curves"]["request_latency_p90"] == [9.0]
 
 
 def test_enrich_leaves_single_replica_records_unflagged(tmp_path: Path) -> None:
@@ -294,6 +299,9 @@ def test_iterations_collapse_to_one_point_per_level(tmp_path: Path) -> None:
     assert curves["tokens_per_second"] == [134.0]
     # averaged, not summed, across both replicas and iterations
     assert curves["request_latency_median"] == [100.0]
+    # per-update rate percentiles sum across replicas (12 per replica), then
+    # average across the iterations: 24 in each iteration stays 24
+    assert curves["request_rate_p50"] == [24.0]
 
     assert metrics["performance_curves_replica_merged"] is True
     assert any("repeated-sweep" in note for note in result.records[0].parse_notes)

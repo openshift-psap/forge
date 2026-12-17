@@ -781,6 +781,18 @@ _PARSER_SUM_CURVE_KEYS = frozenset(
     }
 )
 
+# Per-update rate percentile curves ("request_rate_p50",
+# "output_tokens_per_second_p90", ...). The system-level instantaneous rate
+# is the sum of the replicas', so these merge by sum like the throughput
+# metrics, staying on the cumulated scale of the aggregate curves — unlike
+# latency percentiles, which keep the per-replica average. Summing the
+# per-replica percentiles approximates the percentile of the sum: exact when
+# replica bursts coincide in time (they do on correlated paths through a
+# shared gateway), overstating the tails for fully independent replicas. The
+# exact joint distribution is not recoverable from the per-replica percentile
+# summaries.
+_RATE_PERCENTILE_CURVE_PREFIXES = ("request_rate_p", "output_tokens_per_second_p")
+
 
 def _merge_execution_values(key: str, vals: list[float]) -> float:
     """Collapse one execution's replica observations for ``key``."""
@@ -788,6 +800,8 @@ def _merge_execution_values(key: str, vals: list[float]) -> float:
         return sum(vals)
     if key in _MAX_CURVE_KEYS:
         return max(vals)
+    if key.startswith(_RATE_PERCENTILE_CURVE_PREFIXES):
+        return sum(vals)
     return sum(vals) / len(vals)
 
 
@@ -865,9 +879,12 @@ def _merge_replica_performance_curves(
     """Merge duplicate intended_concurrency entries from replicas in performance_curves.
 
     Concurrency is multiplied by replica count. Throughput/count metrics are summed;
-    max metrics keep the highest replica observation; latency and percentile metrics
-    are averaged — the raw observations are not stored, so merged percentile values
-    are averages of per-replica percentiles, not percentiles of combined observations.
+    max metrics keep the highest replica observation; latency percentile metrics are
+    averaged — the raw observations are not stored, so merged latency percentiles are
+    averages of per-replica percentiles, not percentiles of combined observations.
+    Per-update rate percentile metrics (``_RATE_PERCENTILE_CURVE_PREFIXES``) are
+    summed like the throughput metrics, staying on the cumulated scale; the
+    approximation and its limits are documented there.
     error_breakdown dicts at the same concurrency are merged (counts summed).
     request_scatter lists at the same concurrency are concatenated.
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import functools
 import logging
+import math
 from pathlib import Path
 from typing import Any
 
@@ -342,6 +343,68 @@ def _custom_configuration_sort_key(config_name: str) -> tuple[int, str]:
     return (priority, config_name)
 
 
+# Curve keys of the latency families get a "_s" suffix in the dataframe (see
+# create_dataframe_from_records); every other curve key maps to itself.
+_LATENCY_CURVE_PREFIXES = ("request_latency", "ttft", "itl", "tpot")
+
+
+def _df_column_for_curve_key(curve_key: str) -> str:
+    if curve_key.startswith(_LATENCY_CURVE_PREFIXES):
+        return f"{curve_key}_s"
+    return curve_key
+
+
+def _iteration_samples_at_point(repeated: Any, point_index: int, level: Any) -> dict[str, list]:
+    """Per-iteration values of the sampled curves at one merged rate point.
+
+    The parse stage (``_iteration_samples`` in the dashboard module) keeps,
+    for every repeated-sweep iteration, the replica-merged observation of
+    each curve at each level of the mean curve. This aligns one merged rate
+    point with those values, as a ``{dataframe column: [values]}`` dict — the
+    raw material for drawing the run-to-run spread (error bars,
+    per-iteration markers). Levels an iteration did not capture contribute
+    no value; an empty dict means the point has no repeated-sweep samples.
+    """
+    if not isinstance(repeated, dict):
+        return {}
+
+    samples = repeated.get("samples", {})
+    levels = repeated.get("levels", [])
+    if point_index >= len(levels) or levels[point_index] != level:
+        return {}
+
+    by_column: dict[str, list[float]] = {}
+    for curve_key, per_iteration in samples.items():
+        if curve_key == "intended_concurrency" or not isinstance(per_iteration, dict):
+            continue
+        column = _df_column_for_curve_key(curve_key)
+        values = [
+            row[point_index]
+            for row in per_iteration.values()
+            if point_index < len(row) and row[point_index] is not None
+        ]
+        if values:
+            by_column[column] = values
+    return by_column
+
+
+def _coefficient_of_variation(values: list[float]) -> float | None:
+    """Run-to-run variability of one level's repeated iterations: sample std / mean.
+
+    None when fewer than two samples make a spread meaningless, or when the
+    mean is zero (the CV would be undefined or nonsensical).
+    """
+    if len(values) < 2:
+        return None
+
+    mean = sum(values) / len(values)
+    if mean == 0:
+        return None
+
+    variance = sum((value - mean) ** 2 for value in values) / (len(values) - 1)
+    return math.sqrt(variance) / abs(mean)
+
+
 def create_dataframe_from_records(
     records: list[UnifiedResultRecord],
     legend_keys: list[str] | None = None,
@@ -501,6 +564,14 @@ def create_dataframe_from_records(
                 "request_rate_p75": _safe_get_curve_value(curves, "request_rate_p75", i, 0.0),
                 "request_rate_p90": _safe_get_curve_value(curves, "request_rate_p90", i, 0.0),
             }
+            # Per-iteration spread of this rate point, when the sweep repeated
+            iteration_values = _iteration_samples_at_point(
+                record.metrics.get("repeated_iterations"),
+                i,
+                row["intended_concurrency"],
+            )
+            if iteration_values:
+                row["iteration_samples"] = iteration_values
             data.append(row)
 
     if not data:
@@ -543,10 +614,16 @@ def create_dataframe_from_records(
     # Fill NaN values in numeric columns with appropriate defaults.
     # error_ratio is the exception: when the request totals are unavailable the
     # ratio must stay missing (NaN) instead of being reported as 0%.
+    # iteration_samples holds per-column lists of floats in dicts; coercing it
+    # to numeric would blank it out.
+    non_numeric_columns = [
+        "test_configuration",
+        "test_base_path",
+        "strategy",
+        "iteration_samples",
+    ]
     numeric_columns = [
-        col
-        for col in df.columns
-        if col not in ["test_configuration", "test_base_path", "strategy"] and "label_" not in col
+        col for col in df.columns if col not in non_numeric_columns and "label_" not in col
     ]
     for col in numeric_columns:
         if col in df.columns:
@@ -704,6 +781,7 @@ def _create_percentiles_plot(
     title: str,
     yaxis_title: str,
     log_y: bool = False,
+    include_max: bool = False,
 ):
     """Build a percentile line plot: one line per series label per configuration.
 
@@ -712,10 +790,17 @@ def _create_percentiles_plot(
         columns: series label -> dataframe column (e.g. "P50" -> "ttft_p50_s")
         title: full plot title, including the higher/lower-is-better subtitle
         yaxis_title: y-axis label
-        log_y: use a logarithmic y-axis. Needed when the Max series is orders of
-            magnitude above the percentiles (per-update rate metrics). Zero
-            values cannot appear on a log axis and are dropped by plotly.
+        log_y: use a logarithmic y-axis. Mostly relevant with ``include_max``,
+            when the Max series is orders of magnitude above the percentiles
+            (per-update rate metrics). Zero values cannot appear on a log axis
+            and are dropped by plotly.
+        include_max: also draw the "Max" series. Off by default: the per-update
+            Max dwarfs the percentiles on the rate plots and flattens the
+            interesting region.
     """
+    if not include_max:
+        columns = {label: col for label, col in columns.items() if label != "Max"}
+
     try:
         import plotly.graph_objects as go
 
@@ -723,12 +808,14 @@ def _create_percentiles_plot(
             return None
 
         if df.attrs.get("percentiles_averaged_across_replicas"):
-            # Multi-replica levels were merged; their percentile values are
-            # averages of per-replica percentiles (see
-            # _merge_replica_performance_curves), not combined percentiles.
+            # Multi-replica levels were merged (see
+            # _merge_replica_performance_curves): per-update rate percentiles
+            # are summed across replicas — on the cumulated scale, but an
+            # approximation of the percentile of the sum — while latency
+            # percentiles are averages of per-replica percentiles.
             title += (
-                "<br><sup>Levels merged across replicas show averages "
-                "of per-replica percentiles</sup>"
+                "<br><sup>Replica-merged levels: per-update rate percentiles "
+                "summed across replicas; latency percentiles averaged</sup>"
             )
 
         available = {label: col for label, col in columns.items() if col in df.columns}
@@ -740,6 +827,7 @@ def _create_percentiles_plot(
             return None
 
         fig = go.Figure()
+        any_iteration_markers = False
 
         config_names = df["test_configuration"].drop_duplicates().tolist()
         configurations = sorted_config_names(config_names)
@@ -755,16 +843,88 @@ def _create_percentiles_plot(
                 line_style, opacity = _PERCENTILE_STYLES.get(
                     label, ({"width": 2, "dash": "solid"}, 0.8)
                 )
+
+                # per-point CV across the repeated-sweep iterations: drawn as a
+                # text label on every point of the series and shown in its
+                # hover; preformatted, so a missing spread shows as n/a in the
+                # hover and draws no text label
+                point_customdata = None
+                point_text = None
+                hovertemplate = None
+                if "iteration_samples" in config_df.columns:
+                    point_customdata = []
+                    for _, point in config_df.iterrows():
+                        values = (point.get("iteration_samples") or {}).get(col, [])
+                        cv = _coefficient_of_variation(values)
+                        point_customdata.append(
+                            [f"{cv:.1%}" if cv is not None else "n/a", len(values)]
+                        )
+                    point_text = [row[0] if row[0] != "n/a" else "" for row in point_customdata]
+                    hovertemplate = (
+                        f"<b>{config} - {label}</b><br>"
+                        "Concurrency: %{x}<br>"
+                        f"{yaxis_title}: %{{y:.4g}}<br>"
+                        "CV across iterations: %{customdata[0]} "
+                        "(%{customdata[1]} iterations)<extra></extra>"
+                    )
+
+                has_text = bool(point_text and any(point_text))
                 fig.add_trace(
                     go.Scatter(
                         x=config_df["intended_concurrency"],
                         y=config_df[col],
-                        mode="lines+markers",
+                        mode="lines+markers+text" if has_text else "lines+markers",
+                        text=point_text,
+                        textposition="top center",
+                        textfont={"size": 9},
                         name=f"{config} - {label}",
                         line=dict(color=color_map[config], **line_style),
                         opacity=opacity,
+                        legendgroup=f"{config} - {label}",
+                        customdata=point_customdata,
+                        hovertemplate=hovertemplate,
                     )
                 )
+
+                # every repeated-sweep iteration as a translucent marker under
+                # its series' mean line (samples come from the
+                # "iteration_samples" column; series without samples — and
+                # single-iteration runs — draw none)
+                if "iteration_samples" not in config_df.columns:
+                    continue
+
+                marker_x: list[Any] = []
+                marker_y: list[Any] = []
+                for _, point in config_df.iterrows():
+                    for value in (point.get("iteration_samples") or {}).get(col, []):
+                        marker_x.append(point["intended_concurrency"])
+                        marker_y.append(value)
+                if not marker_y:
+                    continue
+
+                any_iteration_markers = True
+                fig.add_trace(
+                    go.Scatter(
+                        x=marker_x,
+                        y=marker_y,
+                        mode="markers",
+                        name=f"{config} - {label} (all iterations)",
+                        legendgroup=f"{config} - {label}",
+                        showlegend=False,
+                        marker=dict(color=color_map[config], size=5, opacity=0.45),
+                        hovertemplate=(
+                            f"<b>{config} - {label} (one iteration)</b><br>"
+                            "Concurrency: %{x}<br>"
+                            f"{yaxis_title}: %{{y:.4g}}<extra></extra>"
+                        ),
+                    )
+                )
+
+        if any_iteration_markers:
+            title += (
+                "<br><sup>translucent markers: every repeated-sweep iteration; "
+                "the lines carry their mean; point labels: their CV</sup>"
+            )
 
         fig.update_layout(
             title=title,
@@ -786,8 +946,13 @@ def _create_percentiles_plot(
         return None
 
 
-def create_request_latency_percentiles_plot(df: pd.DataFrame, title_context: str = ""):
-    """Create request latency percentiles plot showing P10-P90 and max per concurrency level."""
+def create_request_latency_percentiles_plot(
+    df: pd.DataFrame,
+    title_context: str = "",
+    *,
+    include_max: bool = False,
+):
+    """Create request latency percentiles plot (P10-P90; Max on ``include_max``)."""
     return _create_percentiles_plot(
         df,
         columns={
@@ -801,6 +966,7 @@ def create_request_latency_percentiles_plot(df: pd.DataFrame, title_context: str
         title=f"Request Latency Percentiles vs Concurrency{title_context}"
         "<br><sub>Lower is better</sub>",
         yaxis_title="Request Latency (s)",
+        include_max=include_max,
     )
 
 
@@ -845,6 +1011,50 @@ def _build_line_with_replica_scatter(
         if not hover_col_names:
             return None
         return source_df[hover_col_names].values
+
+    def _error_y_from_samples(x_values, y_values, source_df, y_col_name):
+        """error_y config for a trace, from the repeated-iteration samples.
+
+        The line carries the mean across the repeated-sweep iterations; the
+        bars reach the per-iteration extremes (min–max around the mean).
+        None when no level has at least two sampled iterations — a
+        single-iteration run draws no bars at all. ``source_df`` is the frame
+        the levels are collected from; it can differ from the frame the trace
+        plots (the replica-mean branch plots means of several rows per level).
+        """
+        if "iteration_samples" not in source_df.columns:
+            return None
+
+        samples_by_level: dict[Any, list[float]] = {}
+        for _, row in source_df.iterrows():
+            for value in (row.get("iteration_samples") or {}).get(y_col_name, []):
+                samples_by_level.setdefault(row[x_col], []).append(value)
+
+        above: list[float | None] = []
+        below: list[float | None] = []
+        any_bar = False
+        for x_value, y_value in zip(x_values, y_values, strict=True):
+            spread = samples_by_level.get(x_value, [])
+            if len(spread) >= 2 and y_value is not None:
+                above.append(max(spread) - y_value)
+                below.append(y_value - min(spread))
+                any_bar = True
+            else:
+                above.append(None)
+                below.append(None)
+
+        if not any_bar:
+            return None
+        # black so the bars stay readable against any config color, and do
+        # not read as a series of their own
+        return dict(
+            type="data",
+            symmetric=False,
+            array=above,
+            arrayminus=below,
+            width=4,
+            color="black",
+        )
 
     def _cutoff_scatter(failure_df, *, color, name, legendgroup, hovertemplate):
         """✕ marker at the first rate point with an excessive error ratio."""
@@ -899,6 +1109,7 @@ def _build_line_with_replica_scatter(
 
     fig = go.Figure()
     any_cutoff = False
+    any_spread = False
 
     for cfg in config_order:
         cfg_df = df[df["test_configuration"] == cfg].sort_values(x_col)
@@ -919,6 +1130,9 @@ def _build_line_with_replica_scatter(
                 f"{y_label}: %{{y{y_hover_format}}}"
                 f"{hover_suffix}<extra></extra>"
             )
+            mean_error_y = _error_y_from_samples(mean_df[x_col], mean_df[y_col], cfg_df, y_col)
+            if mean_error_y is not None:
+                any_spread = True
             fig.add_trace(
                 go.Scatter(
                     x=mean_df[x_col],
@@ -933,6 +1147,9 @@ def _build_line_with_replica_scatter(
                     line=dict(color=color, width=2),
                     marker=dict(size=8, symbol="diamond"),
                     customdata=_customdata(mean_df),
+                    # plotly renders error_y=None as an empty ErrorY stub —
+                    # only pass the kwarg when bars are actually drawn
+                    **({"error_y": mean_error_y} if mean_error_y is not None else {}),
                     hovertemplate=mean_hover,
                 )
             )
@@ -999,6 +1216,10 @@ def _build_line_with_replica_scatter(
                 f"{y_label}: %{{y{y_hover_format}}}"
                 f"{hover_suffix}<extra></extra>"
             )
+            # per-iteration min–max bars around the mean, after the cutoff split
+            cfg_error_y = _error_y_from_samples(cfg_df[x_col], cfg_df[y_col], cfg_df, y_col)
+            if cfg_error_y is not None:
+                any_spread = True
             fig.add_trace(
                 go.Scatter(
                     x=cfg_df[x_col],
@@ -1013,6 +1234,7 @@ def _build_line_with_replica_scatter(
                     line=dict(color=color, width=2),
                     marker=dict(size=8),
                     customdata=_customdata(cfg_df),
+                    **({"error_y": cfg_error_y} if cfg_error_y is not None else {}),
                     hovertemplate=cfg_hover,
                 )
             )
@@ -1031,6 +1253,8 @@ def _build_line_with_replica_scatter(
             f"<br><sub>✕ marks the first rate point with >{error_ratio_cutoff:.0%} failed "
             "requests — joined by a dashed line; points beyond it are not shown</sub>"
         )
+    if any_spread:
+        title += "<br><sub>error bars span min–max across the repeated-sweep iterations</sub>"
 
     fig.update_layout(
         title=title,
@@ -1308,8 +1532,13 @@ def create_ttft_analysis_plot(
         return None
 
 
-def create_ttft_percentiles_plot(df: pd.DataFrame, title_context: str = ""):
-    """Create TTFT percentiles plot showing P10-P90 and max per concurrency level."""
+def create_ttft_percentiles_plot(
+    df: pd.DataFrame,
+    title_context: str = "",
+    *,
+    include_max: bool = False,
+):
+    """Create TTFT percentiles plot (P10-P90; Max on ``include_max``)."""
     return _create_percentiles_plot(
         df,
         columns={
@@ -1322,11 +1551,18 @@ def create_ttft_percentiles_plot(df: pd.DataFrame, title_context: str = ""):
         },
         title=f"TTFT Percentiles vs Concurrency{title_context}<br><sub>Lower is better</sub>",
         yaxis_title="TTFT (s)",
+        include_max=include_max,
     )
 
 
-def create_token_throughput_percentiles_plot(df: pd.DataFrame, title_context: str = ""):
-    """Create token throughput percentiles plot showing P10-P90 and max per concurrency level."""
+def create_token_throughput_percentiles_plot(
+    df: pd.DataFrame,
+    title_context: str = "",
+    *,
+    include_max: bool = False,
+    log_scale: bool = False,
+):
+    """Create token throughput percentiles plot (P10-P90; Max and log scale on flags)."""
     return _create_percentiles_plot(
         df,
         columns={
@@ -1340,12 +1576,19 @@ def create_token_throughput_percentiles_plot(df: pd.DataFrame, title_context: st
         title=f"Output Token Throughput Percentiles{title_context}"
         "<br><sub>Per-update rates — higher is better</sub>",
         yaxis_title="Output Tokens per Second",
-        log_y=True,
+        log_y=log_scale,
+        include_max=include_max,
     )
 
 
-def create_rps_percentiles_plot(df: pd.DataFrame, title_context: str = ""):
-    """Create RPS percentiles plot showing P10-P90 and max per concurrency level."""
+def create_rps_percentiles_plot(
+    df: pd.DataFrame,
+    title_context: str = "",
+    *,
+    include_max: bool = False,
+    log_scale: bool = False,
+):
+    """Create RPS percentiles plot (P10-P90; Max and log scale on flags)."""
     return _create_percentiles_plot(
         df,
         columns={
@@ -1359,8 +1602,108 @@ def create_rps_percentiles_plot(df: pd.DataFrame, title_context: str = ""):
         title=f"RPS Percentiles vs Concurrency{title_context}"
         "<br><sub>Per-update rates — higher is better</sub>",
         yaxis_title="Request Rate (req/s)",
-        log_y=True,
+        log_y=log_scale,
+        include_max=include_max,
     )
+
+
+# Rows per side-by-side column group in the percentiles table; more than
+# this wraps into another "Percentile / RPS / CV" group so the table stays
+# readable at the exported PNG height.
+_TABLE_ROWS_PER_GROUP = 25
+
+
+def create_rps_percentiles_cv_table(df: pd.DataFrame, title_context: str = ""):
+    """Table of every RPS percentile per level, with its CV across iterations.
+
+    One row per (concurrency level, percentile): the cumulated mean per-update
+    request rate and the coefficient of variation of the repeated-sweep
+    iterations. Returns None when no level has per-iteration samples —
+    single-iteration runs keep the tab without the table.
+    """
+    try:
+        import plotly.graph_objects as go
+
+        if df.empty or "iteration_samples" not in df.columns:
+            return None
+
+        percentiles = {
+            "P10": "request_rate_p10",
+            "P25": "request_rate_p25",
+            "P50": "request_rate_p50",
+            "P75": "request_rate_p75",
+            "P90": "request_rate_p90",
+        }
+        available = {label: col for label, col in percentiles.items() if col in df.columns}
+        if not available:
+            return None
+
+        config_names = df["test_configuration"].drop_duplicates().tolist()
+        multiple_configs = len(config_names) > 1
+
+        rows: list[tuple[str, str, str]] = []
+        for config in sorted_config_names(config_names):
+            config_df = df[df["test_configuration"] == config].sort_values("intended_concurrency")
+            config_prefix = f"{config} - " if multiple_configs else ""
+            for _, point in config_df.iterrows():
+                level = point["intended_concurrency"]
+                for label, col in available.items():
+                    if col not in config_df.columns or pd.isna(point.get(col)):
+                        continue
+                    values = (point.get("iteration_samples") or {}).get(col, [])
+                    cv = _coefficient_of_variation(values)
+                    rows.append(
+                        (
+                            f"{config_prefix}{label} @ c={level:g}",
+                            f"{point[col]:,.1f}",
+                            f"{cv:.1%}" if cv is not None else "n/a",
+                        )
+                    )
+
+        if not rows:
+            return None
+
+        chunks = [
+            rows[i : i + _TABLE_ROWS_PER_GROUP] for i in range(0, len(rows), _TABLE_ROWS_PER_GROUP)
+        ]
+        tallest = max(len(chunk) for chunk in chunks)
+        columns: list[list[str]] = []
+        for chunk in chunks:
+            padded = chunk + [("", "", "")] * (tallest - len(chunk))
+            columns.append([row[0] for row in padded])
+            columns.append([row[1] for row in padded])
+            columns.append([row[2] for row in padded])
+
+        fig = go.Figure(
+            data=[
+                go.Table(
+                    header=dict(
+                        values=["Percentile", "RPS", "CV"] * len(chunks),
+                        fill_color="#f5f5f5",
+                        align="left",
+                        font={"size": 12},
+                    ),
+                    cells=dict(
+                        values=columns,
+                        align="left",
+                        font={"size": 11},
+                        height=24,
+                    ),
+                )
+            ]
+        )
+        fig.update_layout(
+            title=(
+                "RPS percentiles per level, with each point's CV "
+                f"across the repeated-sweep iterations{title_context}"
+            ),
+            **PLOT_CONFIG,
+        )
+        return fig
+
+    except Exception as e:
+        logger.info(f"Failed to create RPS percentiles CV table: {e}")
+        return None
 
 
 # Wrapper functions for backward compatibility
@@ -1597,7 +1940,11 @@ def _generate_shared_performance_report(
             (
                 "RPS Scaling",
                 functools.partial(create_throughput_scaling_plot, **error_thresholds),
-                [("RPS Percentiles", create_rps_percentiles_plot)],
+                [
+                    ("RPS Percentiles", create_rps_percentiles_plot),
+                    # per-level table with the CV — only when iterations repeated
+                    ("RPS Percentiles Table", create_rps_percentiles_cv_table),
+                ],
             ),
             (
                 "Latency vs Concurrency",

@@ -250,8 +250,8 @@ def test_merge_replica_curves_keep_highest_max() -> None:
     assert merged["output_tokens_per_second_max"] == [30.0]
     # throughput is still summed across replicas
     assert merged["tokens_per_second"] == [250.0]
-    # percentile curves remain averages of per-replica percentiles
-    assert merged["request_rate_p10"] == [4.0]
+    # per-update rate percentile curves merge on the cumulated scale: summed
+    assert merged["request_rate_p10"] == [8.0]
 
 
 @needs_plotly
