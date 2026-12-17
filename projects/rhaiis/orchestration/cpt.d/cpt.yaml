@@ -10,38 +10,6 @@
 __cpt: true
 
 # ──────────────────────────────────────────────
-# vLLM Release — Tier 1 models
-# ──────────────────────────────────────────────
-cpt-vllm-release:
-  __description: "vLLM Release CPT — Tier 1 models across all workload profiles"
-  __engine: vllm
-  rhaiis.engines.vllm.args.enable-prefix-caching: true
-  __models:
-    llama-70b/tp4:
-    llama-70b/tp2:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 2
-    llama-70b-bf16/tp4:
-    llama-70b-bf16/tp2:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 2
-    granite-8b-bf16/tp1:
-    mistral-24b/tp1:
-    mistral-24b-bf16/tp1:
-    qwen25-7b/tp1:
-    qwen25-7b-bf16/tp1:
-  __workloads:
-    - ci-quick
-    - profile1
-    - profile2
-    - profile3
-    - profile4
-  rhaiis.profiler.enabled: true
-  tests.rhaiis.warmup: false
-  tests.rhaiis.run_benchmark: true
-  caliper.postprocess.csv_dashboard.enabled: true
-  tests.rhaiis.slack_notify_always: true
-  rhaiis.agent_analysis.enabled: false
-
-# ──────────────────────────────────────────────
 # RHAIIS 3.6 release regression — H200
 # ──────────────────────────────────────────────
 # cpt-rhaiis-3.6-h200:
