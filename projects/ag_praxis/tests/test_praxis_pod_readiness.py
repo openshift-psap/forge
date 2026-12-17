@@ -11,9 +11,9 @@ import pytest
 import yaml
 
 from projects.ag_praxis.toolbox.multiturn_stack.settings import OWNER
-from projects.ag_praxis.toolbox.prepare_praxis import diagnostics
 from projects.ag_praxis.toolbox.prepare_praxis import main as gateway
 from projects.ag_praxis.toolbox.prepare_praxis import pod_readiness as readiness
+from projects.cluster.toolbox import workloads as diagnostics
 from projects.core.dsl.runtime import TaskExecutionError
 from projects.core.library import env
 
@@ -261,7 +261,7 @@ def test_capture_skips_unowned_resources_and_ignores_invalid_json(tmp_path, monk
         ]
     )
     monkeypatch.setattr(diagnostics, "oc", read)
-    diagnostics.capture_workload(args, "praxis", "praxis")
+    diagnostics.capture_workload(args, "praxis", "praxis", owner=OWNER)
     assert [call.args[:3] for call in read.call_args_list] == [
         ("get", "service", "praxis"),
         ("get", "deployment", "praxis"),

@@ -7,11 +7,14 @@ from pathlib import Path
 
 import yaml
 
-from projects.core.dsl import entrypoint, execute_tasks, retry, task
+from projects.cluster.toolbox.workloads import capture_claim, capture_workload
+from projects.core.dsl import always, entrypoint, execute_tasks, retry, task
 from projects.core.dsl.template import render_template
+from projects.core.dsl.utils import write_yaml
 from projects.core.dsl.utils.k8s import matches_declared_fields, oc, oc_get_json
 
 POSTGRES_PORT = 5432
+DEFAULT_LABELS = {"app.kubernetes.io/managed-by": "forge"}
 
 
 def render(
@@ -32,9 +35,7 @@ def render(
     )
     objects = list(yaml.safe_load_all(text))
     for obj in objects:
-        obj["metadata"].setdefault("labels", {}).update(
-            resource_labels or {"app.kubernetes.io/managed-by": "forge"}
-        )
+        obj["metadata"].setdefault("labels", {}).update(resource_labels or DEFAULT_LABELS)
     return objects
 
 
@@ -137,10 +138,9 @@ def run(
     return execute_tasks(locals())
 
 
-@task
-def inspect_resources(args, ctx):
-    """Check credentials, storage, serving certificate and existing resources before creating anything."""
-    ctx.service, ctx.ca, ctx.deployment = render(
+def _render_sources(args):
+    """Write the three desired resources before inspection, without any live Secret or CA data."""
+    objects = render(
         namespace=args.namespace,
         image=args.image,
         pvc=args.pvc,
@@ -150,7 +150,29 @@ def inspect_resources(args, ctx):
         database=args.database,
         resource_labels=args.resource_labels,
     )
-    for obj in (ctx.service, ctx.ca, ctx.deployment):
+    if [obj["kind"] for obj in objects] != ["Service", "ConfigMap", "Deployment"]:
+        raise ValueError("Unexpected PostgreSQL source manifests")
+    src = args.artifact_dir / "src"
+    paths = (
+        src / "service-postgres.yaml",
+        src / "configmap-ca.yaml",
+        src / "deployment-postgres.yaml",
+    )
+    for path, obj in zip(paths, objects, strict=True):
+        write_yaml(path, obj)
+    return paths
+
+
+def _load(path):
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
+@task
+def inspect_resources(args, ctx):
+    """Check credentials, storage, serving certificate and existing resources before creating anything."""
+    ctx.service_path, ctx.ca_path, ctx.deployment_path = _render_sources(args)
+    service, ca, deployment = map(_load, (ctx.service_path, ctx.ca_path, ctx.deployment_path))
+    for obj in (service, ca, deployment):
         _check(obj, _lookup(obj))
     claim = oc_get_json("pvc", name=args.pvc, namespace=args.namespace)
     if (
@@ -176,8 +198,8 @@ def inspect_resources(args, ctx):
         handled_secretly=True,
     )
     if cert:
-        service = _lookup(ctx.service)
-        uid = service["metadata"]["uid"] if service else None
+        live_service = _lookup(service)
+        uid = live_service["metadata"]["uid"] if live_service else None
         meta = cert["metadata"]
         if not uid or not (
             meta.get("annotations", {}).get("service.beta.openshift.io/originating-service-uid")
@@ -188,25 +210,28 @@ def inspect_resources(args, ctx):
             )
         ):
             raise ValueError("Serving certificate does not belong to Service/postgres")
-    check_consumers(args.namespace, args.pvc, _lookup(ctx.deployment))
+    check_consumers(args.namespace, args.pvc, _lookup(deployment))
 
 
 @task
 def prepare_service(args, ctx):
     """Create or verify the database Service and service CA bundle."""
-    _ensure(ctx.service)
-    _ensure(ctx.ca)
+    ctx.service_uid = _ensure(_load(ctx.service_path))["metadata"]["uid"]
+    _ensure(_load(ctx.ca_path))
 
 
 @task
 def prepare_deployment(args, ctx):
     """Check the volume consumers again immediately before creating the server."""
-    check_consumers(args.namespace, args.pvc, _lookup(ctx.deployment))
-    ctx.deployment_uid = _ensure(ctx.deployment)["metadata"]["uid"]
+    deployment = _load(ctx.deployment_path)
+    check_consumers(args.namespace, args.pvc, _lookup(deployment))
+    ctx.deployment_uid = _ensure(deployment)["metadata"]["uid"]
 
 
 def _progress(args, ctx, *, ready):
-    deployment = _lookup(ctx.deployment)
+    deployment = oc_get_json(
+        "Deployment", name="postgres", namespace=args.namespace, ignore_not_found=True
+    )
     if (
         not deployment
         or deployment["metadata"]["uid"] != ctx.deployment_uid
@@ -269,6 +294,30 @@ def wait_postgres_running(args, ctx):
 def wait_postgres_ready(args, ctx):
     """Allow about five minutes for the running Pod to become Ready."""
     return _progress(args, ctx, ready=True)
+
+
+@always
+@task
+def capture_postgres_state(args, ctx):
+    """Collect the server rollout, including failures in the TLS key init container."""
+    capture_workload(
+        args,
+        "postgres",
+        "postgres",
+        owner=args.resource_labels or DEFAULT_LABELS,
+        expected_uids={
+            "service": getattr(ctx, "service_uid", None),
+            "deployment": getattr(ctx, "deployment_uid", None),
+        },
+        init_container="prepare-server-key",
+    )
+
+
+@always
+@task
+def capture_postgres_storage(args, ctx):
+    """Record only the binding details of the named database claim."""
+    capture_claim(args, "postgres", args.pvc)
 
 
 if __name__ == "__main__":
