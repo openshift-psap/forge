@@ -19,8 +19,8 @@ def agent_calls(monkeypatch):
     """Bypass dependency/config gating and record agent invocations."""
     calls = {"failure_agent": 0, "exception_agent": 0}
 
-    # Lift the LiteMaas EOL hard kill-switch (Refs #565) so the decorator logic
-    # below stays covered while the agents are hard-disabled.
+    # Pin the hard kill-switch off so the decorator logic below stays covered
+    # whatever the shipped value of AGENTS_HARD_DISABLED is.
     monkeypatch.setattr(failure_review, "AGENTS_HARD_DISABLED", False)
     monkeypatch.setattr(failure_review, "_is_agentic_dependencies_available", lambda: True)
     monkeypatch.setattr(
@@ -94,10 +94,11 @@ def test_exception_triggers_agent_and_reraises(agent_calls):
 
 
 def test_hard_disabled_suppresses_agent(monkeypatch):
-    """With the LiteMaas EOL kill-switch at its shipped default, the decorator
-    is a pass-through and never triggers any agent, whatever the config says."""
+    """With the hard kill-switch on, the decorator is a pass-through and never
+    triggers any agent, whatever the config says."""
     calls = {"failure_agent": 0, "exception_agent": 0}
 
+    monkeypatch.setattr(failure_review, "AGENTS_HARD_DISABLED", True)
     monkeypatch.setattr(failure_review, "_is_agentic_dependencies_available", lambda: True)
     monkeypatch.setattr(
         failure_review,
