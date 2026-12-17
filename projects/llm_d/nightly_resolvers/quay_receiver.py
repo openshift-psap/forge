@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import UTC, datetime
 
@@ -10,6 +11,8 @@ import requests
 from projects.core.library import config
 from projects.core.nightly.base_receiver import ImageReceiver, ResolvedImage
 from projects.rhoai.library.deploy import custom_catalog_pull_secret_path
+
+logger = logging.getLogger(__name__)
 
 QUAY = "https://quay.io"
 MANIFEST_TYPES = ", ".join(
@@ -20,6 +23,15 @@ MANIFEST_TYPES = ", ".join(
         "application/vnd.docker.distribution.manifest.v2+json",
     )
 )
+
+
+def _check_response(response: requests.Response, operation: str) -> None:
+    # Registry errors can contain signed URLs. Only log the operation and status.
+    try:
+        response.raise_for_status()
+    except requests.HTTPError:
+        logger.error("Quay %s failed (HTTP %d)", operation, response.status_code)
+        raise
 
 
 def _validate_digest(digest: str) -> str:
@@ -53,7 +65,7 @@ class QuayCatalogReceiver(ImageReceiver):
                 auth=(username, password),
                 timeout=30,
             )
-            token_response.raise_for_status()
+            _check_response(token_response, "authentication")
             session.headers["Authorization"] = f"Bearer {token_response.json()['token']}"
 
             manifest = self._manifest(session, base_url, tag)
@@ -77,7 +89,7 @@ class QuayCatalogReceiver(ImageReceiver):
 
             config_digest = _validate_digest(descriptor["config"]["digest"])
             image_config = session.get(f"{base_url}/blobs/{config_digest}", timeout=30)
-            image_config.raise_for_status()
+            _check_response(image_config, "image configuration download")
             product_version = self._product_version(image_config.json(), version_prefix)
 
         return ResolvedImage(
@@ -95,7 +107,8 @@ class QuayCatalogReceiver(ImageReceiver):
             headers={"Accept": MANIFEST_TYPES},
             timeout=30,
         )
-        response.raise_for_status()
+        operation = "platform manifest" if reference.startswith("sha256:") else "tag manifest"
+        _check_response(response, operation)
         return response
 
     @staticmethod
