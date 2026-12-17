@@ -1089,6 +1089,7 @@ cpt-rhaiis-3.7-mi355x:
       rhaiis.engines.vllm.args.reasoning-parser: qwen3
     qwen3-8-2-4t-mxfp4/tp8:
       rhaiis.deploy.ready_timeout: 4800
+      rhaiis.env_vars.VLLM_ENGINE_READY_TIMEOUT_S: 4800
       rhaiis.engines.vllm.args.reasoning-parser: qwen3
       rhaiis.engines.vllm.args.tool-call-parser: qwen3_coder
       rhaiis.engines.vllm.args.tensor-parallel-size: 8
