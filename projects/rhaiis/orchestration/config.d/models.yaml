@@ -774,4 +774,3 @@ nemotron3-5-lightning-30b-nvfp4:
   hf_model_id: nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4
   vllm_args:
     tensor-parallel-size: 1
-    quantization: modelopt_fp4
