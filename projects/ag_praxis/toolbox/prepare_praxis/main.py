@@ -12,8 +12,8 @@ from projects.ag_praxis.toolbox.multiturn_stack.settings import PRAXIS_SERVICE, 
 from projects.core.dsl import always, entrypoint, execute_tasks, retry, task
 
 from .diagnostics import capture_workload
-from .manifests import render
 from .pod_readiness import deployment_pod_progress
+from .render_manifest import render
 
 
 @entrypoint
