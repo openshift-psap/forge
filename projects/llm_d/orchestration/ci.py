@@ -64,6 +64,9 @@ def init_vaults_for_phase(phase: str):
         extra_mandatory.extend(rhoai_list_mandatory_vaults())
     elif phase == "test":
         extra_mandatory.extend(dashboard_csv.list_vaults())
+    elif phase == "nightly":
+        extra_mandatory.extend(_nightly_catalog_vaults())
+        extra_mandatory.extend(caliper_export_list_vaults())
 
     vault.phase_vault_init(phase, extra_mandatory=(extra_mandatory or None))
 
@@ -107,8 +110,21 @@ def main(ctx, preset):
     init_vaults_for_phase(ctx.invoked_subcommand)
     ensure_mlflow_destination_marker()
 
-    if ctx.invoked_subcommand not in ("export-artifacts", "replot"):
+    if ctx.invoked_subcommand == "export-artifacts":
+        _record_successful_epp_digest()
+
+    if ctx.invoked_subcommand not in ("export-artifacts", "replot", "nightly"):
         ensure_kubeconfig_works()
+
+
+@main.command()
+@click.pass_context
+@ci_lib.safe_ci_entrypoint
+def nightly(ctx) -> None:
+    """Check the configured image source and run the nightly test if needed."""
+    from projects.core.nightly.handler import run as run_nightly
+
+    run_nightly()
 
 
 @main.command()
@@ -228,7 +244,31 @@ def post_cleanup(ctx) -> int:
     return 0
 
 
+def _nightly_catalog_vaults() -> list[str]:
+    if config.project.get_config("nightly.source") != "quay":
+        return []
+    return [config.project.get_config("platform.rhoai.custom_catalog.pull_secret.vault.name")]
+
+
+def _record_successful_epp_digest() -> None:
+    digest = config.project.get_config("nightly.requested_epp_digest")
+    if not digest:
+        return
+
+    # The nightly Gemma job uses forge-test-only. Only its successful test step
+    # should leave a version for the shared MLflow verifier to compare.
+    metadata_dir = env.BASE_ARTIFACT_DIR.parent / "01__test" / "000__ci_metadata"
+    if ci_lib.ExitStatus.load(metadata_dir).is_success:
+        key = "caliper.export.backend.mlflow.config.parameters"
+        parameters = config.project.get_config(key)
+        config.project.set_config(key, {**parameters, "epp_image_digest": digest})
+
+
 def _resolve_spec_defaults(spec: dict) -> None:
+    if spec.get("pipeline") == "nightly":
+        secret_refs = spec.get("secretRefs") or []
+        spec["secretRefs"] = list(dict.fromkeys([*secret_refs, *_nightly_catalog_vaults()]))
+
     if not spec.get("cluster") and not spec.get("clusterless"):
         default_cluster = config.project.get_config("ci_job.llm_d.default_cluster", None)
         if default_cluster:

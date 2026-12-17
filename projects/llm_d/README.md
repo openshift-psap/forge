@@ -113,6 +113,36 @@ and regression analysis can filter them out of real-model series. Tracing, the v
 profiler, and `runtime.kserve.reuse_existing` are not supported on simulator deployments
 and fail fast when enabled.
 
+### RHOAI simulator nightly
+
+Use a clusterless FournosJob with the `nightly` pipeline and the `nightly-status`
+preset:
+
+```yaml
+apiVersion: fournos.dev/v1
+kind: FournosJob
+metadata:
+  generateName: llm-d-rhoai-simulator-nightly-
+spec:
+  pipeline: nightly
+  clusterless: true
+  ttl: 12h
+  executionEngine:
+    forge:
+      project: llm_d
+      args: [nightly-status]
+```
+
+The receiver uses the RHOAI catalog pull vault to resolve `rhoai-3.7-nightly`
+to an immutable digest. It uses the image's version label when available in
+the expected format, or builds a version label from the image creation time
+in UTC. When the digest changes, the nightly job starts `smoke-sim` on
+`kpouget-llmd` with the pinned catalog image.
+
+Both MLflow experiments are in `forge-sandbox`. The child test records
+`rhoai_catalog_digest` in `nightly-rhoai-simulator`, and the parent records the
+check and outcome in `nightly-status`.
+
 ## Burn-in Phase
 
 Before performance benchmarks, a **burn-in phase** runs to prime the KV cache and CUDA kernels.
@@ -124,9 +154,10 @@ Configuration is in [`orchestration/config.d/burnin.yaml`](./orchestration/confi
 |---------|---------|-------------|
 | `burnin.enabled` | `true` | Enable/disable burn-in phase |
 | `burnin.rate` | `200` | Concurrent streams during burn-in |
-| `burnin.max_seconds` | `200` | Duration of burn-in in seconds |
+| `burnin.max_seconds` | `60` | Duration of burn-in in seconds |
 
-Burn-in automatically skips for `smoke` tests (functional checks don't need warming).
+The smoke presets use `psap-inference/smoke` from BenchConf. That workload skips burn-in.
+Other workloads use their BenchConf or inline GuideLLM data for burn-in.
 
 To disable burn-in for a specific run:
 ```text

@@ -1184,32 +1184,25 @@ def run_smoke_request(*, endpoint_url: str) -> dict[str, object]:
     )
 
 
-def _should_run_burnin() -> bool:
-    """Determine if burn-in phase should run based on the burnin config."""
-    burnin_cfg = runtime_config.get_burnin_config()
-    if not burnin_cfg.get("enabled", False):
-        return False
-
-    if profiler_phase.workload_completed():
-        logger.info("Burn-in phase skipped: the profiler phase already drove the model")
-        return False
-
-    return True
-
-
 def _run_burnin_if_enabled(*, endpoint_url: str) -> None:
     """Run burn-in phase if enabled to prime KV cache and CUDA kernels.
 
     Creates a separate GuideLLM job with high concurrency for a short duration
     before the main benchmark to ensure stable, representative results.
     """
-    if not _should_run_burnin():
+    burnin_cfg = runtime_config.get_burnin_config()
+    if not burnin_cfg.get("enabled", False):
         logger.info("Burn-in phase skipped (not enabled)")
         return
 
-    burnin_cfg = runtime_config.get_burnin_config()
-    namespace = runtime_config.get_namespace()
     benchmark = runtime_config.get_benchmark_config()
+    if benchmark is None or not benchmark.get("burnin_enabled", True):
+        logger.info("Burn-in phase skipped: no benchmark or disabled for this workload")
+        return
+
+    if profiler_phase.workload_completed():
+        logger.info("Burn-in phase skipped: the profiler phase already drove the model")
+        return
 
     burnin_rate = burnin_cfg.get("rate", 200)
     burnin_duration = burnin_cfg.get("max_seconds", 60)
@@ -1222,27 +1215,30 @@ def _run_burnin_if_enabled(*, endpoint_url: str) -> None:
     )
 
     burnin_args = []
-
+    burnin_config_path = None
     benchconf_ref = benchmark.get("benchconf")
-    if not benchconf_ref:
-        raise ValueError(
-            "Burn-in is enabled but the benchmark has no 'benchconf' profile. "
-            "Either disable burn-in or add a 'benchconf' entry to the benchmark configuration."
+    if benchconf_ref and benchconf_lib._is_enabled():
+        benchconf_lib.maybe_install_custom_version()
+        source_config = load_yaml(benchconf_lib.resolve_config_path(benchconf_ref))
+
+        try:
+            burnin_data = source_config["spec"]["data"]
+        except (KeyError, TypeError) as exc:
+            raise ValueError(
+                f"Benchconf scenario has no data for burn-in: {benchconf_ref}"
+            ) from exc
+
+        # Keep only the data so the burn-in job does not inherit the benchmark matrix.
+        burnin_config_path = env.ARTIFACT_DIR / "burnin-guidellm-config.yaml"
+        write_yaml(burnin_config_path, {"spec": {"data": burnin_data}})
+        logger.info("Using data from Benchconf scenario %s for burn-in", benchconf_ref)
+    else:
+        workload_args = benchmark.get("args", {})
+        if not workload_args.get("data"):
+            raise ValueError("Burn-in requires a BenchConf scenario or inline GuideLLM data")
+        burnin_args = build_guidellm_args(
+            {"args": {"data": workload_args["data"], "backend": workload_args.get("backend")}}
         )
-    benchconf_lib.maybe_install_custom_version()
-    source_config_path = benchconf_lib.resolve_config_path(benchconf_ref)
-    source_config = load_yaml(source_config_path)
-
-    try:
-        burnin_data = source_config["spec"]["data"]
-    except (KeyError, TypeError) as exc:
-        raise ValueError(f"Benchconf scenario has no data for burn-in: {benchconf_ref}") from exc
-
-    # Keep only the selected scenario's data. The burn-in profile and duration
-    # are set separately below and should not inherit the benchmark matrix.
-    burnin_config_path = env.ARTIFACT_DIR / "burnin-guidellm-config.yaml"
-    write_yaml(burnin_config_path, {"spec": {"data": burnin_data}})
-    logger.info("Using data from Benchconf scenario %s for burn-in", benchconf_ref)
 
     # Set burn-in profile: high concurrency, short duration
     burnin_args.append(f"--profile=kind=concurrent,streams={burnin_rate}")
@@ -1252,22 +1248,18 @@ def _run_burnin_if_enabled(*, endpoint_url: str) -> None:
     # Add tokenizer for the model
     burnin_args.append(f"--tokenizer=kind=huggingface_auto,model={runtime_config.get_model_name()}")
 
-    # Get fs_group from workload config
-    workload = runtime_config.get_workload_config()
-    fs_group = workload.get("fs_group") if workload else None
-
     with env.NextArtifactDir("burnin"):
         run_guidellm_benchmark_command.run(
             endpoint_url=endpoint_url,
             name=job_name_prefix,
-            namespace=namespace,
-            image=benchmark.get("image") if benchmark else None,
+            namespace=runtime_config.get_namespace(),
+            image=benchmark.get("image"),
             timeout=burnin_duration + 300,  # Buffer for pod startup and result collection
-            pvc_size=benchmark.get("pvc_size") if benchmark else "1Gi",
+            pvc_size=benchmark.get("pvc_size"),
             guidellm_args=burnin_args,
             config_path=burnin_config_path,
-            fs_group=fs_group,
-            use_pvc=benchmark.get("use_pvc") if benchmark else False,
+            fs_group=benchmark.get("fs_group"),
+            use_pvc=benchmark.get("use_pvc"),
             skip_from_postprocessing=True,
         )
         logger.info("Burn-in phase completed successfully")
