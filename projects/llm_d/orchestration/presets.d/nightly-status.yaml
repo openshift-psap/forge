@@ -7,3 +7,17 @@ nightly-status:
   caliper.export.backend.mlflow.config.run_naming.single_run: "{prefix}-{outcome}"
   caliper.postprocess.s3.import.enabled: false
   caliper.postprocess.s3.export.enabled: false
+
+nightly-epp-status:
+  nightly.source: ghcr
+  nightly.cluster: janus
+  nightly.pipeline: forge-test-only
+  nightly.preset: gemma-nightly
+  nightly.owner: tosokin
+  nightly.version_key: nightly.requested_epp_digest
+  nightly.child_overrides:
+    caliper.export.backend.mlflow.config.workspace: llm-d-nightly
+  caliper.export.backend.mlflow.config.workspace: llm-d-nightly
+  caliper.export.backend.mlflow.config.experiment: llm-d-nightly-checker
+  caliper.postprocess.s3.import.enabled: false
+  caliper.postprocess.s3.export.enabled: false

@@ -110,6 +110,9 @@ def main(ctx, preset):
     init_vaults_for_phase(ctx.invoked_subcommand)
     ensure_mlflow_destination_marker()
 
+    if ctx.invoked_subcommand == "export-artifacts":
+        _record_successful_epp_digest()
+
     if ctx.invoked_subcommand not in ("export-artifacts", "replot", "nightly"):
         ensure_kubeconfig_works()
 
@@ -118,7 +121,7 @@ def main(ctx, preset):
 @click.pass_context
 @ci_lib.safe_ci_entrypoint
 def nightly(ctx) -> None:
-    """Check for a new RHOAI nightly catalog and run the simulator smoke test."""
+    """Check the configured image source and run the nightly test if needed."""
     from projects.core.nightly.handler import run as run_nightly
 
     run_nightly()
@@ -242,7 +245,23 @@ def post_cleanup(ctx) -> int:
 
 
 def _nightly_catalog_vaults() -> list[str]:
+    if config.project.get_config("nightly.source") != "quay":
+        return []
     return [config.project.get_config("platform.rhoai.custom_catalog.pull_secret.vault.name")]
+
+
+def _record_successful_epp_digest() -> None:
+    digest = config.project.get_config("nightly.requested_epp_digest")
+    if not digest:
+        return
+
+    # The nightly Gemma job uses forge-test-only. Only its successful test step
+    # should leave a version for the shared MLflow verifier to compare.
+    metadata_dir = env.BASE_ARTIFACT_DIR.parent / "01__test" / "000__ci_metadata"
+    if ci_lib.ExitStatus.load(metadata_dir).is_success:
+        key = "caliper.export.backend.mlflow.config.parameters"
+        parameters = config.project.get_config(key)
+        config.project.set_config(key, {**parameters, "epp_image_digest": digest})
 
 
 def _resolve_spec_defaults(spec: dict) -> None:
