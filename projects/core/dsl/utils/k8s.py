@@ -146,6 +146,51 @@ def oc_resource_exists(kind: str, name: str, *, namespace: str | None = None) ->
     return bool(exists.stdout)
 
 
+def oc_deletion_status(kind: str, name: str, *, namespace: str | None = None) -> str | None:
+    """Describe why a resource is not yet deleted; None once it is fully gone.
+
+    Complements ``oc_resource_exists`` for delete-and-wait flows: reports *how*
+    a lingering resource is lingering, so a caller can tell a delete still in
+    progress from one blocked by a controller finalizer.
+
+    Args:
+        kind: Resource kind (e.g., 'maassubscription')
+        name: Resource name
+        namespace: Namespace (optional)
+
+    Returns:
+        None once the resource no longer exists.
+        "still present (no deletion in progress)" when it exists without a
+        deletionTimestamp — typically a delete that never took effect.
+        "deleting since {timestamp} (finalizers: {list})" when the deletion was
+        accepted but the object is blocked — usually a controller finalizer
+        whose cleanup keeps failing, which will not recover by waiting longer.
+    """
+    args = ["get", kind, name]
+    if namespace is not None:
+        args.extend(["-n", namespace])
+    args.extend(
+        [
+            "--ignore-not-found",
+            "-o",
+            'jsonpath={.metadata.deletionTimestamp}{"|"}{.metadata.finalizers[*]}',
+        ]
+    )
+
+    result = oc(*args, check=False)
+    if not result.stdout.strip():
+        return None
+
+    deletion_ts, _, finalizers = result.stdout.strip().partition("|")
+    if not deletion_ts:
+        return "still present (no deletion in progress)"
+
+    finalizer_list = [finalizer for finalizer in finalizers.split() if finalizer]
+    if finalizer_list:
+        return f"deleting since {deletion_ts} (finalizers: {', '.join(finalizer_list)})"
+    return f"deleting since {deletion_ts} (no finalizers left)"
+
+
 def _is_oc_not_found_error(stderr: str | None) -> bool:
     """Check if stderr contains a 'not found' error from oc."""
     if not stderr:

@@ -783,6 +783,7 @@ def _run_workload_benchmark(
                     config_path=config_path,
                     hf_token_secret=benchmark_cfg.get("hf_token_secret", ""),
                     fs_group=benchmark_cfg.get("fs_group"),
+                    keep_full_benchmark_file=benchmark_cfg.get("keep_full_benchmark_file", False),
                 )
             finally:
                 # Record the measured window even when the benchmark fails, so a
@@ -1042,6 +1043,7 @@ def _run_warmup_step(
             guidellm_args=guidellm_args,
             hf_token_secret=benchmark_cfg.get("hf_token_secret", ""),
             fs_group=benchmark_cfg.get("fs_group"),
+            keep_full_benchmark_file=benchmark_cfg.get("keep_full_benchmark_file", False),
         )
         logger.info("Burn-in completed")
     except Exception:
@@ -1109,6 +1111,7 @@ def _run_profiler_step(
                 guidellm_args=guidellm_args,
                 hf_token_secret=benchmark_cfg.get("hf_token_secret", ""),
                 fs_group=benchmark_cfg.get("fs_group"),
+                keep_full_benchmark_file=benchmark_cfg.get("keep_full_benchmark_file", False),
             )
         finally:
             enable_profiler_gate(

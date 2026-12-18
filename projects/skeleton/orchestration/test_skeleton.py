@@ -140,6 +140,9 @@ def skeleton_take_time():
 def do_test():
     logger.info("=== Skeleton Project Test Phase ===")
 
+    if image := config.project.get_config("platform.rhoai.custom_catalog.image", print=False):
+        logger.info("RHOAI catalog image: %s", image)
+
     # Capture test timing
     test_start_time = get_iso_timestamp()
 

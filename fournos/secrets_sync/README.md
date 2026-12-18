@@ -7,17 +7,17 @@ Synchronize Kubernetes secrets with a local YAML file.
 ```bash
 cd fournos/secrets_sync
 
-# Extract secrets from the cluster
-uv run sync_yaml_secrets.py extract
+# Download secrets from the cluster
+uv run sync_yaml_secrets.py download
 
 # Show differences between local file and the cluster
 uv run sync_yaml_secrets.py diff
 
 # Push local file to the cluster
-uv run sync_yaml_secrets.py sync
+uv run sync_yaml_secrets.py upload
 
 # Preview changes without applying
-uv run sync_yaml_secrets.py sync --dry-run
+uv run sync_yaml_secrets.py upload --dry-run
 ```
 
 All commands default to `secrets.yaml` (git-ignored). Use `-n` to target a different namespace (default: `psap-secrets`).
@@ -36,8 +36,8 @@ Top-level keys are entry names (matching FournosJob `secretRefs`). Nested keys a
 
 ## Typical workflow
 
-1. `uv run sync_yaml_secrets.py extract` — pull current secrets
+1. `uv run sync_yaml_secrets.py download` — pull current secrets
 2. Edit `secrets.yaml`
 3. `uv run sync_yaml_secrets.py diff` — review changes
-4. `uv run sync_yaml_secrets.py sync` — push to cluster
+4. `uv run sync_yaml_secrets.py upload` — push to cluster
 5. **Delete `secrets.yaml`** — it contains plain-text secrets

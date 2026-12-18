@@ -6,6 +6,7 @@ Converts orchestration config objects to CLI argument lists for subprocess execu
 from __future__ import annotations
 
 import logging
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -545,10 +546,8 @@ def _format_command_for_script(command: list[str]) -> str:
         return ""
 
     def escape_arg(arg: str) -> str:
-        """Escape shell arguments that need quoting."""
-        if " " in arg or any(c in arg for c in ["$", "`", '"', "'"]):
-            return f'"{arg}"'
-        return arg
+        """Quote an argument so the generated script parses it back as one word."""
+        return shlex.quote(arg)
 
     lines = []
     i = 0

@@ -159,9 +159,12 @@ def download_mlflow_artifacts(
 
 
 def _try_load_mlflow_secrets_from_vault() -> dict | None:
-    """Try to load MLflow secrets from vault using environment variables or defaults.
+    """Try to load MLflow secrets from the MLflow export vault.
 
-    This also initializes all caliper-related vaults for consistency with orchestration runs.
+    The vault name and secret key can be overridden with the
+    PSAP_FORGE_MLFLOW_EXPORT_SECRET_VAULT and PSAP_FORGE_MLFLOW_EXPORT_SECRET_KEY
+    environment variables. This is a standalone process: it never consults the
+    Forge project config.
 
     Returns:
         MLflow secrets dictionary if found, None otherwise
@@ -177,40 +180,8 @@ def _try_load_mlflow_secrets_from_vault() -> dict | None:
     try:
         from projects.core.library import vault as vault_lib
 
-        click.echo("  🏗️  Initializing caliper vault system...")
-
-        # Use the same vault listing functions as orchestration runs
-        try:
-            from projects.core.library.export import (
-                caliper_export_list_optional_vaults,
-                caliper_export_list_vaults,
-            )
-
-            # Get mandatory caliper vaults (S3, MLflow export, etc.)
-            mandatory_vaults = caliper_export_list_vaults()
-            click.echo(f"  📊 Found mandatory vaults: {mandatory_vaults}")
-
-            # Get optional caliper vaults (notifications, etc.)
-            optional_vaults = caliper_export_list_optional_vaults()
-            if optional_vaults:
-                click.echo(f"  📧 Found optional vaults: {optional_vaults}")
-
-            # Always include the specific MLflow vault we need for import
-            if mlflow_vault_name not in mandatory_vaults:
-                mandatory_vaults.append(mlflow_vault_name)
-                click.echo(f"  🔍 Added MLflow import vault: {mlflow_vault_name}")
-
-            # Initialize using the same pattern as orchestration
-            vault_lib.init(mandatory_vaults=mandatory_vaults, optional_vaults=optional_vaults)
-            click.echo(
-                f"  ✅ Initialized {len(mandatory_vaults)} mandatory + {len(optional_vaults)} optional vaults"
-            )
-
-        except Exception as e:
-            # Fallback to just the MLflow vault if vault listing fails
-            click.echo(f"  ⚠️  Vault listing failed: {e}")
-            click.echo(f"  🔍 Using fallback vault: {mlflow_vault_name}")
-            vault_lib.init(vaults=[mlflow_vault_name])
+        click.echo(f"  🔍 Initializing vault: {mlflow_vault_name}")
+        vault_lib.init(vaults=[mlflow_vault_name])
 
         # Now try to get the MLflow secrets specifically
         click.echo(

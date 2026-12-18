@@ -354,33 +354,32 @@ def add_notification_file(
     Returns:
         Path to the created notification file, or None if creation failed
     """
-    metadata_dir = get_ci_metadata_dir_location()
-    notifications_dir = metadata_dir / "notifications"
-    notifications_dir.mkdir(parents=True, exist_ok=True)
-
-    # Find the next available index
-    index = start_index
-    while True:
-        filename = f"{index:03d}__{name}.txt"
-        file_path = notifications_dir / filename
-
-        if not file_path.exists():
-            break
-
-        index += 1
-
-    # Write the notification file
     try:
+        metadata_dir = get_ci_metadata_dir_location()
+        notifications_dir = metadata_dir / "notifications"
+        notifications_dir.mkdir(parents=True, exist_ok=True)
+
+        # Find the next available index
+        index = start_index
+        while True:
+            filename = f"{index:03d}__{name}.txt"
+            file_path = notifications_dir / filename
+
+            if not file_path.exists():
+                break
+
+            index += 1
+
         with open(file_path, "w", encoding="utf-8") as f:
             f.write(message)
 
-        logger.info(f"Created notification file: {file_path}")
-        logger.info(f"{message}")
-        return str(file_path)
-
     except Exception as e:
-        logger.error(f"Failed to create notification file {file_path}: {e}")
+        logger.error("Failed to create notification file for %s: %s", name, e)
         return None
+
+    logger.info(f"Created notification file: {file_path}")
+    logger.info(f"{message}")
+    return str(file_path)
 
 
 def ensure_kubeconfig_works():

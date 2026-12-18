@@ -19,6 +19,9 @@ def agent_calls(monkeypatch):
     """Bypass dependency/config gating and record agent invocations."""
     calls = {"failure_agent": 0, "exception_agent": 0}
 
+    # Pin the hard kill-switch off so the decorator logic below stays covered
+    # whatever the shipped value of AGENTS_HARD_DISABLED is.
+    monkeypatch.setattr(failure_review, "AGENTS_HARD_DISABLED", False)
     monkeypatch.setattr(failure_review, "_is_agentic_dependencies_available", lambda: True)
     monkeypatch.setattr(
         failure_review,
@@ -88,3 +91,42 @@ def test_exception_triggers_agent_and_reraises(agent_calls):
 
     assert agent_calls["failure_agent"] == 0
     assert agent_calls["exception_agent"] == 1
+
+
+def test_hard_disabled_suppresses_agent(monkeypatch):
+    """With the hard kill-switch on, the decorator is a pass-through and never
+    triggers any agent, whatever the config says."""
+    calls = {"failure_agent": 0, "exception_agent": 0}
+
+    monkeypatch.setattr(failure_review, "AGENTS_HARD_DISABLED", True)
+    monkeypatch.setattr(failure_review, "_is_agentic_dependencies_available", lambda: True)
+    monkeypatch.setattr(
+        failure_review,
+        "_get_agentic_config",
+        lambda: SimpleNamespace(agentic_enabled=True, failure_review_enabled=True),
+    )
+    monkeypatch.setattr(
+        failure_review,
+        "_run_agent_and_log_results",
+        lambda: calls.__setitem__("failure_agent", calls["failure_agent"] + 1),
+    )
+    monkeypatch.setattr(
+        failure_review,
+        "_try_run_agent_on_exception",
+        lambda e: calls.__setitem__("exception_agent", calls["exception_agent"] + 1),
+    )
+
+    @failure_review.agent_review_on_failure
+    def failing_phase():
+        return 1
+
+    @failure_review.agent_review_on_failure
+    def crashing_phase():
+        raise RuntimeError("phase crashed")
+
+    assert failing_phase() == 1
+    assert calls["failure_agent"] == 0
+
+    with pytest.raises(RuntimeError, match="phase crashed"):
+        crashing_phase()
+    assert calls["exception_agent"] == 0

@@ -270,12 +270,26 @@ def _as_bool(value):
 
 # GOOD: Trust YAML types
 replicas = config.project.get_config("runtime.replicas")
+
+
+# BAD: Default value hides a missing key, print=False hides what the run used
+forge_pull_sha = config.project.get_config(
+    "nightly.fjob.env.PULL_PULL_SHA", None, print=False, warn=False
+)
+
+
+# GOOD: Placeholder declared in project YAML (`PULL_PULL_SHA: null` under
+# `fjob.env`), fetch is logged
+forge_pull_sha = config.project.get_config("nightly.fjob.env.PULL_PULL_SHA")
 ```
 
 If a config value has the wrong type, fix the YAML — not the code.
 
 - Keep external identifiers such as repositories, images, and sources in project YAML so jobs can override them through `configOverrides`.
 - Read typed settings through `config.project.get_config()`. Let missing required keys raise an error, avoid overlay classes that repeat YAML defaults, and declare config dependencies with `@requires` where supported.
+- **Do not pass default values to `get_config()`.** More often than not, a default silently masks a missing key. If a setting is genuinely optional, declare a placeholder in the project YAML (`key: null`, `key: {}`) so the key always exists, the optionality is visible in the config, and the fetch is logged. Optional-ness belongs in the YAML, not in Python signatures.
+- **Log single-value fetches.** Never pass `print=False` when fetching a single value: the `get_config: <path> --> <value>` log line is the traceability record of what the run actually used. `print=False` is reserved for secrets (`handled_secretly=True`) and framework-internal reference resolution.
+- **Shared config sections use `__defaults`.** A `config.d/` chunk can inherit a component-owned base file: `__defaults: <path relative to FORGE_HOME>` (e.g. `projects/core/nightly/base_config.yaml`); the chunk then defines only the keys it needs to update. A defaults file declaring `__extra_keys_allowed: false` at its top level closes its schema: chunks may only set declared keys (typos fail at config load), `null` placeholders accept any type and mark free-form values, and a nested `__extra_keys_allowed: true` re-opens a subtree.
 - Move large blocks of static text, SQL, or mappings out of Python and into YAML.
 
 ## Don't Duplicate Framework Behavior
@@ -340,15 +354,40 @@ nowhere to record follow-ups.
 4. **One issue per PR.** If a change spans multiple issues, link each one with `Refs`,
    or split the PR so each maps to a single issue.
 
+### Ready to merge
+
+Every PR carries a `Ready to merge` checklist item in its description. The author ticks
+the box to confirm the PR can be merged by a bot when ready; until then a `ready-to-merge`
+commit status stays `pending`.
+
+**AI agents must NEVER tick this box.** It is the human author's explicit confirmation
+that a bot may merge the PR: an agent ticking it would void the very safeguard it
+exists for.
+
 ### Enforcement
 
 The `Require tracking issue` GitHub Actions workflow checks the PR body on open, edit, and
 synchronize, and posts a `tracking-issue` commit status: `pending` while no issue is
 referenced, `success` once one is. It accepts GitHub issue references
-(`Fixes #NNN`, `Refs #NNN`, issue URLs), Jira keys for the PSAP, RHAIRFE, and INFERENG
-projects, and Jira browse URLs for any project (string match only; Jira issues are private
-and are not resolved). It applies to every PR regardless of the tool or agent used. Once the
-check is required by branch protection, a PR without an issue reference cannot merge.
+(`Fixes #NNN`, `Refs #NNN`, `Fix: #NNN`, issue URLs), Jira keys for the PSAP, RHAIRFE, and
+INFERENG projects, and Jira browse URLs for any project (string match only; Jira issues
+are private and are not resolved).
+
+When no valid reference — and no explicit skip — is present, the workflow appends
+`Fix: TICKET-MISSING` to the PR description. The author replaces it with the real
+reference, and the workflow removes the placeholder automatically once a reference (or an
+explicit skip) is present. Never leave the placeholder in a PR that is ready for review.
+
+An explicit `Fix: SKIP` (case-insensitive: `SKIP`/`SKIPPED`) is accepted when a change
+genuinely does not need a tracking issue (e.g. a typo fix). Do not use a skip to dodge
+creating an issue that should exist.
+
+The workflow also appends the `Ready to merge` checklist item when missing and posts a
+`ready-to-merge` commit status, `pending` until the author ticks the box.
+
+It applies to every PR regardless of the tool or agent used. Once the
+checks are required by branch protection, a PR without an issue reference (or an explicit
+skip) or with an unticked box cannot merge.
 
 ### Forbidden
 
@@ -370,6 +409,9 @@ Fixes #412
 
 # GOOD: Jira tracking issue key
 PSAP-123
+
+# GOOD: change that genuinely needs no tracking issue
+Fix: SKIP
 ```
 
 ## GitHub Interaction Rules
@@ -397,6 +439,8 @@ When creating or posting any content to GitHub (issues, PR descriptions, comment
    This includes:
    - Do not resolve review comments.
    - Do not close, merge, or approve PRs.
+   - Do not tick the `Ready to merge` checkbox in a PR description — that is the
+     author's explicit confirmation that a bot may merge the PR.
    - Do not trigger CI tests (e.g., `/test fournos ...` or any `/test` directive).
    - Do not add labels, change assignees, or modify PR metadata.
    Agents are read-and-comment only — all state changes must be performed by the user.

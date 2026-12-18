@@ -1,0 +1,39 @@
+# Default `nightly` configuration section, shared by every project.
+#
+# Projects load it with a `config.d/nightly.yaml` chunk declaring
+# `__defaults: projects/core/nightly/base_config.yaml`, then define only the
+# keys they need to update — everything else is inherited from this file.
+#
+# The section schema below is closed: chunks may only set the keys declared
+# here (a typo fails at config load instead of silently no-op'ing). `null`
+# marks a free-form placeholder that each project fills; the mappings declared
+# here only accept their own keys, at every depth.
+__extra_keys_allowed: false
+
+# Nightly source bundle selection
+# (see projects/core/nightly/handler.py for their consumption).
+source: null
+sources: null
+
+# Configuration of the child Forge test run.
+forge:
+  # Arguments passed to the child run (typically the preset name). null = none.
+  args: null
+  # configOverrides applied to the child run, on top of the resolved image's.
+  configOverrides: null
+  # Override key receiving the resolved image version in the child config.
+  version_key: null
+
+# Configuration of the FournosJob wrapping the child run.
+fjob:
+  # null = run the child job without a target cluster (clusterless mode).
+  cluster: null
+  pipeline: forge-full
+  owner: ashtarkb
+  # Env keys passed to the child FournosJob, in precedence order — the first
+  # key with a value wins, and a configured value (set here or by a project
+  # chunk) beats the value inherited from the parent job's environment.
+  # null marks a key to inherit.
+  env:
+    PULL_PULL_SHA: null
+    PULL_NUMBER: null

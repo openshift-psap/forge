@@ -18,6 +18,10 @@ logger = logging.getLogger(__name__)
 FJOB_FORGE_ENGINE_NAME = "forge"
 
 
+class MissingClusterAssignmentError(ValueError):
+    """FournosJob execution requires an assigned cluster."""
+
+
 def check_fjob_resolver_error():
     """Fetch the FournosJob from the cluster and fail if a resolver error is set."""
 
@@ -185,7 +189,8 @@ def transform_fournos_config_to_variable_overrides(fjob: dict) -> dict:
         - spec.executionEngine.forge.configOverrides entries are flattened directly
         - spec.exclusive -> ci_job.exclusive
         - spec.hardware -> ci_job.hardware
-        - spec.cluster -> ci_job.cluster
+        - status.cluster after admission -> ci_job.cluster
+        - spec.cluster before admission for a pinned or primary-cluster job -> ci_job.cluster
         - spec.owner -> ci_job.owner
         - spec.displayName -> ci_job.display_name
     """
@@ -222,8 +227,22 @@ def transform_fournos_config_to_variable_overrides(fjob: dict) -> dict:
     if "hardware" in fjob_spec:
         variable_overrides["ci_job.hardware"] = fjob_spec["hardware"]
 
-    if "cluster" in fjob_spec:
+    status = fjob.get("status") or {}
+    phase = status.get("phase")
+    assigned_cluster = status.get("cluster")
+    if fjob_spec.get("clusterless") or assigned_cluster == "[clusterless]":
+        variable_overrides.pop("ci_job.cluster", None)
+    elif assigned_cluster:
+        variable_overrides["ci_job.cluster"] = assigned_cluster
+    elif phase in {"Admitted", "Running", "Stopping", "Succeeded"}:
+        raise MissingClusterAssignmentError(
+            f"FournosJob {metadata.get('name', '<unknown>')!r} has no assigned cluster "
+            f"(status.cluster is missing in phase {phase})."
+        )
+    elif fjob_spec.get("cluster"):
         variable_overrides["ci_job.cluster"] = fjob_spec["cluster"]
+    elif fjob_spec.get("clusterPool"):
+        variable_overrides.pop("ci_job.cluster", None)
 
     if "displayName" in fjob_spec:
         variable_overrides["ci_job.display_name"] = fjob_spec["displayName"]
@@ -372,8 +391,13 @@ def process_forge_config(fjob_spec, metadata_dir, fjob):
     logger.info("Processing FOURNOS fjob to variable_overrides format")
     logger.debug(f"Full fjob content: {fjob}")
 
-    # Transform full fjob to variable_overrides format
-    variable_overrides = transform_fournos_config_to_variable_overrides(fjob)
+    try:
+        variable_overrides = transform_fournos_config_to_variable_overrides(fjob)
+    except MissingClusterAssignmentError as exc:
+        from projects.core.library import ci
+
+        ci.add_notification_file("FOURNOS_CLUSTER_ASSIGNMENT_MISSING", str(exc))
+        raise
 
     output_file = metadata_dir / "variable_overrides.yaml"
     with open(output_file, "w") as f:
@@ -407,12 +431,6 @@ def load_fjob_yaml(fjob_yaml_path):
         if not fjob:
             logger.warning(f"Empty or invalid FournosJob YAML: {fjob_yaml_path}")
             return None, None
-
-        # Remove status if present
-        try:
-            del fjob["status"]
-        except KeyError:
-            pass  # ignore
 
         logger.info(f"Loaded FournosJob YAML from {fjob_yaml_path}")
 

@@ -1,0 +1,32 @@
+# Recurring FournosJob running the skeleton nightly-status check.
+#
+# `spec.schedule` makes this CR a recurring template: the fournos operator
+# keeps it in Recurring phase and creates a child FournosJob on every cron
+# tick. The template itself never runs a pipeline.
+#
+# Each child job runs the `nightly` pipeline (core nightly handler) with the
+# `nightly-status` preset: it resolves the latest
+# quay.io/rhoai/rhoai-fbc-fragment:rhoai-3.7-nightly digest, compares it
+# against the last tested version in the `nightly-rhoai-skeleton` MLflow
+# experiment, and — when a new version is detected — creates a clusterless
+# forge-full child FournosJob running the skeleton test against it.
+#
+# No `spec.env` is set, so every run uses the code baked into the current
+# forge-core image. `spec.secretRefs` is filled in by the resolve step from
+# the project configuration.
+apiVersion: fournos.dev/v1
+kind: FournosJob
+metadata:
+  name: skeleton-nightly-status
+spec:
+  schedule: "0 3 * * *" # every day at 03:00 UTC
+  owner: kpouget
+  displayName: skeleton nightly-status
+  clusterless: true
+  exclusive: false
+  pipeline: nightly
+  executionEngine:
+    forge:
+      project: skeleton
+      args:
+        - nightly-status

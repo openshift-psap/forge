@@ -6,7 +6,7 @@ one with a corresponding container image tag (sha-<commit>).
 
 No authentication needed for public packages (anonymous token).
 
-Configuration (in config.yaml under nightly.sources.ghcr):
+Configuration (in config.d/nightly.yaml under nightly.sources.ghcr.receiver):
   repo:  GitHub repo in "owner/name" format (e.g. "Kuadrant/mcp-gateway")
   image: GHCR image path without registry (e.g. "kuadrant/mcp-gateway")
 """
@@ -32,12 +32,10 @@ class GHCRReceiver(ImageReceiver):
 
     NAME = "ghcr"
 
-    def __init__(self):
-        from projects.core.library import config
-
-        source_cfg = config.project.get_config("nightly.sources.ghcr")
-        self.repo = source_cfg["repo"]
-        self.image = source_cfg["image"]
+    def __init__(self, receiver_cfg: dict):
+        super().__init__(receiver_cfg)
+        self.repo = receiver_cfg["repo"]
+        self.image = receiver_cfg["image"]
 
         self._commits_url = f"https://api.github.com/repos/{self.repo}/commits?per_page=20"
         self._token_url = (
@@ -46,22 +44,22 @@ class GHCRReceiver(ImageReceiver):
         self._manifest_url = f"https://ghcr.io/v2/{self.image}/manifests/"
 
     def get_latest_version(self) -> str:
-        last_error = None
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
                 return self._fetch_version()
-            except urllib.error.URLError as e:
-                last_error = e
+            except urllib.error.URLError as exc:
                 if attempt < MAX_ATTEMPTS:
                     logger.warning(
-                        "GHCR attempt %d/%d failed: %s. Retrying in %ds...",
+                        "GHCR attempt %d/%d failed (%s). Retrying in %ds...",
                         attempt,
                         MAX_ATTEMPTS,
-                        e,
+                        type(exc).__name__,
                         RETRY_DELAY_SECONDS,
                     )
                     time.sleep(RETRY_DELAY_SECONDS)
-        raise RuntimeError(f"GHCR receiver failed after {MAX_ATTEMPTS} attempts") from last_error
+        raise RuntimeError(
+            f"GHCR receiver failed after {MAX_ATTEMPTS} attempts; error details were redacted"
+        ) from None
 
     def _fetch_version(self) -> str:
         token = self._get_ghcr_token()
