@@ -7,6 +7,8 @@ and other analysis data that can be used across different agentic workflows.
 
 import re
 
+PROGNOSIS_VERDICTS = ("permanent", "flake", "indeterminate")
+
 
 def extract_structured_analysis(analysis_text: str) -> dict:
     """
@@ -59,3 +61,37 @@ def extract_structured_analysis(analysis_text: str) -> dict:
                 break
 
     return extracted
+
+
+def extract_prognosis(analysis_text: str) -> dict:
+    """
+    Extract the failure prognosis from a query_prognosis LLM response.
+
+    The query asks for a strict format:
+
+        VERDICT: permanent | flake | indeterminate
+        JUSTIFICATION: <one or two sentences>
+
+    Args:
+        analysis_text: Raw LLM response of the prognosis query
+
+    Returns:
+        Dictionary with:
+        - "verdict": one of PROGNOSIS_VERDICTS, or "" when the response does
+          not follow the expected format (the caller then skips the verdict)
+        - "justification": the evidence cited for the verdict
+    """
+    verdict_match = re.search(r"VERDICT:\s*(\w+)", analysis_text, re.IGNORECASE)
+    justification_match = re.search(
+        r"JUSTIFICATION:\s*(.+?)\s*\Z", analysis_text, re.DOTALL | re.IGNORECASE
+    )
+
+    verdict = verdict_match.group(1).lower() if verdict_match else ""
+    if verdict not in PROGNOSIS_VERDICTS:
+        verdict = ""
+
+    justification = ""
+    if justification_match:
+        justification = re.sub(r"\s+", " ", justification_match.group(1)).strip()
+
+    return {"verdict": verdict, "justification": justification}
