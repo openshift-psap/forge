@@ -136,9 +136,23 @@ def reset(namespace: str, database: str = "mlflow") -> None:
         ("I/O", "SELECT pg_stat_reset_shared('io');"),
     ):
         result = oc(
-            "exec", "-n", namespace, "deployment/postgresql", "--", "psql", "-X",
-            "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", database,
-            "-c", statement, check=False, log_stdout=False,
+            "exec",
+            "-n",
+            namespace,
+            "deployment/postgresql",
+            "--",
+            "psql",
+            "-X",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-U",
+            "postgres",
+            "-d",
+            database,
+            "-c",
+            statement,
+            check=False,
+            log_stdout=False,
         )
         if result.returncode != 0:
             raise RuntimeError(f"Could not reset PostgreSQL {label} counters: {result.stderr}")
@@ -154,9 +168,24 @@ def capture(namespace: str, output_dir: Path, database: str = "mlflow") -> None:
     failures = []
     for filename, statement in _QUERIES.items():
         result = oc(
-            "exec", "-n", namespace, "deployment/postgresql", "--", "psql", "-X",
-            "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", database,
-            "-c", statement, check=False, log_stdout=False, stdout_dest=pg_dir / filename,
+            "exec",
+            "-n",
+            namespace,
+            "deployment/postgresql",
+            "--",
+            "psql",
+            "-X",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-U",
+            "postgres",
+            "-d",
+            database,
+            "-c",
+            statement,
+            check=False,
+            log_stdout=False,
+            stdout_dest=pg_dir / filename,
         )
         if result.returncode != 0:
             (pg_dir / f"{filename}.stderr.txt").write_text(result.stderr, encoding="utf-8")
@@ -164,9 +193,25 @@ def capture(namespace: str, output_dir: Path, database: str = "mlflow") -> None:
 
     script = Path(__file__).with_name("pg_explain_analyze.sql").read_text(encoding="utf-8")
     result = oc(
-        "exec", "-i", "-n", namespace, "deployment/postgresql", "--", "psql", "-X",
-        "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", database, "-f", "-",
-        input_text=script, check=False, log_stdout=False,
+        "exec",
+        "-i",
+        "-n",
+        namespace,
+        "deployment/postgresql",
+        "--",
+        "psql",
+        "-X",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-U",
+        "postgres",
+        "-d",
+        database,
+        "-f",
+        "-",
+        input_text=script,
+        check=False,
+        log_stdout=False,
         stdout_dest=pg_dir / "pg_explain_analyze.txt",
     )
     if result.returncode != 0:

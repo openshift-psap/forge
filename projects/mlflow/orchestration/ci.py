@@ -121,12 +121,16 @@ main.add_command(
         spec_resolver_func=_validate_pipeline_spec,
     )
 )
-_shared_ci_commands = CIApp(
-    project_name="mlflow",
-    description="Shared FORGE commands",
-    config_dir=Path(__file__).parent,
-    phases={},
-).build().commands
+_shared_ci_commands = (
+    CIApp(
+        project_name="mlflow",
+        description="Shared FORGE commands",
+        config_dir=Path(__file__).parent,
+        phases={},
+    )
+    .build()
+    .commands
+)
 for _command_name in sorted(IBM_CLOUD_LIFECYCLE_PHASES):
     main.add_command(_shared_ci_commands[_command_name])
 

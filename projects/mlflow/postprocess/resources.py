@@ -80,17 +80,15 @@ def utilization_table(rows, labels):
         ("Spans per CPU-second", "spans_per_cpu_second"),
         ("MLflow OTLP p95 · ms", "mlflow_otlp_p95_peak"),
     )
-    available = [
-        (title, key)
-        for title, key in columns
-        if any(key in row for row in rows)
-    ]
+    available = [(title, key) for title, key in columns if any(key in row for row in rows)]
     if not available:
         return "<p>Resource utilization samples are unavailable for these runs.</p>"
     body = "".join(
         "<tr>"
         + f"<td>{escape(label)}</td>"
-        + "".join(f"<td>{row[key]:,.2f}</td>" if key in row else "<td>—</td>" for _, key in available)
+        + "".join(
+            f"<td>{row[key]:,.2f}</td>" if key in row else "<td>—</td>" for _, key in available
+        )
         + "</tr>"
         for label, row in zip(labels, rows, strict=True)
     )
@@ -196,9 +194,7 @@ def postgresql_details(rows, labels):
             continue
         groups = []
         for filename, title in details.items():
-            content = next(
-                (item["content"] for item in captures if item["name"] == filename), None
-            )
+            content = next((item["content"] for item in captures if item["name"] == filename), None)
             if not content:
                 continue
             clipped = len(content) > 30000
@@ -216,16 +212,14 @@ def postgresql_details(rows, labels):
         if groups:
             sections.append(
                 f'<details class="pg-cell" data-search="{escape(label.lower(), quote=True)}">'
-                f"<summary>{escape(label)}</summary>"
-                + "".join(groups)
-                + "</details>"
+                f"<summary>{escape(label)}</summary>" + "".join(groups) + "</details>"
             )
     if not sections:
         return ""
     return (
         '<div class="metric-section pg-query-diagnostics" id="pg-query-diagnostics">'
-        '<h2>PostgreSQL query diagnostics</h2>'
-        '<p>Captured after replay. Filter by capture name or captured content; matching captures open automatically.</p>'
+        "<h2>PostgreSQL query diagnostics</h2>"
+        "<p>Captured after replay. Filter by capture name or captured content; matching captures open automatically.</p>"
         '<label class="pg-filter">Filter query snapshots '
         '<input type="search" class="pg-query-filter" placeholder="e.g. lock, table name, WAL, SELECT" '
         'aria-label="Filter PostgreSQL query snapshots"></label>'
@@ -254,8 +248,7 @@ def postgresql_details(rows, labels):
         "empty.hidden = count !== 0;"
         "}; input.addEventListener('input', update); update();"
         "})();"
-        "</script>"
-        + "</div>"
+        "</script>" + "</div>"
     )
 
 
@@ -329,9 +322,7 @@ def _time_series_section(rows, labels, metrics, heading, description, group_map=
             searchable = escape(f"{category} {title}".lower(), quote=True)
             pg_groups.setdefault(category, []).append(
                 f'<article class="plot-card pg-chart" data-search="{searchable}">'
-                f"<h3>{escape(title)}</h3>"
-                + plot
-                + "</article>"
+                f"<h3>{escape(title)}</h3>" + plot + "</article>"
             )
         else:
             card = f'<article class="plot-card"><h3>{escape(title)}</h3>{plot}</article>'
@@ -413,9 +404,7 @@ def _time_series_section(rows, labels, metrics, heading, description, group_map=
         )
         return (
             '<div class="metric-section" id="replay-timeline">'
-            f"<h2>{escape(heading)}</h2><p>{escape(description)}</p>"
-            + groups_html
-            + "</div>"
+            f"<h2>{escape(heading)}</h2><p>{escape(description)}</p>" + groups_html + "</div>"
         )
 
     if not cards:
@@ -423,7 +412,5 @@ def _time_series_section(rows, labels, metrics, heading, description, group_map=
 
     return (
         f'<div class="metric-section"><h2>{escape(heading)}</h2>'
-        f"<p>{escape(description)}</p><div class=\"plot-grid\">"
-        + "".join(cards)
-        + "</div></div>"
+        f'<p>{escape(description)}</p><div class="plot-grid">' + "".join(cards) + "</div></div>"
     )

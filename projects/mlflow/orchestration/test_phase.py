@@ -67,9 +67,7 @@ def run_current(_cfg):
     if not _cfg.replay:
         return run(_cfg)
     source = getattr(_cfg, "source", None) or "exgentic"
-    labels = {
-        key: getattr(_cfg, key) for key in ("mode", "agents", "replicas", "workers")
-    }
+    labels = {key: getattr(_cfg, key) for key in ("mode", "agents", "replicas", "workers")}
     labels["source"] = source
     name = "mlflow-replay_{mode}_agents-{agents}_replicas-{replicas}_workers-{workers}".format(
         **labels

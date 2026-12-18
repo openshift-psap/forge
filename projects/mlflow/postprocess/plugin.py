@@ -255,7 +255,7 @@ class ReplayPlugin(PostProcessingPlugin):
         )
         run_context = "".join(
             f'<div class="context-chip"><span>{escape(title)}</span>'
-            f'<strong>{escape(distinct_label(key))}</strong></div>'
+            f"<strong>{escape(distinct_label(key))}</strong></div>"
             for key, title in (
                 ("source", "Dataset"),
                 ("workers", "Workers"),
@@ -265,7 +265,7 @@ class ReplayPlugin(PostProcessingPlugin):
         overview_context = (
             '<section class="overview-context" aria-label="Build and run configuration">'
             '<div class="context-heading">Build and run configuration</div>'
-            f"{image_context}<div class=\"context-facts\">{run_context}</div></section>"
+            f'{image_context}<div class="context-facts">{run_context}</div></section>'
         )
 
         candidate_label_keys = list(dict.fromkeys([*legend_keys, *label_keys]))
@@ -283,8 +283,7 @@ class ReplayPlugin(PostProcessingPlugin):
                 if key in rows[0] and key not in ("mode", "image", "image_id")
             ]
         run_labels = [
-            " · ".join(f"{key}={row.get(key, '—')}" for key in varying_keys)
-            or f"Run {index + 1}"
+            " · ".join(f"{key}={row.get(key, '—')}" for key in varying_keys) or f"Run {index + 1}"
             for index, row in enumerate(rows)
         ]
         chart_labels = run_labels
@@ -348,9 +347,7 @@ class ReplayPlugin(PostProcessingPlugin):
             fig.update_yaxes(autorange="reversed", automargin=True, tickfont={"size": 11})
             matrix_plots.append(
                 f'<article class="plot-card"><h3>{escape(title)}</h3>'
-                + fig.to_html(
-                    include_plotlyjs=False, full_html=False, config={"responsive": True}
-                )
+                + fig.to_html(include_plotlyjs=False, full_html=False, config={"responsive": True})
                 + "</article>"
             )
 
@@ -361,17 +358,15 @@ class ReplayPlugin(PostProcessingPlugin):
         postgresql_name = f"{report_stem}_postgresql.html"
         matrix_comparison = (
             '<div class="metric-section" id="matrix-comparison"><h2>Matrix comparison</h2>'
-            '<p>Each metric has its own chart and legend. Bars compare configurations; hover for the full configuration and exact value.</p>'
-            '<div class="plot-grid matrix-grid">'
-            + "".join(matrix_plots)
-            + "</div></div>"
+            "<p>Each metric has its own chart and legend. Bars compare configurations; hover for the full configuration and exact value.</p>"
+            '<div class="plot-grid matrix-grid">' + "".join(matrix_plots) + "</div></div>"
         )
 
         ratio_html = _render_scaling_comparison(rows, labels, label_keys)
 
         summary = (
             '<div class="metric-section" id="overview"><h2>Matrix results</h2>'
-            '<p>Delivery is grouped by concurrent agent count. Throughput and errors summarize the full matrix.</p>'
+            "<p>Delivery is grouped by concurrent agent count. Throughput and errors summarize the full matrix.</p>"
             f'<div class="cards">{card_html}</div>'
             '<h3 class="subsection-title">Delivery by agent count</h3>'
             f'<div class="agent-results">{"".join(agent_result_cards)}</div></div>'
@@ -578,7 +573,5 @@ def _render_scaling_comparison(rows, labels, label_keys):
     return (
         '<div class="metric-section" id="agent-scaling"><h2>Agent scaling</h2>'
         "<p>The dashed line shows ideal linear scaling from the lowest agent count. The solid line shows measured Collector export throughput.</p>"
-        '<div class="plot-grid scaling-grid">'
-        + "".join(plots)
-        + "</div></div>"
+        '<div class="plot-grid scaling-grid">' + "".join(plots) + "</div></div>"
     )
