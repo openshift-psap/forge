@@ -287,3 +287,103 @@ def test_trace_capture_refuses_reused_deployments(monkeypatch, tmp_path):
         test_phase._start_trace_capture(
             "llm-d-simple-tp1-x1", manifest_path=manifest, reuse_deployment=True
         )
+
+
+def test_duplicate_benchmark_entries_never_share_without_opt_in(monkeypatch):
+    """runtime.benchmark_key: [short, short] lists the same entry twice: the
+    occurrence must be part of the key, so repeated measurements do not
+    silently share a deployment while sharing is disabled."""
+    _init_project_config()
+    run_specs = [
+        _run_spec("openai/gpt-oss-120b", "simple-tp1-x1", "short"),
+        _run_spec("openai/gpt-oss-120b", "simple-tp1-x1", "short"),
+    ]
+    calls = _capture_do_test_calls(monkeypatch, run_specs)
+
+    assert run_all_tests() == 0
+
+    assert all(call == {"reuse_deployment": False, "keep_deployment": False} for call in calls)
+
+
+def test_unresolvable_benchmark_does_not_block_other_entries(monkeypatch):
+    """The key prepass resolves each benchmark's deployment overrides: a
+    benchmark that cannot resolve must not raise in the prepass (blocking
+    the valid entries) — it gets a unique key and its own do_test reports
+    the failure."""
+    _init_project_config()
+    _enable_sharing()
+    run_specs = [
+        _run_spec("openai/gpt-oss-120b", "simple-tp1-x1", "profile1"),
+        _run_spec("openai/gpt-oss-120b", "simple-tp1-x1", "profile4"),
+    ]
+    calls = _capture_do_test_calls(monkeypatch, run_specs)
+
+    def unresolvable_overrides():
+        raise KeyError("workloads.benchmarks.missing-entry")
+
+    monkeypatch.setattr(
+        runtime_config, "get_benchmark_deployment_overrides", unresolvable_overrides
+    )
+
+    assert run_all_tests() == 0
+    assert len(calls) == 2
+
+    # Unresolvable entries must not share (nor hold a deployment for others).
+    assert all(call == {"reuse_deployment": False, "keep_deployment": False} for call in calls)
+
+
+def test_failed_predecessor_disables_reuse_for_the_next_spec(monkeypatch):
+    """A failed spec did not complete the shared setup (UWM/DCGM validation,
+    start-of-run cleanup): the next spec with the same deployment key must
+    run its own full setup instead of skipping it against a deployment that
+    may not exist."""
+    _init_project_config()
+    _enable_sharing()
+    run_specs = [
+        _run_spec("openai/gpt-oss-120b", "simple-tp1-x1", "profile1"),
+        _run_spec("openai/gpt-oss-120b", "simple-tp1-x1", "profile4"),
+    ]
+    calls = _capture_do_test_calls(monkeypatch, run_specs)
+
+    exit_codes = iter([1, 0])
+
+    def failing_then_ok(**kwargs):
+        calls.append(kwargs)
+        return next(exit_codes)
+
+    monkeypatch.setattr(test_phase, "do_test", failing_then_ok)
+
+    assert run_all_tests() == 1
+
+    # The first spec keeps the deployment (a later spec shares its key)...
+    assert calls[0] == {"reuse_deployment": False, "keep_deployment": True}
+    # ...but since it failed, the second spec must not reuse: full setup.
+    assert calls[1] == {"reuse_deployment": False, "keep_deployment": False}
+
+
+def test_reuse_resumes_after_a_successful_reused_spec(monkeypatch):
+    """A failure on a *reused* deployment must not break the chain for later
+    specs: the deployment still exists, so reuse continues."""
+    _init_project_config()
+    _enable_sharing()
+    run_specs = [
+        _run_spec("openai/gpt-oss-120b", "simple-tp1-x1", "profile1"),
+        _run_spec("openai/gpt-oss-120b", "simple-tp1-x1", "profile4"),
+        _run_spec("openai/gpt-oss-120b", "simple-tp1-x1", "multi-turn"),
+    ]
+    calls = _capture_do_test_calls(monkeypatch, run_specs)
+
+    exit_codes = iter([0, 1, 0])
+
+    def mixed_results(**kwargs):
+        calls.append(kwargs)
+        return next(exit_codes)
+
+    monkeypatch.setattr(test_phase, "do_test", mixed_results)
+
+    assert run_all_tests() == 1
+
+    assert calls[0] == {"reuse_deployment": False, "keep_deployment": True}
+    assert calls[1] == {"reuse_deployment": True, "keep_deployment": True}
+    # The deployment survived the failed middle spec: reuse continues.
+    assert calls[2] == {"reuse_deployment": True, "keep_deployment": False}

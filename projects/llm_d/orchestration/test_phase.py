@@ -299,19 +299,35 @@ def run_all_tests(stop_on_error: bool = False) -> int:
         "runtime.share_deployment_between_run_specs", False
     )
     deployment_keys = []
-    for run_spec in run_specs:
+    for run_index, run_spec in enumerate(run_specs):
         with runtime_config.activate_run_spec(run_spec):
             key = (run_spec.model_name, run_spec.deployment_profile_name, run_spec.namespace)
-            if not share_deployments or runtime_config.get_benchmark_deployment_overrides():
-                key = (*key, run_spec.benchmark_key)
+            try:
+                has_own_manifest = bool(runtime_config.get_benchmark_deployment_overrides())
+            except Exception:
+                # An unresolvable benchmark must not block the other entries
+                # from running (stop_on_error=False semantics): give it a
+                # unique key and let its own do_test report the failure.
+                has_own_manifest = True
+            if not share_deployments or has_own_manifest:
+                # Include the occurrence so the key is unique: benchmarks
+                # rendering their own manifest, and duplicate benchmark list
+                # entries (e.g. [short, short]), must never share a
+                # deployment without the opt-in.
+                key = (*key, run_spec.benchmark_key, run_index)
         deployment_keys.append(key)
 
+    succeeded_keys: set = set()
     try:
         for run_index, run_spec in enumerate(run_specs):
             with runtime_config.activate_run_spec(run_spec):
                 with env.NextArtifactDir(run_spec.artifact_dirname):
                     deployment_key = deployment_keys[run_index]
-                    reuse_deployment = deployment_key in deployment_keys[:run_index]
+                    # Reuse only after a successful spec deployed the shared
+                    # service: a failed predecessor must not skip this
+                    # spec's cluster-level setup (UWM/DCGM validation,
+                    # start-of-run cleanup) while no deployment exists.
+                    reuse_deployment = deployment_key in succeeded_keys
                     keep_deployment = deployment_key in deployment_keys[run_index + 1 :]
                     if reuse_deployment or keep_deployment:
                         logger.info(
@@ -327,6 +343,8 @@ def run_all_tests(stop_on_error: bool = False) -> int:
                             keep_deployment=keep_deployment,
                         )
                         max_exit_code = max(max_exit_code, exit_code)
+                        if exit_code == 0:
+                            succeeded_keys.add(deployment_key)
 
                         if exit_code != 0 and stop_on_error:
                             logger.error(
