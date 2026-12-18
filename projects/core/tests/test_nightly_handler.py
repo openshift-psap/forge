@@ -55,8 +55,10 @@ def test_nightly_status_parameters_include_child_mlflow_parent_url(monkeypatch, 
         },
     )
 
-    parameters = json.loads((tmp_path / "parameters.json").read_text())
-    metadata = yaml.safe_load((tmp_path / "__caliper_test_metadata__.yaml").read_text())
+    metadata_dirs = list(tmp_path.glob("*__nightly_metadata"))
+    assert len(metadata_dirs) == 1
+    parameters = json.loads((metadata_dirs[0] / "parameters.json").read_text())
+    metadata = yaml.safe_load((metadata_dirs[0] / "__caliper_test_metadata__.yaml").read_text())
     assert parameters["outcome"] == "success"
     assert metadata["completion"] == {
         "success": True,

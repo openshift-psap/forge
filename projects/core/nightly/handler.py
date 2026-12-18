@@ -205,7 +205,11 @@ def _create_test_metadata(
     child_mlflow_run_metadata: dict[str, str] | None = None,
 ) -> None:
     """Write Caliper test metadata so the caliper export ``run_naming``
-    templates can resolve the ``{outcome}`` placeholder and export nightly parameters."""
+    templates can resolve the ``{outcome}`` placeholder and export nightly parameters.
+
+    The metadata marker and ``parameters.json`` are stored in a dedicated
+    ``NextArtifactDir`` so the nightly status forms its own test directory
+    in the artifact tree."""
     outcome_file = env.ARTIFACT_DIR / NIGHTLY_OUTCOME_FILE
     outcome = outcome_file.read_text().strip() if outcome_file.exists() else "error"
     completion_messages = {
@@ -217,18 +221,6 @@ def _create_test_metadata(
         outcome, "The nightly run failed. See task logs for failure details."
     )
 
-    labels = {"outcome": outcome}
-    create_test_metadata(
-        env.ARTIFACT_DIR,
-        labels,
-        dump_config=False,
-        completion=CompletionData(
-            success=outcome in ("no-op", "success"),
-            message=completion_message,
-        ),
-    )
-    logger.info("Wrote test labels: %s", labels)
-
     parameters = {"outcome": outcome}
     if version is not None and isinstance(version_parameter, str) and version_parameter.strip():
         parameters[version_parameter] = version
@@ -238,8 +230,21 @@ def _create_test_metadata(
         if test_experiment := child_mlflow_run_metadata.get("test_experiment"):
             parameters["test_experiment"] = test_experiment
 
-    parameters_file = env.ARTIFACT_DIR / "parameters.json"
-    parameters_file.write_text(json.dumps(parameters, indent=2, sort_keys=True) + "\n")
+    labels = {"outcome": outcome}
+    with env.NextArtifactDir("nightly_metadata"):
+        create_test_metadata(
+            env.ARTIFACT_DIR,
+            labels,
+            dump_config=False,
+            completion=CompletionData(
+                success=outcome in ("no-op", "success"),
+                message=completion_message,
+            ),
+        )
+        logger.info("Wrote test labels: %s", labels)
+
+        parameters_file = env.ARTIFACT_DIR / "parameters.json"
+        parameters_file.write_text(json.dumps(parameters, indent=2, sort_keys=True) + "\n")
     logger.info("Wrote nightly MLflow parameters: %s", sorted(parameters))
 
 
