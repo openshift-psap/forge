@@ -1,0 +1,26 @@
+__multiple: true
+
+smoke-test:
+  test.replay: true
+  test.source: synthetic
+  test.agents: 1
+  test.matrix_benchmarking.dimensions:
+    test.agents: [1, 2, 4]
+
+# The IBM Cloud pipeline currently provisions the standalone MLflow operator.
+standalone:
+  platform.mode: standalone
+  images.operator: quay.io/opendatahub/mlflow-operator:odh-stable
+
+# The upstream nightly benchmark uses standalone mode with the full trace matrix.
+nightly:
+  extends: [standalone]
+  test.matrix_benchmarking.dimensions:
+    test.agents: [1, 2, 4, 8, 16]
+    platform.replicas: [1]
+
+# Keep the scheduled resolver/status record separate from benchmark results.
+nightly-status:
+  caliper.export.backend.mlflow.config.experiment: nightly-status
+  caliper.export.backend.mlflow.config.run_naming.prefix: forge-mlflow-nightly
+  caliper.export.backend.mlflow.config.run_naming.single_run: "{prefix}-{timestamp}-{outcome}"

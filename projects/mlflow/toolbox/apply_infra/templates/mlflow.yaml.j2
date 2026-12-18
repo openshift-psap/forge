@@ -1,0 +1,52 @@
+apiVersion: mlflow.opendatahub.io/v1
+kind: MLflow
+metadata:
+  name: mlflow
+  labels:
+    forge.openshift.io/mlflow-infra: {{ namespace | tojson }}
+spec:
+{% if image %}
+  image:
+    image: {{ image | tojson }}
+    imagePullPolicy: Always
+{% endif %}
+  replicas: {{ replicas }}
+  workers: {{ workers }}
+  resources:
+    requests:
+      cpu: "1"
+      memory: "2Gi"
+    limits:
+      cpu: "64"
+      memory: "128Gi"
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: kubernetes.io/hostname
+                operator: In
+                values: {{ hosts | tojson }}
+{% if replicas > 1 and hosts | length > 1 %}
+    podAntiAffinity:
+{% if replicas <= hosts | length %}
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels: {app: mlflow}
+{% else %}
+      preferredDuringSchedulingIgnoredDuringExecution:
+        - weight: 100
+          podAffinityTerm:
+            topologyKey: kubernetes.io/hostname
+            labelSelector:
+              matchLabels: {app: mlflow}
+{% endif %}
+{% endif %}
+  backendStoreUriFrom:
+    name: forge-mlflow-db
+    key: backend-store-uri
+  artifactsDestination: s3://mlflow-benchmark/artifacts
+  serveArtifacts: true
+  envFrom:
+    - secretRef: {name: forge-mlflow-s3}
