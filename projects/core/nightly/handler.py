@@ -142,19 +142,15 @@ def _create_fournos_job(
 
     args_list = [_cfg.preset] if _cfg.preset else []
 
-    forge_pull_sha = config.project.get_config(
-        "nightly.forge_pull_sha", None, print=False, warn=False
-    )
-    forge_pull_number = config.project.get_config(
-        "nightly.forge_pull_number", None, print=False, warn=False
-    )
+    forge_pull_sha = config.project.get_config("nightly.forge_pr.sha")
+    forge_pull_number = config.project.get_config("nightly.forge_pr.number")
 
     # Fournos resolves PULL_NUMBER to its latest commit before this phase.
     job_env = _get_forge_job_env(forge_pull_sha, forge_pull_number)
 
     version = image.version
     overrides = dict(config.project.get_config("nightly.child_overrides", {}, warn=False))
-    if version_key := config.project.get_config("nightly.version_key", None, warn=False):
+    if version_key := config.project.get_config("nightly.version_key"):
         overrides[version_key] = version
     overrides.update(image.overrides)
     if mlflow_experiment := verifier_cfg.get("experiment"):

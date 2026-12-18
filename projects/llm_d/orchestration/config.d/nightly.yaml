@@ -21,5 +21,6 @@ child_overrides:
   platform.rhoai.custom_catalog.enabled: true
   platform.operators.rhods-operator.channel: stable-3.x
   caliper.export.backend.mlflow.config.workspace: forge-sandbox
-forge_pull_sha: null
-forge_pull_number: null
+forge_pr:
+  sha: null
+  number: null

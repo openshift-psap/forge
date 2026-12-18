@@ -20,3 +20,6 @@ version_key: caliper.export.backend.mlflow.config.parameters.rhoai_catalog_diges
 child_overrides:
   caliper.postprocess.s3.import.enabled: false
   caliper.postprocess.s3.export.enabled: false
+forge_pr:
+  sha: null
+  number: null
