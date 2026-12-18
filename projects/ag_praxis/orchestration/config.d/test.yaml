@@ -6,6 +6,11 @@ sweep: smoke
 run_benchmark: true
 run_warmup: true
 
+# Number of times each rate level of the sweep is captured, back to back, so
+# post-processing can compute the run-to-run variability per level. All the
+# iterations of a level run before the next level starts.
+benchmark_iterations: 1
+
 skip_cleanup: false
 skip_prepare: false
 skip_finalizers: false
@@ -41,7 +46,3 @@ matrix_benchmarking:
   workload_level:
     labels: {}
     dimensions: {}
-
-  visualization:
-    legend_keys: {}
-    group_keys: null
