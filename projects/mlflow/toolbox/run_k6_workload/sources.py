@@ -1,8 +1,8 @@
 """Named replay sources that all provide the same k6 span-record format."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 
 @dataclass(frozen=True)
