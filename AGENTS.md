@@ -270,12 +270,25 @@ def _as_bool(value):
 
 # GOOD: Trust YAML types
 replicas = config.project.get_config("runtime.replicas")
+
+
+# BAD: Default value hides a missing key, print=False hides what the run used
+forge_pull_sha = config.project.get_config(
+    "nightly.forge_pr.env.PULL_PULL_SHA", None, print=False, warn=False
+)
+
+
+# GOOD: Placeholder declared in project YAML (`PULL_PULL_SHA: null` under
+# `forge_pr.env`), fetch is logged
+forge_pull_sha = config.project.get_config("nightly.forge_pr.env.PULL_PULL_SHA")
 ```
 
 If a config value has the wrong type, fix the YAML — not the code.
 
 - Keep external identifiers such as repositories, images, and sources in project YAML so jobs can override them through `configOverrides`.
 - Read typed settings through `config.project.get_config()`. Let missing required keys raise an error, avoid overlay classes that repeat YAML defaults, and declare config dependencies with `@requires` where supported.
+- **Do not pass default values to `get_config()`.** More often than not, a default silently masks a missing key. If a setting is genuinely optional, declare a placeholder in the project YAML (`key: null`, `key: {}`) so the key always exists, the optionality is visible in the config, and the fetch is logged. Optional-ness belongs in the YAML, not in Python signatures.
+- **Log single-value fetches.** Never pass `print=False` when fetching a single value: the `get_config: <path> --> <value>` log line is the traceability record of what the run actually used. `print=False` is reserved for secrets (`handled_secretly=True`) and framework-internal reference resolution.
 - Move large blocks of static text, SQL, or mappings out of Python and into YAML.
 
 ## Don't Duplicate Framework Behavior

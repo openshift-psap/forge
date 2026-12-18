@@ -1,0 +1,32 @@
+# Default `nightly` configuration section, shared by every project.
+#
+# Projects load it with a `config.d/nightly.yaml` chunk declaring
+# `__defaults: projects/core/nightly/base_config.yaml`, then define only the
+# keys they need to update — everything else is inherited from this file.
+#
+# The section schema below is closed: chunks may only set the keys declared
+# here (a typo fails at config load instead of silently no-op'ing). `null`
+# marks a free-form placeholder that each project fills; the mappings declared
+# here only accept their own keys, at every depth.
+__extra_keys_allowed: false
+
+# Child Forge ref selection: sha wins if both are set; when both are null,
+# inherit the parent job's resolved ref, then its PR number.
+forge_pr:
+  sha: null
+  number: null
+  # Env vars carrying the selected ref to the child FournosJob, and from which
+  # the parent job's ref is inherited.
+  sha_env_var: PULL_PULL_SHA
+  number_env_var: PULL_NUMBER
+
+# Nightly source bundle selection and the rest of the section schema
+# (see projects/core/nightly/handler.py for their consumption).
+source: null
+sources: null
+cluster: null
+pipeline: null
+preset: null
+owner: null
+version_key: null
+child_overrides: null
