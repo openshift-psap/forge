@@ -1,0 +1,7 @@
+replay: true
+agents: 28
+source: exgentic
+cache: ~/.cache/forge/mlflow
+matrix_benchmarking:
+  # Example dimensions: {test.agents: [28, 56], platform.workers: [4, 8], platform.replicas: [1, 2]}
+  dimensions: {}

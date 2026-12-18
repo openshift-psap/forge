@@ -1,0 +1,37 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - {{ overlay | tojson }}
+labels:
+  - pairs:
+      {{ owner }}: standalone
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: mlflow-operator-controller-manager
+        namespace: opendatahub
+      spec:
+        template:
+          spec:
+            containers:
+              - name: manager
+                image: {{ image | tojson }}
+                imagePullPolicy: Always
+                env:
+                  - name: RESOURCE_NAME_PREFIX
+                    value: forge-mlflow-operator-
+# RHOAI and standalone use different namespaces but share cluster-wide names.
+transformers:
+  - |-
+    apiVersion: builtin
+    kind: PrefixTransformer
+    metadata:
+      name: standalone-rbac
+    prefix: forge-
+    fieldSpecs:
+      - {kind: ClusterRole, path: metadata/name}
+      - {kind: ClusterRoleBinding, path: metadata/name}
+configurations:
+  - rbac-references.yaml

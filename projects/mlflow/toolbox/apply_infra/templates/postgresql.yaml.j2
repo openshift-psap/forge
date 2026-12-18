@@ -1,0 +1,152 @@
+{% if exporter %}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  namespace: {{ namespace | tojson }}
+  name: postgresql-exporter-queries
+data:
+  queries.yaml: |
+    pg_lock_waits:
+      query: |
+        SELECT wait_event, count(*) AS count
+        FROM pg_stat_activity
+        WHERE datname = 'mlflow' AND wait_event_type = 'Lock'
+        GROUP BY wait_event
+      metrics:
+        - wait_event:
+            usage: LABEL
+            description: Lock event for waiting backends
+        - count:
+            usage: GAUGE
+            description: Number of backends waiting on this lock event
+    pg_mlflow_backend_io:
+      query: |
+        SELECT COALESCE(SUM(write_bytes), 0) / current_setting('block_size')::bigint AS buffers_written_total
+        FROM pg_stat_io
+        WHERE object IN ('relation', 'temp relation')
+          AND backend_type NOT IN ('background writer', 'checkpointer')
+      metrics:
+        - buffers_written_total:
+            usage: COUNTER
+            description: Relation blocks written by backends other than the background writer and checkpointer
+    pg_mlflow_checkpointer:
+      query: SELECT buffers_written AS buffers_written_total FROM pg_stat_checkpointer
+      metrics:
+        - buffers_written_total:
+            usage: COUNTER
+            description: Shared buffers written during checkpoints and restartpoints
+    pg_mlflow_connection_activity:
+      query: SELECT sessions AS sessions_opened_total FROM pg_stat_database WHERE datname = current_database()
+      metrics:
+        - sessions_opened_total:
+            usage: COUNTER
+            description: Cumulative sessions established in the benchmark database
+    pg_mlflow_wal:
+      query: |
+        SELECT wal_bytes AS wal_bytes_total,
+               wal_records AS wal_records_total,
+               wal_fpi AS wal_fpi_total,
+               wal_buffers_full AS wal_buffers_full_total
+        FROM pg_stat_wal
+      metrics:
+        - wal_bytes_total:
+            usage: COUNTER
+            description: WAL bytes generated
+        - wal_records_total:
+            usage: COUNTER
+            description: WAL records generated
+        - wal_fpi_total:
+            usage: COUNTER
+            description: WAL full page images generated
+        - wal_buffers_full_total:
+            usage: COUNTER
+            description: Times WAL buffers became full
+{% endif %}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  namespace: {{ namespace | tojson }}
+  name: postgresql
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 300Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: {{ namespace | tojson }}
+  name: postgresql
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: postgresql}
+  template:
+    metadata:
+      labels: {app: postgresql}
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: {{ storage_host | tojson }}
+      automountServiceAccountToken: false
+      containers:
+        - name: postgresql
+          image: {{ image | tojson }}
+          envFrom:
+            - secretRef: {name: postgresql}
+          env:
+            - name: POSTGRESQL_LIBRARIES
+              value: pg_stat_statements
+            - name: POSTGRESQL_EXTENSIONS
+              value: pg_stat_statements
+            - name: POSTGRESQL_EXTRA_ARGS
+              value: >-
+                -c track_io_timing=on
+                -c track_wal_io_timing=on
+                -c shared_preload_libraries=pg_stat_statements
+          readinessProbe:
+            exec:
+              command: [pg_isready, -h, 127.0.0.1, -U, mlflow, -d, mlflow]
+            periodSeconds: 5
+            timeoutSeconds: 3
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/pgsql/data
+{% if exporter %}
+        - name: postgres-exporter
+          image: {{ exporter | tojson }}
+          args: ["--extend.query-path=/etc/postgres-exporter/queries.yaml"]
+          ports:
+            - {name: metrics, containerPort: 9187}
+          env:
+            - {name: DATA_SOURCE_URI, value: "127.0.0.1:5432/mlflow?sslmode=disable"}
+            - name: DATA_SOURCE_USER
+              valueFrom:
+                secretKeyRef: {name: postgresql, key: POSTGRESQL_USER}
+            - name: DATA_SOURCE_PASS
+              valueFrom:
+                secretKeyRef: {name: postgresql, key: POSTGRESQL_PASSWORD}
+          volumeMounts:
+            - name: exporter-queries
+              mountPath: /etc/postgres-exporter
+              readOnly: true
+{% endif %}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: postgresql}
+{% if exporter %}
+        - name: exporter-queries
+          configMap: {name: postgresql-exporter-queries}
+{% endif %}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: {{ namespace | tojson }}
+  name: postgresql
+spec:
+  selector: {app: postgresql}
+  ports:
+    - port: 5432

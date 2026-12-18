@@ -1,0 +1,13 @@
+__multiple: true
+
+smoke-test:
+  test.replay: true
+  test.source: synthetic
+  test.agents: 1
+  test.matrix_benchmarking.dimensions:
+    test.agents: [1, 2, 4]
+
+# The IBM Cloud pipeline currently provisions the standalone MLflow operator.
+standalone:
+  platform.mode: standalone
+  images.operator: quay.io/opendatahub/mlflow-operator:odh-stable

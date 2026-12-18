@@ -1,0 +1,27 @@
+# Upstream MLflow publishes stable release images to GHCR. Resolve only images
+# that are already present, since the release and image publication can race.
+__defaults: projects/core/nightly/base_config.yaml
+
+source: ghcr
+sources:
+  ghcr:
+    receiver:
+      class: projects.mlflow.nightly_resolvers.ghcr_release_receiver.GHCRReleaseReceiver
+      repo: mlflow/mlflow
+      image: mlflow/mlflow
+      tag_suffix: -full
+    verifier:
+      class: projects.core.nightly.verifiers.mlflow_verifier.CaliperMLflowVerifier
+      experiment: forge-mlflow-trace-replay
+      version_parameter: mlflow_version
+      missing_experiment_is_empty: true
+
+fjob:
+  pipeline: forge-cloud-cluster
+forge:
+  args: [standalone]
+  configOverrides:
+    test.matrix_benchmarking.dimensions:
+      test.agents: [1, 2, 4, 8, 16]
+      platform.replicas: [1]
+  version_key: caliper.export.backend.mlflow.config.parameters.mlflow_version

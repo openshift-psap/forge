@@ -1,0 +1,73 @@
+postprocess:
+  enabled: true
+  plugin_module: projects.mlflow.postprocess.plugin
+  parse: {enabled: true, no_cache: false}
+  visualize:
+    enabled: true
+    reports: [replay]
+    output_dir: reports
+  kpi:
+    enabled: true
+    artifacts_to_kpis: {enabled: true, output: kpis/kpis.json}
+    dashboard_csv: {enabled: true, output: kpis/dashboard.csv}
+    artifacts_to_ai_data: {enabled: false, output_dir: ai_data}
+  analyze:
+    enabled: true
+    current_kpis: kpis/kpis.json
+    historical_kpis: historical_data
+    output: regression_analyze/kpi_analyze.json
+    fail_on_regression: false
+  s3:
+    bucket: psap-dashboard-data
+    instance: mlflow
+    directory: trace-replay
+    vault:
+      name: psap-forge-aws-s3-export
+      aws_credentials_file: aws.credentials
+    import:
+      enabled: true
+      output_dir: historical_data
+      include_kpis_json: true
+      include_kpis_csv: true
+      include_ai_data: false
+      max_downloads: 50
+    export:
+      enabled: true
+      upload_id: null
+      dry_run: false
+      include_csv: true
+      include_kpis_json: true
+      include_ai_data: false
+
+replot:
+  url: null
+  keep: false
+
+export:
+  from: null
+  verbose: true
+  dry_run: false
+  backend:
+    mlflow:
+      enabled: true
+      secrets:
+        vault:
+          name: psap-forge-mlflow-export
+          mlflow_secret: mlflow-secret.yaml
+      config:
+        workspace: ashtarkb
+        experiment: forge-mlflow-trace-replay
+        run_name:
+        description: MLflow trace replay benchmark results from FORGE
+        source_script: mlflow project
+        tags: {}
+        parameters: {}
+        metrics: {}
+        run_naming:
+          prefix: forge-mlflow-replay
+          single_run: "{prefix}-{mode}-agents-{agents}-replicas-{replicas}-workers-{workers}-{timestamp}"
+          parent_run: "{prefix}-{timestamp}"
+          child_run: "{prefix}-{mode}-agents-{agents}-replicas-{replicas}-workers-{workers}-{timestamp}"
+  notifications:
+    enabled: true
+    vault: psap-forge-notifications
