@@ -383,6 +383,31 @@ def add_notification_file(
         return None
 
 
+def get_failure_notification_names() -> list[str]:
+    """Return the names of the failure-severity notification files.
+
+    Notification files whose name ends with '-failed' report a soft-failed
+    subsystem: the problem was recorded via add_notification_file and the
+    affected flow continued with the rest of the run. Callers can use this
+    convention to fail their phase on soft failures without discarding the
+    run's results.
+
+    Returns the notification names (index prefix and extension stripped),
+    sorted by file name.
+    """
+    notifications_dir = get_ci_metadata_dir_location() / "notifications"
+    if not notifications_dir.is_dir():
+        return []
+
+    names = []
+    for path in sorted(notifications_dir.glob("*-failed.txt")):
+        name = path.name.split("__", 1)[-1]
+        if name.endswith(".txt"):
+            name = name[: -len(".txt")]
+        names.append(name)
+    return names
+
+
 def ensure_kubeconfig_works():
     if os.environ.get("FORGE_SKIP_CLUSTER_CHECK"):
         logger.info("FORGE_SKIP_CLUSTER_CHECK is set, skipping kubeconfig check")
