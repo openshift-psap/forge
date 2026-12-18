@@ -395,10 +395,7 @@ def process_forge_config(fjob_spec, metadata_dir, fjob):
     except MissingClusterAssignmentError as exc:
         from projects.core.library import ci
 
-        try:
-            ci.add_notification_file("FOURNOS_CLUSTER_ASSIGNMENT_MISSING", str(exc))
-        except OSError:
-            logger.exception("Failed to write the Fournos cluster assignment notification")
+        ci.add_notification_file("FOURNOS_CLUSTER_ASSIGNMENT_MISSING", str(exc))
         raise
 
     output_file = metadata_dir / "variable_overrides.yaml"
