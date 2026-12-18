@@ -344,3 +344,39 @@ def test_prepare_agent_llm_initializes_vault_on_demand(monkeypatch):
     assert disable_reason is None
     assert llm is not None
     assert calls == {"load": 2, "init": 1}
+
+
+def test_create_llm_client_max_tokens():
+    """The max_tokens budget comes from the vault model config, defaulting well
+    below the gateway cap (1048576): 4096 silently truncated the model output
+    to nothing on large prompts."""
+    pytest.importorskip("langchain_openai")
+    from projects.core.agentic_review.review.models import create_llm_client
+
+    base_config = {"model_api": "https://example", "model_id": "some-model", "user_key": "k"}
+
+    llm = create_llm_client({**base_config, "max_tokens": 1234})
+    assert llm.max_tokens == 1234
+
+    llm = create_llm_client(dict(base_config))
+    assert llm.max_tokens == 16384
+
+
+def test_read_requested_files_basename_fallback(tmp_path):
+    """Queries often request bare file names while the files live in a
+    metadata subdirectory: the reader falls back to a filename search over
+    the artifact tree."""
+    base_dir = tmp_path / "artifacts"
+    metadata_dir = base_dir / "000__ci_metadata"
+    metadata_dir.mkdir(parents=True)
+    (metadata_dir / "variable_overrides.yaml").write_text("overrides: true")
+    (base_dir / "config.yaml").write_text("config: true")
+
+    contents, paths = failure_review._read_requested_files(
+        base_dir, base_dir, ["variable_overrides.yaml", "config.yaml", "missing.yaml"]
+    )
+
+    assert contents["variable_overrides.yaml"] == "overrides: true"
+    assert "000__ci_metadata" in paths["variable_overrides.yaml"]
+    assert contents["config.yaml"] == "config: true"
+    assert contents["missing.yaml"].startswith("FILE NOT FOUND:")

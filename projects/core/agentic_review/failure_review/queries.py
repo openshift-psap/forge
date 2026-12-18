@@ -626,17 +626,49 @@ def _build_query_data(
     return query_func(*[analysis_results[dep] for dep in dependencies])
 
 
+def _strip_need_files(response_content: str) -> tuple[str, list[str]]:
+    """Split a response into its content and its NEED_FILES file requests.
+
+    The markers must not leak into the stored results: downstream prompts
+    would read them as missing-file evidence (a first-pass query may defer
+    entirely to file requests, leaving no other content). The requests are
+    replaced with an explicit, harmless note.
+    """
+    content_lines = []
+    file_requests = []
+
+    for line in response_content.split("\n"):
+        if "NEED_FILES:" not in line:
+            content_lines.append(line)
+            continue
+
+        file_request_part = line.split("NEED_FILES:", 1)[1].strip()
+        file_requests.extend(f.strip() for f in file_request_part.split(",") if f.strip())
+
+    content = "\n".join(content_lines).strip()
+    if file_requests:
+        note = f"(the analysis requested the artifact files: {', '.join(file_requests)})"
+        content = f"{content}\n\n{note}".strip() if content else note
+
+    return content, file_requests
+
+
 def _execute_query(
     query_def: dict[str, Any],
     llm,
     analysis_results: dict[str, str],
     queries_and_responses: list[dict[str, Any]],
     verbose: bool = False,
-) -> str:
+) -> tuple[str, list[str]]:
     """Execute one query definition.
 
-    Stores the result under its result_key, tracks the exchange for the HTML
-    report, and returns the response content.
+    Stores the result under its result_key (NEED_FILES markers stripped),
+    tracks the exchange for the HTML report, and returns the response content
+    and the file requests it carried.
+
+    An empty response is retried once — a model that exhausted its token
+    budget on hidden reasoning can return nothing visible, and an empty
+    stored result silently poisons every dependent query.
 
     The query is passed to the LLM as a plain string: langchain chat models
     coerce it, and the module then has no langchain import — the agentic
@@ -653,12 +685,24 @@ def _execute_query(
 
     # Execute query with timing and suppress SSL warnings for internal endpoints
     start_time = time.time()
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", urllib3.exceptions.InsecureRequestWarning)
-        response = llm.invoke(query_content)
+    response_content = ""
+    for attempt in (1, 2):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", urllib3.exceptions.InsecureRequestWarning)
+            response = llm.invoke(query_content)
+        response_content = response.content.strip()
+        if response_content:
+            break
+
+        logger.error(
+            f"🤖 Empty response for '{query_def['query_func'].__name__}' (attempt {attempt})"
+        )
     end_time = time.time()
 
-    response_content = response.content.strip()
+    if not response_content:
+        response_content = "(the model returned an empty response)"
+
+    content, file_requests = _strip_need_files(response_content)
 
     # Extract token usage and other metadata from response
     response_metadata = getattr(response, "response_metadata", {})
@@ -667,7 +711,7 @@ def _execute_query(
     completion_tokens = token_usage.get("completion_tokens", 0)
 
     # Store result
-    analysis_results[query_def["result_key"]] = response_content
+    analysis_results[query_def["result_key"]] = content
 
     # Track for HTML report with enhanced metadata
     queries_and_responses.append(
@@ -675,32 +719,20 @@ def _execute_query(
             "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "query_type": query_data["type"],
             "query": query_content,
-            "response": response_content,
+            "response": content,
             "processing_time": end_time - start_time,
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "total_tokens": token_usage.get("total_tokens", prompt_tokens + completion_tokens),
             "prompt_length": len(query_content),
-            "response_length": len(response_content),
+            "response_length": len(content),
         }
     )
 
     if verbose:
-        print(f"✅ {query_def['description']}: {response_content[:100]}...")
+        print(f"✅ {query_def['description']}: {content[:100]}...")
 
-    return response_content
-
-
-def _collect_file_requests(response_content: str, requested_files: list[str]) -> None:
-    """Extend requested_files with the NEED_FILES requests of a response."""
-    if "NEED_FILES:" not in response_content:
-        return
-
-    for line in response_content.split("\n"):
-        if "NEED_FILES:" not in line:
-            continue
-        file_request_part = line.split("NEED_FILES:", 1)[1].strip()
-        requested_files.extend(f.strip() for f in file_request_part.split(",") if f.strip())
+    return content, file_requests
 
 
 def execute_query_sequence(
@@ -737,11 +769,11 @@ def execute_query_sequence(
 
     def _run(query_defs, collect_file_requests=False):
         for query_def in query_defs:
-            response_content = _execute_query(
+            _content, file_requests = _execute_query(
                 query_def, llm, analysis_results, queries_and_responses, verbose
             )
             if collect_file_requests:
-                _collect_file_requests(response_content, requested_files)
+                requested_files.extend(file_requests)
 
     # First pass
     _run(
