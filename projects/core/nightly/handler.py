@@ -23,6 +23,11 @@ from projects.core.nightly.base_receiver import ResolvedImage
 
 logger = logging.getLogger(__name__)
 NIGHTLY_OUTCOME_FILE = "nightly_outcome.txt"
+NIGHTLY_COMPLETION_MESSAGES = {
+    "no-op": "No new image version was detected, so no child job was launched.",
+    "success": "The nightly child job completed successfully.",
+    "error": "The nightly run failed. See task logs for failure details.",
+}
 
 
 def _get_source_config() -> tuple[str, dict]:
@@ -212,13 +217,8 @@ def _create_test_metadata(
     in the artifact tree."""
     outcome_file = env.ARTIFACT_DIR / NIGHTLY_OUTCOME_FILE
     outcome = outcome_file.read_text().strip() if outcome_file.exists() else "error"
-    completion_messages = {
-        "no-op": "No new image version was detected, so no child job was launched.",
-        "success": "The nightly child job completed successfully.",
-        "error": "The nightly run failed. See task logs for failure details.",
-    }
-    completion_message = completion_messages.get(
-        outcome, "The nightly run failed. See task logs for failure details."
+    completion_message = NIGHTLY_COMPLETION_MESSAGES.get(
+        outcome, NIGHTLY_COMPLETION_MESSAGES["error"]
     )
 
     parameters = {"outcome": outcome}
