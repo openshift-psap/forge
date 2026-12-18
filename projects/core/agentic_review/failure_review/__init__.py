@@ -68,7 +68,7 @@ from projects.core.agentic_review.failure_review.report import (
 from projects.core.agentic_review.review.hard_disable import AGENTS_HARD_DISABLED
 from projects.core.agentic_review.review.models import create_llm_client, load_model_config
 from projects.core.library import ci as ci_lib
-from projects.core.library import config, env
+from projects.core.library import config, env, vault
 
 from .queries import (
     FailureAnalysisQueries,
@@ -1104,7 +1104,19 @@ def _prepare_agent_llm(model_key: str = None, vault_name: str = None, vault_cont
 
     # Load model configuration from vault
     logger.info("Loading model configuration from vault...")
-    models_config = load_model_config(vault_name=vault_name, content_name=vault_content)
+    try:
+        models_config = load_model_config(vault_name=vault_name, content_name=vault_content)
+    except (RuntimeError, FileNotFoundError) as vault_error:
+        # The failure under analysis may have happened before the phase vault
+        # initialization (e.g. the CI group callback failing on a bad preset):
+        # the models vault is mounted in the step pods, vault.init() just
+        # hasn't been told about it yet. Initialize it on demand and retry.
+        logger.info(
+            f"Models vault not available yet ({vault_error}) "
+            f"- initializing '{vault_name}' on demand ..."
+        )
+        vault.init(vaults=[vault_name])
+        models_config = load_model_config(vault_name=vault_name, content_name=vault_content)
 
     model_config = models_config.get(model_key)
     if not model_config:
