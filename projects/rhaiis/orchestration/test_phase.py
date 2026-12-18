@@ -380,9 +380,18 @@ def _run_test(
 
         logger.info("Deploying %s to %s/%s", model_cfg["hf_model_id"], namespace, deployment_name)
         ea = engine_args or {}
-        gpu_count = int(
+        # GPU request covers the whole data-parallel world: with TP=4 x DP=2 the
+        # pod is expected to expose 8 GPUs (each DP rank gets TP devices).
+        # Sizing from tensor-parallel-size alone under-requests GPUs for any
+        # data-parallel configuration, which leaves the DP ranks launching on
+        # device ordinals that do not exist -> CUDA error: invalid device ordinal.
+        tensor_parallel = int(
             ea.get("tensor-parallel-size") or ea.get("tp-size") or ea.get("tp_size") or 1
         )
+        data_parallel = int(
+            ea.get("data-parallel-size") or ea.get("dp-size") or ea.get("dp_size") or 1
+        )
+        gpu_count = tensor_parallel * data_parallel
 
         sr_manifest = build_servingruntime(
             deployment_name=deployment_name,
