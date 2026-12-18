@@ -480,10 +480,30 @@ def _read_requested_files(
                         content = f.read()
                         file_contents[file_path] = content
                         full_paths[file_path] = str(base_path.resolve())
-                        logger.info(
-                            f"📄 Read requested file: {file_path} ({len(content)} chars) from base dir"
-                        )
-                        found = True
+                    logger.info(
+                        f"📄 Read requested file: {file_path} ({len(content)} chars) from base dir"
+                    )
+                    found = True
+
+            # The queries often request bare file names while the files live in
+            # a metadata subdirectory (e.g. 000__ci_metadata/): fall back to a
+            # filename search over the artifact tree, shallowest match first.
+            if not found:
+                candidates = sorted(
+                    (p for p in base_artifact_dir.rglob(Path(file_path).name) if p.is_file()),
+                    key=lambda p: len(p.parts),
+                )
+                if candidates:
+                    matched_path = candidates[0]
+                    with open(matched_path, encoding="utf-8", errors="replace") as f:
+                        content = f.read()
+                        file_contents[file_path] = content
+                        full_paths[file_path] = str(matched_path.resolve())
+                    logger.info(
+                        f"📄 Read requested file: {file_path} ({len(content)} chars) "
+                        f"resolved to {matched_path}"
+                    )
+                    found = True
 
             if not found:
                 file_contents[file_path] = (

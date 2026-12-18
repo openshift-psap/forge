@@ -196,9 +196,60 @@ def test_prognosis_runs_after_file_resolution():
     assert "intentional fail preset" in llm.prompts[-1]
     assert "Detailed File Analysis" in llm.prompts[-1]
 
+    # The NEED_FILES markers were stripped from the stored results: the
+    # downstream prompts must not see them as missing-file evidence
+    # (the prompt's own guidance legitimately mentions the marker by name)
+    assert "NEED_FILES:" not in llm.prompts[-1]
+    assert "requested the artifact files" in result["analysis_results"]["root_cause"]
+
     prognosis = extract_prognosis(result["analysis_results"]["prognosis"])
     assert prognosis["verdict"] == "permanent"
     assert prognosis["justification"] == "intentional fail preset"
+
+
+def test_strip_need_files_markers():
+    from projects.core.agentic_review.failure_review.queries import _strip_need_files
+
+    content, requests = _strip_need_files("NEED_FILES: a.yaml, b.log\nSome actual analysis.")
+    assert requests == ["a.yaml", "b.log"]
+    assert (
+        content
+        == "Some actual analysis.\n\n(the analysis requested the artifact files: a.yaml, b.log)"
+    )
+
+    content, requests = _strip_need_files("NEED_FILES: only.yaml")
+    assert requests == ["only.yaml"]
+    assert content == "(the analysis requested the artifact files: only.yaml)"
+
+    content, requests = _strip_need_files("No markers here.")
+    assert content == "No markers here."
+    assert requests == []
+
+
+def test_empty_response_is_retried():
+    """A model that exhausts its token budget on hidden reasoning can return
+    an empty response: retry once, and never store an empty result."""
+    queries = FailureAnalysisQueries(_make_failure_data(), available_files=[])
+
+    class _FlakyLLM(_FakeLLM):
+        def __init__(self):
+            super().__init__([])
+            self.empty_first = True
+
+        def invoke(self, prompt):
+            self.prompts.append(prompt)
+            if "deep technical root cause analysis" in prompt and self.empty_first:
+                self.empty_first = False
+                return _FakeResponse("")
+            return _FakeResponse("an actual response")
+
+    llm = _FlakyLLM()
+
+    result = execute_query_sequence(queries, llm, file_reader_callback=lambda files: {})
+
+    assert result["analysis_results"]["root_cause"] == "an actual response"
+    # The retry re-sent the same prompt
+    assert llm.prompts.count(llm.prompts[1]) == 2
 
 
 def test_prognosis_runs_without_file_requests():

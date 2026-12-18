@@ -53,6 +53,20 @@ classification: <permanent|flake|indeterminate>
 - A response that does not follow the strict `VERDICT:`/`JUSTIFICATION:`
   format yields no classification header (a warning is logged) — the summary
   is still written.
+- **Analysis robustness** (from a live run whose final report claimed missing
+  files):
+  - `NEED_FILES` markers are stripped from the stored analysis results and
+    replaced with an explicit note — raw markers leaking into downstream
+    prompts were read as missing-file evidence.
+  - An empty model response is retried once and never stored: a model that
+    exhausted its token budget on hidden reasoning returned 0 chars, silently
+    dropping the detailed file analysis.
+  - `max_tokens` comes from the vault model config (default 16384, gateway
+    accepts up to 1048576) instead of the hardcoded 4096 that truncated
+    outputs.
+  - Bare-filename file requests resolve through a filename search over the
+    artifact tree, so `variable_overrides.yaml` finds
+    `000__ci_metadata/variable_overrides.yaml`.
 
 ## 2026-06-24 - Configurable Agentic Processing
 
