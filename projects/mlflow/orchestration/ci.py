@@ -30,8 +30,14 @@ def _validate_pipeline_spec(spec: dict) -> None:
         execution_engine = spec.get("executionEngine") or {}
         forge_config = execution_engine.get("forge") or {}
         args = forge_config.get("args")
-        if not isinstance(args, list) or "standalone" not in args:
-            raise ValueError("The MLflow IBM Cloud pipeline requires the standalone preset")
+        # The MLflow nightly preset extends standalone, so either preset selects
+        # the required platform mode for this cloud pipeline.
+        if not isinstance(args, list) or not any(
+            arg in ("standalone", "nightly") for arg in args
+        ):
+            raise ValueError(
+                "The MLflow IBM Cloud pipeline requires the standalone or nightly preset"
+            )
 
 
 def _list_fournos_vaults(spec: dict) -> list[str]:
