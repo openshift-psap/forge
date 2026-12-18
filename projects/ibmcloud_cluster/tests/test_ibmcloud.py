@@ -18,6 +18,7 @@ from projects.cluster.toolbox.capture_cluster_state import main as capture_clust
 from projects.cluster.toolbox.wait_cluster_ready import main as readiness
 from projects.core.dsl import script_manager
 from projects.core.dsl.runtime import TaskExecutionError
+from projects.core.library import ci as ci_lib
 from projects.core.library import env
 from projects.ibmcloud_cluster.toolbox import common
 from projects.ibmcloud_cluster.toolbox.create import main
@@ -904,12 +905,14 @@ class WrapperTests(unittest.TestCase):
                 ci.vault, "get_vault_content_path", return_value=self.vault_dir / "ibmcloud-api-key"
             ),
             patch.object(destroy, "run_step_command", side_effect=failure),
-            self.assertLogs(ci.__name__, level="WARNING") as logs,
+            self.assertLogs(ci_lib.__name__, level="ERROR") as logs,
         ):
             with self.assertRaises(TaskExecutionError) as raised:
                 ci.destroy_cluster()
         self.assertIs(raised.exception.original_exception, failure)
-        self.assertIn("preserving the original teardown error", logs.output[0])
+        self.assertIn(
+            "Failed to create notification file for ibmcloud-cleanup-failed", logs.output[0]
+        )
         self.assertNotIn("dummy-private-release-output", "\n".join(logs.output))
         self.assertNotIn("test-credential", "\n".join(logs.output))
         self.assertTrue(notifications_path.is_file())
