@@ -99,7 +99,7 @@ def test_transport_error_redacts_redirect(catalog):
 
 
 def test_nightly_receiver_preserves_catalog_overrides(catalog, monkeypatch):
-    from projects.llm_d.nightly_resolvers import quay_receiver
+    from projects.core.nightly.resolvers import quay_receiver
 
     get, args = catalog
     path = Path(args.pop("pull_secret_path"))

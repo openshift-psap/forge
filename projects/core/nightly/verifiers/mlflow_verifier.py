@@ -5,9 +5,9 @@ project's experiment, and reads the tested version from a configured MLflow
 parameter. If the latest run does not contain that parameter, the verifier
 treats history as empty.
 
-Projects reuse this by subclassing in their nightly_resolvers/ package
-and setting NAME = "mlflow". The experiment and version parameter are read
-from the selected verifier's nightly configuration.
+Projects select it through the `nightly.sources.<name>.verifier.class` config;
+the experiment and version parameter are read from the selected verifier's
+nightly configuration.
 
 All MLflow connection settings come from the caliper export config that
 every FORGE project already has.
@@ -61,12 +61,14 @@ class CaliperMLflowVerifier(NightlyVerifier):
 
     def get_last_tested_version(self) -> str | None:
         connection = self._load_connection()
+        last_exc: Exception | None = None
 
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
                 with mlflow_tracking_context(connection, workspace=self.workspace):
                     return self._query_latest_run()
             except Exception as exc:
+                last_exc = exc
                 if attempt < MAX_ATTEMPTS:
                     logger.warning(
                         "MLflow attempt %d/%d failed (%s). Retrying in %ds...",
@@ -76,8 +78,13 @@ class CaliperMLflowVerifier(NightlyVerifier):
                         RETRY_DELAY_SECONDS,
                     )
                     time.sleep(RETRY_DELAY_SECONDS)
+        # Suppress the raw MLflow exception (it may embed connection details from
+        # the vault-provided tracking settings) — callers log this failure with
+        # logger.exception, which would print the chained traceback. Only the
+        # exception class travels to the final error.
         raise RuntimeError(
-            f"MLflow verifier failed after {MAX_ATTEMPTS} attempts; error details were redacted"
+            f"MLflow verifier failed after {MAX_ATTEMPTS} attempts"
+            f" (last error: {type(last_exc).__name__})"
         ) from None
 
     def _load_connection(self) -> dict:

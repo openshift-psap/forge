@@ -149,6 +149,177 @@ def test_config_chunk_rejects_missing_defaults_file(tmp_path: Path, monkeypatch)
         core_config.init(orchestration_dir, apply_cluster_config=False)
 
 
+def test_config_chunk_rejects_unknown_keys_in_closed_defaults(tmp_path: Path, monkeypatch) -> None:
+    """A typo like 'sh' instead of 'sha' fails at config load, not at runtime."""
+    forge_home = tmp_path / "forge"
+    _write_yaml(
+        forge_home / "component" / "defaults.yaml",
+        {
+            "__extra_keys_allowed": False,
+            "mode": "off",
+            "forge_pr": {"sha": None, "number": None},
+        },
+    )
+    monkeypatch.setattr(env, "FORGE_HOME", forge_home)
+    orchestration_dir = tmp_path / "orchestration"
+    _write_yaml(
+        orchestration_dir / "config.d" / "nightly.yaml",
+        {"__defaults": "component/defaults.yaml", "forge_pr": {"sh": "abc"}},
+    )
+
+    with pytest.raises(ValueError, match="'forge_pr.sh' is not defined by the defaults"):
+        core_config.init(orchestration_dir, apply_cluster_config=False)
+
+
+def test_config_chunk_rejects_unknown_top_level_keys_in_closed_defaults(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """With the marker at the top level, the root is closed too."""
+    forge_home = tmp_path / "forge"
+    _write_yaml(
+        forge_home / "component" / "defaults.yaml",
+        {"__extra_keys_allowed": False, "mode": "off"},
+    )
+    monkeypatch.setattr(env, "FORGE_HOME", forge_home)
+    orchestration_dir = tmp_path / "orchestration"
+    _write_yaml(
+        orchestration_dir / "config.d" / "nightly.yaml",
+        {"__defaults": "component/defaults.yaml", "sourc": "quay"},  # not declared
+    )
+
+    with pytest.raises(ValueError, match="'sourc' is not defined by the defaults"):
+        core_config.init(orchestration_dir, apply_cluster_config=False)
+
+
+def test_config_chunk_closed_defaults_accept_declared_keys_and_null_placeholders(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Declared keys override; null placeholders accept any type, including mappings."""
+    forge_home = tmp_path / "forge"
+    _write_yaml(
+        forge_home / "component" / "defaults.yaml",
+        {
+            "__extra_keys_allowed": False,
+            "source": None,
+            "sources": None,
+            "forge_pr": {"sha": None, "number": None},
+        },
+    )
+    monkeypatch.setattr(env, "FORGE_HOME", forge_home)
+    orchestration_dir = tmp_path / "orchestration"
+    _write_yaml(
+        orchestration_dir / "config.d" / "nightly.yaml",
+        {
+            "__defaults": "component/defaults.yaml",
+            "source": "quay",
+            "sources": {"quay": {"receiver": {"class": "proj.R"}}},  # free-form under null
+            "forge_pr": {"sha": "abc"},  # declared key: allowed
+        },
+    )
+
+    core_config.init(orchestration_dir, apply_cluster_config=False)
+
+    consolidated = yaml.safe_load((env.ARTIFACT_DIR / "config.yaml").read_text())
+    assert consolidated["nightly"] == {
+        "source": "quay",
+        "sources": {"quay": {"receiver": {"class": "proj.R"}}},
+        # the structural marker never reaches the consolidated config
+        "forge_pr": {"sha": "abc", "number": None},
+    }
+
+
+def test_config_chunk_cannot_replace_a_closed_mapping_with_a_scalar(
+    tmp_path: Path, monkeypatch
+) -> None:
+    forge_home = tmp_path / "forge"
+    _write_yaml(
+        forge_home / "component" / "defaults.yaml",
+        {"__extra_keys_allowed": False, "forge_pr": {"sha": None}},
+    )
+    monkeypatch.setattr(env, "FORGE_HOME", forge_home)
+    orchestration_dir = tmp_path / "orchestration"
+    _write_yaml(
+        orchestration_dir / "config.d" / "nightly.yaml",
+        {"__defaults": "component/defaults.yaml", "forge_pr": None},
+    )
+
+    with pytest.raises(ValueError, match="'forge_pr' is a closed mapping"):
+        core_config.init(orchestration_dir, apply_cluster_config=False)
+
+
+def test_config_chunk_cannot_override_a_closed_scalar_with_a_mapping(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """null placeholders accept mappings; non-null scalars do not."""
+    forge_home = tmp_path / "forge"
+    _write_yaml(
+        forge_home / "component" / "defaults.yaml",
+        {
+            "__extra_keys_allowed": False,
+            "forge_pr": {"sha": None, "sha_env_var": "PULL_PULL_SHA"},
+        },
+    )
+    monkeypatch.setattr(env, "FORGE_HOME", forge_home)
+    orchestration_dir = tmp_path / "orchestration"
+    _write_yaml(
+        orchestration_dir / "config.d" / "nightly.yaml",
+        {"__defaults": "component/defaults.yaml", "forge_pr": {"sha_env_var": {"value": "abc"}}},
+    )
+
+    with pytest.raises(ValueError, match="'forge_pr.sha_env_var' is a str in the defaults"):
+        core_config.init(orchestration_dir, apply_cluster_config=False)
+
+
+def test_config_chunk_cannot_declare_the_extra_keys_marker(tmp_path: Path, monkeypatch) -> None:
+    """The marker is the defaults owner's contract, not a chunk-side knob."""
+    forge_home = tmp_path / "forge"
+    _write_yaml(
+        forge_home / "component" / "defaults.yaml",
+        {"mode": "off"},
+    )
+    monkeypatch.setattr(env, "FORGE_HOME", forge_home)
+    orchestration_dir = tmp_path / "orchestration"
+    _write_yaml(
+        orchestration_dir / "config.d" / "nightly.yaml",
+        {"__defaults": "component/defaults.yaml", "__extra_keys_allowed": False},
+    )
+
+    with pytest.raises(ValueError, match="belongs in the defaults file"):
+        core_config.init(orchestration_dir, apply_cluster_config=False)
+
+
+def test_closed_defaults_mapping_can_be_reopened(tmp_path: Path, monkeypatch) -> None:
+    """A nested `__extra_keys_allowed: true` opts a subtree back out of closure."""
+    forge_home = tmp_path / "forge"
+    _write_yaml(
+        forge_home / "component" / "defaults.yaml",
+        {
+            "__extra_keys_allowed": False,
+            "sources": {
+                "__extra_keys_allowed": True,
+                "quay": {"tag": "nightly"},
+            },
+        },
+    )
+    monkeypatch.setattr(env, "FORGE_HOME", forge_home)
+    orchestration_dir = tmp_path / "orchestration"
+    _write_yaml(
+        orchestration_dir / "config.d" / "nightly.yaml",
+        {
+            "__defaults": "component/defaults.yaml",
+            "sources": {"ghcr": {"repo": "org/image"}},  # new source bundle: allowed
+        },
+    )
+
+    core_config.init(orchestration_dir, apply_cluster_config=False)
+
+    consolidated = yaml.safe_load((env.ARTIFACT_DIR / "config.yaml").read_text())
+    assert consolidated["nightly"]["sources"] == {
+        "quay": {"tag": "nightly"},
+        "ghcr": {"repo": "org/image"},
+    }
+
+
 def _init_with_presets(tmp_path: Path, config: dict, presets: dict):
     orchestration_dir = tmp_path / "orchestration"
     _write_yaml(orchestration_dir / "config.yaml", config)

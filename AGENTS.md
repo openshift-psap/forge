@@ -274,13 +274,13 @@ replicas = config.project.get_config("runtime.replicas")
 
 # BAD: Default value hides a missing key, print=False hides what the run used
 forge_pull_sha = config.project.get_config(
-    "nightly.forge_pr.env.PULL_PULL_SHA", None, print=False, warn=False
+    "nightly.fjob.env.PULL_PULL_SHA", None, print=False, warn=False
 )
 
 
 # GOOD: Placeholder declared in project YAML (`PULL_PULL_SHA: null` under
-# `forge_pr.env`), fetch is logged
-forge_pull_sha = config.project.get_config("nightly.forge_pr.env.PULL_PULL_SHA")
+# `fjob.env`), fetch is logged
+forge_pull_sha = config.project.get_config("nightly.fjob.env.PULL_PULL_SHA")
 ```
 
 If a config value has the wrong type, fix the YAML — not the code.
