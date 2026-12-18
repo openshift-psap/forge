@@ -16,6 +16,21 @@ from projects.core.dsl import shell
 logger = logging.getLogger(__name__)
 
 
+def matches_declared_fields(expected, actual):
+    # API defaulting adds fields. Compare the declared manifest including list order.
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and all(
+            k in actual and matches_declared_fields(v, actual[k]) for k, v in expected.items()
+        )
+    if isinstance(expected, list):
+        return (
+            isinstance(actual, list)
+            and len(expected) == len(actual)
+            and all(matches_declared_fields(a, b) for a, b in zip(expected, actual, strict=True))
+        )
+    return expected == actual
+
+
 def oc(
     *args: str,
     check: bool = True,
