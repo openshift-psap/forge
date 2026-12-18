@@ -7,6 +7,7 @@ import yaml
 
 import projects.core.library.config as core_config
 import projects.core.library.env as env
+from projects.core.library.ci import CIError, ExitCategory
 
 
 @pytest.fixture(autouse=True)
@@ -343,8 +344,11 @@ def test_resolve_preset_returns_flat_overrides(tmp_path: Path) -> None:
 def test_resolve_preset_unknown_name_raises(tmp_path: Path) -> None:
     _init_with_presets(tmp_path, config={"platform": {}}, presets={})
 
-    with pytest.raises(ValueError, match="unknown_preset"):
+    with pytest.raises(CIError, match="unknown_preset") as exc_info:
         core_config.project.resolve_preset("unknown_preset")
+
+    # A missing preset is a configuration error, not an internal one
+    assert exc_info.value.category is ExitCategory.CONFIG_ERROR
 
 
 def test_resolve_preset_follows_extends_chain(tmp_path: Path) -> None:

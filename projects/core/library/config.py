@@ -46,6 +46,21 @@ class TempValue:
         return False  # If we returned True here, any exception would be suppressed!
 
 
+def _preset_not_found(name: str) -> Exception:
+    """Build the error for an unknown preset name.
+
+    A missing preset is a configuration error: raised as CIError so the failing
+    phase is classified `config_error` in the exit status, not the catch-all
+    `internal_error`.
+
+    The ci import is local: config.py is imported very early and a module-level
+    import would risk an import cycle.
+    """
+    from projects.core.library.ci import CIError, ExitCategory
+
+    return CIError(f"No preset found with name '{name}'", ExitCategory.CONFIG_ERROR)
+
+
 class Config:
     def __init__(self, config_path):
         self.config_path = config_path
@@ -241,7 +256,7 @@ class Config:
     def apply_preset(self, name):
         values = self.get_preset(name)
         if not values:
-            raise ValueError(f"No preset found with name '{name}'")
+            raise _preset_not_found(name)
 
         logger.info(f"Applying preset '{name}' ==> {values}")
         dest_txt = env.ARTIFACT_DIR / CI_METADATA_DIRNAME / "presets_applied.txt"
@@ -297,7 +312,7 @@ class Config:
         """
         preset = self.get_preset(name)
         if preset is None:
-            raise ValueError(f"No preset found with name '{name}'")
+            raise _preset_not_found(name)
 
         resolved = {}
         for extend_name in preset.get("extends") or []:
