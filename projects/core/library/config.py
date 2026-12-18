@@ -595,6 +595,15 @@ def _get_config_chunk_files(config_dir_src):
 # `__defaults: <path relative to FORGE_HOME>`; the chunk's other keys override them.
 DEFAULTS_KEY = "__defaults"
 
+# A defaults file can declare `__extra_keys_allowed: false` at its top level
+# to close its schema: every mapping the defaults declare only accepts its own
+# keys, at every depth. Chunks may only override declared keys; a `null`
+# placeholder accepts any type and marks a free-form value (or subtree) that
+# each project fills. The marker is structural: it is rejected in chunks,
+# stripped before merging, and never reaches the consolidated config. A nested
+# mapping can opt back out with `__extra_keys_allowed: true`.
+EXTRA_KEYS_ALLOWED_KEY = "__extra_keys_allowed"
+
 
 def _apply_chunk_defaults(chunk_file, chunk_value):
     overrides = dict(chunk_value)
@@ -607,7 +616,73 @@ def _apply_chunk_defaults(chunk_file, chunk_value):
     if not isinstance(defaults, dict):
         raise ValueError(f"{chunk_file}: {DEFAULTS_KEY} file must be a mapping: {defaults_path}")
 
+    _reject_extra_keys(chunk_file, defaults_path, defaults, overrides)
+    defaults = _drop_extra_keys_markers(defaults)
     return _deep_merge(defaults, overrides)
+
+
+def _reject_extra_keys(chunk_file, defaults_path, defaults, overrides, path="", closed=None):
+    """Reject chunk keys that a closed defaults schema does not declare.
+
+    With ``__extra_keys_allowed: false`` at the top of the defaults file, every
+    mapping the defaults declare is closed: a chunk may only override declared
+    keys, must keep declared mappings as mappings, and may not turn a non-null
+    scalar into a mapping. ``null`` placeholders accept any type, so they mark
+    free-form values. Errors name the chunk file, the offending key path, and
+    the defaults file.
+    """
+    if EXTRA_KEYS_ALLOWED_KEY in overrides:
+        raise ValueError(
+            f"{chunk_file}: '{EXTRA_KEYS_ALLOWED_KEY}' belongs in the defaults file "
+            f"({defaults_path}), not in the config chunk"
+        )
+
+    if closed is None:
+        closed = defaults.get(EXTRA_KEYS_ALLOWED_KEY) is False
+    else:
+        closed = closed and defaults.get(EXTRA_KEYS_ALLOWED_KEY) is not True
+
+    allowed = sorted(set(defaults) - {EXTRA_KEYS_ALLOWED_KEY})
+
+    for key, value in overrides.items():
+        key_path = f"{path}.{key}" if path else key
+        default_value = defaults.get(key)
+
+        if closed and key not in allowed:
+            raise ValueError(
+                f"{chunk_file}: '{key_path}' is not defined by the defaults "
+                f"({defaults_path}); this closed mapping only accepts its declared "
+                f"keys: {allowed}"
+            )
+
+        if not isinstance(default_value, dict):
+            if closed and default_value is not None and isinstance(value, dict):
+                raise ValueError(
+                    f"{chunk_file}: '{key_path}' is a {type(default_value).__name__} in the "
+                    f"defaults ({defaults_path}) and cannot be overridden with a mapping; "
+                    "declare it as null to allow free-form values"
+                )
+            continue
+
+        if isinstance(value, dict):
+            _reject_extra_keys(chunk_file, defaults_path, default_value, value, key_path, closed)
+        elif closed:
+            raise ValueError(
+                f"{chunk_file}: '{key_path}' is a closed mapping of the defaults "
+                f"({defaults_path}) and must be overridden with a mapping, not "
+                f"{type(value).__name__}"
+            )
+
+
+def _drop_extra_keys_markers(node):
+    """Remove the structural ``__extra_keys_allowed`` markers before merging."""
+    if not isinstance(node, dict):
+        return node
+    return {
+        key: _drop_extra_keys_markers(value)
+        for key, value in node.items()
+        if key != EXTRA_KEYS_ALLOWED_KEY
+    }
 
 
 def _deep_merge(base, overrides):
