@@ -17,10 +17,9 @@ from projects.cluster.toolbox.wait_for_crds import main as wait_for_crds_command
 from projects.core.dsl.utils.k8s import oc, oc_get_json
 from projects.core.library import vault
 from projects.core.library.config import requires
+from projects.rhoai.toolbox.apply_datasciencecluster.utils import ensure_dsci
 
 logger = logging.getLogger(__name__)
-
-DSCI_MANIFEST = Path(__file__).resolve().parent / "manifests" / "dsci.yaml"
 
 RHOAI_CUSTOM_CATALOG_VAULTS = [
     "psap-rhoai-rc",
@@ -437,19 +436,6 @@ def ensure_required_crds_before_dsc(rhoai: RhoaiOperatorConfig) -> None:
         crd_names=rhoai.required_crds_before_dsc,
         display_name="RHOAI pre-DSC CRDs",
     )
-
-
-def ensure_dsci() -> None:
-    result = oc("get", "dscinitialization", "default-dsci", check=False, log_stdout=False)
-    if result.returncode == 0:
-        logger.info("DSCInitialization already exists, skipping creation")
-        return
-
-    if "(NotFound)" not in result.stderr:
-        raise RuntimeError(f"Failed to check DSCInitialization: {result.stderr.strip()}")
-
-    logger.info("Creating DSCInitialization from default manifest")
-    oc("apply", "-f", str(DSCI_MANIFEST))
 
 
 def prepare_rhoai_operator(
