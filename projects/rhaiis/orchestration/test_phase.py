@@ -267,6 +267,8 @@ def _run_test(
     serving_image = runtime_config.get_serving_image(accelerator, engine)
     engine_defaults = runtime_config.get_engine_args(engine)
     engine_port = runtime_config.get_engine_port(engine)
+    router_config = runtime_config.get_router_config()
+    service_port = runtime_config.get_service_port(engine)
     first_workload = runtime_config.get_workload(workload_keys[0])
     engine_args = runtime_config.merge_engine_args(
         engine_defaults, model_cfg, first_workload, engine
@@ -395,6 +397,7 @@ def _run_test(
             image_pull_secrets=deploy_cfg.get("image_pull_secrets") or [],
             env_vars=env_vars,
             trtllm_config=runtime_config.get_trtllm_config() if engine == "trtllm" else None,
+            router_config=router_config,
         )
         # Apply tracing instrumentation to the vLLM ServingRuntime (off by
         # default; a no-op when disabled). Unsupported engines are rejected here,
@@ -424,7 +427,7 @@ def _run_test(
             deployment_name=deployment_name,
             namespace=namespace,
             engine=engine,
-            engine_port=engine_port,
+            engine_port=service_port,
             accelerator=accelerator,
             gpu_count=gpu_count,
             replicas=deploy_cfg.get("replicas", 1),
@@ -476,7 +479,7 @@ def _run_test(
         )
 
         endpoint_url = (
-            f"http://{deployment_name}-predictor.{namespace}.svc.cluster.local:{engine_port}"
+            f"http://{deployment_name}-predictor.{namespace}.svc.cluster.local:{service_port}"
         )
 
         warmup_enabled = (
