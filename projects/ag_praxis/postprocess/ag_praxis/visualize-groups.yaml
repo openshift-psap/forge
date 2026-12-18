@@ -4,6 +4,7 @@ groups:
     - report_request_status
     - report_request_scatter
     - report_overhead_analysis
+    - report_endpoint_rps_scaling
     - report_prometheus_metrics
     - report_payload_resources
     - report_auth_saturation
@@ -25,6 +26,7 @@ groups:
     - report_request_scatter
     - report_deployment_profile
     - report_overhead_analysis
+    - report_endpoint_rps_scaling
     - report_prometheus_metrics
     - report_payload_resources
     - report_auth_saturation

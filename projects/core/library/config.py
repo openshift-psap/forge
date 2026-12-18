@@ -270,6 +270,11 @@ class Config:
 
     def load_presets(self, preset_dir):
         for preset_file in preset_dir.glob("*.yaml"):
+            if preset_file.name.startswith("."):
+                # editor lock/backup files (e.g. Emacs '.#<name>.yaml') are matched by
+                # the glob but are not presets
+                continue
+
             with open(preset_file) as preset_f:
                 preset_dict = yaml.safe_load(preset_f)
             if "__multiple" in preset_dict:
@@ -626,7 +631,7 @@ def _load_project_config(config_file_src, config_chunk_files):
 
     for chunk_file in config_chunk_files:
         if chunk_file.name.startswith("."):
-            logger.info(f"Ignore hidden file '{chunk_file.parent}'")
+            logger.info(f"Ignore hidden file '{chunk_file}'")
             continue
 
         with open(chunk_file) as chunk_f:

@@ -15,6 +15,12 @@ POD_NAME = "maas-token-creator"
 POD_IMAGE = "registry.redhat.io/openshift4/ose-cli:latest"
 TOKEN_PATH_IN_POD = "/tmp/maas-sa-token"
 
+# curl -w format appended after the response body: a newline, then the HTTP
+# status as "FORGE_HTTP_STATUS:<code>". The status is safe to log; the body
+# never is (it contains the API key on success).
+CURL_STATUS_WRITE_OUT = r"\nFORGE_HTTP_STATUS:%{http_code}"
+STATUS_MARKER = "\nFORGE_HTTP_STATUS:"
+
 
 @entrypoint
 def run(
@@ -131,6 +137,9 @@ def create_sa_token(args, ctx):
 @task
 def request_maas_token(args, ctx):
     """Request an ephemeral authentication token from the MaaS gateway."""
+    # "1h" is the gateway's maximum for ephemeral keys: anything longer is
+    # rejected with "ephemeral key expiration (...) cannot exceed 1h0m0s".
+    # Long-running callers must refresh the key instead of asking for more.
     payload = json.dumps(
         {
             "name": "forge-test-key",
@@ -145,11 +154,13 @@ def request_maas_token(args, ctx):
         f" {shlex.quote(args.gateway_url + '/maas-api/v1/api-keys')}"
         f" -H 'Content-Type: application/json'"
         f' -H "Authorization: Bearer $(cat {TOKEN_PATH_IN_POD})"'
+        f" -w {shlex.quote(CURL_STATUS_WRITE_OUT)}"
         f" -d {shlex.quote(payload)}"
     )
     # Safe to log: the SA token is referenced via $(cat ...), only substituted
     # inside the pod at runtime — it never appears in the command text.
-    # The response (which contains the API key) must never be logged.
+    # The response (which contains the API key) must never be logged, but its
+    # HTTP status is extracted and reported on failure.
     logger.info(f"Requesting MaaS API key: {curl_cmd}")
     logger.info(f"<safe command> {curl_cmd}")
 
@@ -162,17 +173,34 @@ def request_maas_token(args, ctx):
         handled_secretly=True,
     )
 
-    if not result.stdout.strip():
+    if STATUS_MARKER in result.stdout:
+        body, _, status = result.stdout.rpartition(STATUS_MARKER)
+        http_status = status.strip()
+    else:
+        body = result.stdout
+        http_status = "unknown"
+
+    if not body.strip():
         raise RuntimeError(
             f"MaaS API key creation returned empty response "
-            f"(url={args.gateway_url}/maas-api/v1/api-keys, "
+            f"(http_status={http_status}, "
+            f"url={args.gateway_url}/maas-api/v1/api-keys, "
             f"subscription={args.subscription_name})"
         )
 
-    response = json.loads(result.stdout)
+    try:
+        response = json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"MaaS API key creation returned a non-JSON response (http_status={http_status})"
+        ) from exc
+
     api_key = response.get("key")
     if not api_key:
-        raise RuntimeError("Failed to create MaaS API key: response did not contain 'key'")
+        raise RuntimeError(
+            f"Failed to create MaaS API key: response did not contain 'key' "
+            f"(http_status={http_status})"
+        )
 
     fd = tempfile.mkstemp(prefix="maas-api-key-", suffix=".key")
     os.write(fd[0], api_key.encode())
@@ -211,7 +239,7 @@ def request_maas_token(args, ctx):
             f"(CONNLINK-2020). Raise spec.evaluatorCacheSize on the Authorino CR."
         )
 
-    return f"API key written to {fd[1]} (length: {api_key_length} bytes)"
+    return f"API key written to {fd[1]} (length: {api_key_length} bytes, HTTP {http_status})"
 
 
 @always

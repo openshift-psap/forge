@@ -48,6 +48,60 @@ logger = logging.getLogger(__name__)
 
 REPORT_TITLE = "Test Status Report"
 
+# Preferred red-flag thresholds for the ag_praxis test status report.
+# The project config (orchestration/config.d/caliper.yaml) declares the same
+# keys, all null: null means "use the preferred value defined here", a
+# non-null value is an explicit override.
+PRAXIS_STATUS_THRESHOLDS: dict[str, float | None] = {
+    # guidellm benchmarks
+    "error_rate_warn": 0.001,  # fraction of requests
+    "error_rate_red": 0.01,
+    "ttft_p95_warn": None,  # seconds; None = informational only
+    "ttft_p95_red": None,
+    "tpot_p95_warn": None,
+    "tpot_p95_red": None,
+    # control plane
+    "apiserver_5xx_rate_warn": 0.0,  # req/s, mean over the capture window
+    "apiserver_5xx_rate_red": 1.0,
+    "apiserver_inflight_warn": 200.0,
+    "apiserver_inflight_red": 500.0,
+    "control_plane_cpu_warn": 0.70,  # fraction of capacity
+    "control_plane_cpu_red": 0.90,
+    # worker nodes
+    "node_cpu_warn": 0.80,
+    "node_cpu_red": 0.90,
+    "node_memory_warn": 0.85,
+    "node_memory_red": 0.95,
+    # pod usage vs limits
+    "pod_cpu_limit_warn": 0.80,  # fraction of the pod limit
+    "pod_cpu_limit_red": 0.90,
+    "pod_memory_limit_warn": 0.80,
+    "pod_memory_limit_red": 0.90,
+    # gateway / praxis-specific
+    "istio_5xx_ratio_warn": 0.001,
+    "istio_5xx_ratio_red": 0.01,
+    "kuadrant_error_rate_warn": None,
+    "kuadrant_error_rate_red": 0.0,
+    "shim_reload_failure_warn": None,
+    "shim_reload_failure_red": 0.0,
+    "flowcontrol_rejected_warn": None,
+    "flowcontrol_rejected_red": 0.0,
+    "authorino_cpu_warn": 2.0,  # cores per pod (no limits captured)
+    "authorino_cpu_red": 4.0,
+}
+
+
+def resolve_praxis_thresholds(overrides: dict[str, float | None] | None) -> dict[str, float | None]:
+    """Resolve the report thresholds, ag_praxis flavor.
+
+    Preference order: non-null config override > ``PRAXIS_STATUS_THRESHOLDS``
+    > caliper ``DEFAULT_STATUS_THRESHOLDS``. A null value in the config means
+    "no override", so the all-null project defaults resolve to the preferred
+    values instead of disabling the red flags.
+    """
+    explicit = {key: value for key, value in (overrides or {}).items() if value is not None}
+    return resolve_thresholds({**PRAXIS_STATUS_THRESHOLDS, **explicit})
+
 
 def build_praxis_status_sections(
     group_results: list[CaptureGroupResult],
@@ -356,7 +410,7 @@ def generate_composed_test_status_report(
 ) -> Path | None:
     """One composed report: guidellm + generic prometheus + praxis sections."""
     settings = plugin_settings or {}
-    thresholds = resolve_thresholds(settings.get("test_status_thresholds"))
+    thresholds = resolve_praxis_thresholds(settings.get("test_status_thresholds"))
     legend_keys = settings.get("legend_keys")
 
     guidellm_records = [
