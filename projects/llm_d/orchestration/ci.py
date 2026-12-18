@@ -64,6 +64,9 @@ def init_vaults_for_phase(phase: str):
         extra_mandatory.extend(rhoai_list_mandatory_vaults())
     elif phase == "test":
         extra_mandatory.extend(dashboard_csv.list_vaults())
+    elif phase == "nightly":
+        extra_mandatory.extend(_nightly_catalog_vaults())
+        extra_mandatory.extend(caliper_export_list_vaults())
 
     vault.phase_vault_init(phase, extra_mandatory=(extra_mandatory or None))
 
@@ -107,8 +110,18 @@ def main(ctx, preset):
     init_vaults_for_phase(ctx.invoked_subcommand)
     ensure_mlflow_destination_marker()
 
-    if ctx.invoked_subcommand not in ("export-artifacts", "replot"):
+    if ctx.invoked_subcommand not in ("export-artifacts", "replot", "nightly"):
         ensure_kubeconfig_works()
+
+
+@main.command()
+@click.pass_context
+@ci_lib.safe_ci_entrypoint
+def nightly(ctx) -> None:
+    """Check for a new RHOAI nightly catalog and run the simulator smoke test."""
+    from projects.core.nightly.handler import run as run_nightly
+
+    run_nightly()
 
 
 @main.command()
@@ -228,7 +241,15 @@ def post_cleanup(ctx) -> int:
     return 0
 
 
+def _nightly_catalog_vaults() -> list[str]:
+    return [config.project.get_config("platform.rhoai.custom_catalog.pull_secret.vault.name")]
+
+
 def _resolve_spec_defaults(spec: dict) -> None:
+    if spec.get("pipeline") == "nightly":
+        secret_refs = spec.get("secretRefs") or []
+        spec["secretRefs"] = list(dict.fromkeys([*secret_refs, *_nightly_catalog_vaults()]))
+
     if not spec.get("cluster") and not spec.get("clusterless"):
         default_cluster = config.project.get_config("ci_job.llm_d.default_cluster", None)
         if default_cluster:

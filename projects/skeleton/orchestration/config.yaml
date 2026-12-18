@@ -115,3 +115,18 @@ agentic_review:
     enabled: true
   config_review:
     enabled: true
+
+platform:
+  rhoai:
+    custom_catalog:
+      image: null
+      pull_secret:
+        vault:
+          name: psap-rhoai-rc
+          content: rhoai_rc.secret
+
+# The Quay receiver passes the product version alongside the pinned image.
+cpt:
+  kpi:
+    labels:
+      product_version: null
