@@ -23,6 +23,11 @@ from projects.core.nightly.base_receiver import ResolvedImage
 
 logger = logging.getLogger(__name__)
 NIGHTLY_OUTCOME_FILE = "nightly_outcome.txt"
+NIGHTLY_COMPLETION_MESSAGES = {
+    "no-op": "No new image version was detected, so no child job was launched.",
+    "success": "The nightly child job completed successfully.",
+    "error": "The nightly run failed. See task logs for failure details.",
+}
 
 
 def _get_source_config() -> tuple[str, dict]:
@@ -54,22 +59,35 @@ def _resolve_class(dotted_path: str):
     return getattr(mod, class_name)
 
 
-def _get_forge_job_env(
-    forge_pull_sha: str | None, forge_pull_number: int | str | None
-) -> dict[str, str]:
-    """Choose the Forge ref passed to the child FournosJob.
+def _get_fjob_env(fjob_env: dict) -> dict[str, str]:
+    """Build the env passed to the child FournosJob.
 
-    An explicit SHA takes precedence over an explicit PR number. If neither
-    is configured, inherit the resolved parent ref, then its PR number.
+    ``fjob_env`` (``nightly.fjob.env``) lists the env keys to pass, in
+    precedence order, mapped to their configured values (null = inherit from
+    the parent job). The first key with a value wins; a configured value beats
+    the value inherited from the parent job's environment.
     """
-    if forge_pull_sha:
-        return {"PULL_PULL_SHA": str(forge_pull_sha)}
-    if forge_pull_number:
-        return {"PULL_NUMBER": str(forge_pull_number)}
-    if inherited_pull_sha := os.environ.get("PULL_PULL_SHA"):
-        return {"PULL_PULL_SHA": inherited_pull_sha}
-    if inherited_pull_number := os.environ.get("PULL_NUMBER"):
-        return {"PULL_NUMBER": inherited_pull_number}
+    if not isinstance(fjob_env, dict) or not fjob_env:
+        raise ValueError("nightly.fjob.env must be a non-empty mapping of env keys")
+
+    for env_key, configured in fjob_env.items():
+        if not isinstance(env_key, str) or not env_key.strip():
+            raise ValueError(f"nightly.fjob.env keys must be non-empty strings, got {env_key!r}")
+        if configured is None or isinstance(configured, str):
+            continue
+        if isinstance(configured, int) and not isinstance(configured, bool):
+            continue
+        raise ValueError(
+            f"nightly.fjob.env['{env_key}'] must be a string, an integer, or null, "
+            f"got {type(configured).__name__}"
+        )
+
+    for env_key, configured in fjob_env.items():
+        if configured:
+            return {env_key: str(configured)}
+    for env_key in fjob_env:
+        if inherited := os.environ.get(env_key):
+            return {env_key: inherited}
     return {}
 
 
@@ -122,10 +140,9 @@ def _confirm_nightly(
 
 
 @requires(
-    cluster="nightly.cluster",
-    pipeline="nightly.pipeline",
-    preset="nightly.preset",
-    owner="nightly.owner",
+    cluster="nightly.fjob.cluster",
+    pipeline="nightly.fjob.pipeline",
+    owner="nightly.fjob.owner",
 )
 def _create_fournos_job(
     project: str, image: ResolvedImage, verifier_cfg: dict, verifier, _cfg
@@ -135,21 +152,24 @@ def _create_fournos_job(
 
     namespace = os.environ.get("FOURNOS_WORKLOAD_NAMESPACE", "fournos-workloads")
 
-    args_list = [_cfg.preset] if _cfg.preset else []
+    forge_args = config.project.get_config("nightly.forge.args")
+    if forge_args is None:
+        args_list = []
+    elif isinstance(forge_args, list) and all(
+        isinstance(arg, str) and arg.strip() for arg in forge_args
+    ):
+        args_list = forge_args
+    else:
+        raise ValueError("nightly.forge.args must be null or a list of non-empty strings")
 
-    forge_pull_sha = config.project.get_config(
-        "nightly.forge_pull_sha", None, print=False, warn=False
-    )
-    forge_pull_number = config.project.get_config(
-        "nightly.forge_pull_number", None, print=False, warn=False
-    )
+    fjob_env = config.project.get_config("nightly.fjob.env")
 
     # Fournos resolves PULL_NUMBER to its latest commit before this phase.
-    job_env = _get_forge_job_env(forge_pull_sha, forge_pull_number)
+    job_env = _get_fjob_env(fjob_env)
 
     version = image.version
-    overrides = dict(config.project.get_config("nightly.child_overrides", {}, warn=False))
-    if version_key := config.project.get_config("nightly.version_key", None, warn=False):
+    overrides = dict(config.project.get_config("nightly.forge.configOverrides") or {})
+    if version_key := config.project.get_config("nightly.forge.version_key"):
         overrides[version_key] = version
     overrides.update(image.overrides)
     if mlflow_experiment := verifier_cfg.get("experiment"):
@@ -205,29 +225,16 @@ def _create_test_metadata(
     child_mlflow_run_metadata: dict[str, str] | None = None,
 ) -> None:
     """Write Caliper test metadata so the caliper export ``run_naming``
-    templates can resolve the ``{outcome}`` placeholder and export nightly parameters."""
+    templates can resolve the ``{outcome}`` placeholder and export nightly parameters.
+
+    The metadata marker and ``parameters.json`` are stored in a dedicated
+    ``NextArtifactDir`` so the nightly status forms its own test directory
+    in the artifact tree."""
     outcome_file = env.ARTIFACT_DIR / NIGHTLY_OUTCOME_FILE
     outcome = outcome_file.read_text().strip() if outcome_file.exists() else "error"
-    completion_messages = {
-        "no-op": "No new image version was detected, so no child job was launched.",
-        "success": "The nightly child job completed successfully.",
-        "error": "The nightly run failed. See task logs for failure details.",
-    }
-    completion_message = completion_messages.get(
-        outcome, "The nightly run failed. See task logs for failure details."
+    completion_message = NIGHTLY_COMPLETION_MESSAGES.get(
+        outcome, NIGHTLY_COMPLETION_MESSAGES["error"]
     )
-
-    labels = {"outcome": outcome}
-    create_test_metadata(
-        env.ARTIFACT_DIR,
-        labels,
-        dump_config=False,
-        completion=CompletionData(
-            success=outcome in ("no-op", "success"),
-            message=completion_message,
-        ),
-    )
-    logger.info("Wrote test labels: %s", labels)
 
     parameters = {"outcome": outcome}
     if version is not None and isinstance(version_parameter, str) and version_parameter.strip():
@@ -238,8 +245,21 @@ def _create_test_metadata(
         if test_experiment := child_mlflow_run_metadata.get("test_experiment"):
             parameters["test_experiment"] = test_experiment
 
-    parameters_file = env.ARTIFACT_DIR / "parameters.json"
-    parameters_file.write_text(json.dumps(parameters, indent=2, sort_keys=True) + "\n")
+    labels = {"outcome": outcome}
+    with env.NextArtifactDir("nightly_metadata"):
+        create_test_metadata(
+            env.ARTIFACT_DIR,
+            labels,
+            dump_config=False,
+            completion=CompletionData(
+                success=outcome in ("no-op", "success"),
+                message=completion_message,
+            ),
+        )
+        logger.info("Wrote test labels: %s", labels)
+
+        parameters_file = env.ARTIFACT_DIR / "parameters.json"
+        parameters_file.write_text(json.dumps(parameters, indent=2, sort_keys=True) + "\n")
     logger.info("Wrote nightly MLflow parameters: %s", sorted(parameters))
 
 
@@ -261,28 +281,24 @@ def run():
             image = _receive_image(source_name, receiver_cfg)
             image_version = image.version
         except Exception as exc:
-            logger.error("receive-image failed (%s); error details redacted", type(exc).__name__)
+            logger.exception("receive-image failed")
             (env.ARTIFACT_DIR / NIGHTLY_OUTCOME_FILE).write_text("error")
             ci_lib.add_notification_file(
                 "nightly-receive-image-failed",
-                "FATAL: image receiver failed; error details were redacted to protect credentials.",
+                f"FATAL: image receiver failed ({type(exc).__name__}): {exc}",
             )
-            raise RuntimeError(
-                "Nightly image receiver failed; error details were redacted"
-            ) from None
+            raise
 
         try:
             child_mlflow_run_metadata = _confirm_nightly(project, image, source_name, verifier_cfg)
         except Exception as exc:
-            logger.error("confirm-nightly failed (%s); error details redacted", type(exc).__name__)
+            logger.exception("confirm-nightly failed")
             (env.ARTIFACT_DIR / NIGHTLY_OUTCOME_FILE).write_text("error")
             ci_lib.add_notification_file(
                 "nightly-confirm-failed",
-                "FATAL: nightly verification or job submission failed; "
-                "error details were redacted to protect credentials.",
+                f"FATAL: nightly verification or job submission failed "
+                f"({type(exc).__name__}): {exc}",
             )
-            raise RuntimeError(
-                "Nightly verification or job submission failed; error details were redacted"
-            ) from None
+            raise
     finally:
         _create_test_metadata(image_version, version_parameter, child_mlflow_run_metadata)

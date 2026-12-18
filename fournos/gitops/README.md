@@ -6,10 +6,6 @@ This directory contains the ArgoCD GitOps configuration for deploying FORGE comp
 
 ```
 gitops/
-├── applications/           # ArgoCD Application manifests
-│   ├── forge-development.yaml
-│   ├── forge-production.yaml
-│   └── kustomization.yaml
 ├── base/                  # Base Kubernetes manifests
 │   ├── images/            # Image build configurations
 │   │   ├── imagestream.yaml
@@ -22,6 +18,15 @@ gitops/
 │   │   ├── pipeline-test-only.yaml
 │   │   ├── pipeline-replot.yaml
 │   │   └── kustomization.yaml
+│   └── kustomization.yaml
+├── applications/           # ArgoCD Application manifests
+│   ├── forge-development.yaml
+│   ├── forge-production.yaml
+│   ├── forge-intlab-production.yaml
+│   ├── forge-intlab-nightlies.yaml
+│   └── kustomization.yaml
+├── nightlies/             # Recurring FournosJob templates (cron-scheduled)
+│   ├── skeleton-nightly-status.yaml
 │   └── kustomization.yaml
 └── overlays/             # Environment-specific configurations
     ├── development/
@@ -52,6 +57,18 @@ gitops/
 | `forge-replot` | replot | export-artifacts | Re-run visualization/postprocessing |
 
 Select a pipeline via `spec.pipeline` in the FournosJob CR (default: `fournos-full`).
+
+### Nightlies
+
+Recurring FournosJobs, declared in `nightlies/`. A FournosJob with a
+`spec.schedule` cron expression acts as a template in Recurring phase: the
+fournos operator never runs the template itself — it creates a child
+FournosJob CR on every cron tick. GitOps only needs to keep the template in
+sync; the recursion belongs to the operator.
+
+- `skeleton-nightly-status` — daily at 03:00 UTC. Runs the `nightly` pipeline
+  with the `nightly-status` preset: checks for a new RHOAI-3.7 nightly catalog
+  digest and triggers a clusterless skeleton test when one is detected.
 
 ### FournosJob `spec.env` variables
 
@@ -110,6 +127,13 @@ Apply the Intlab-specific Application definition only in the Intlab cluster:
 
 ```bash
 oc apply -f gitops/applications/forge-intlab-production.yaml
+```
+
+The recurring nightlies are deployed by their own Intlab-specific
+Application, sourcing `nightlies/` directly:
+
+```bash
+oc apply -f gitops/applications/forge-intlab-nightlies.yaml
 ```
 
 ## Deployment

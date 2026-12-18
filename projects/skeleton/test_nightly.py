@@ -36,7 +36,9 @@ def test_clusterless_nightly_image_handoff(monkeypatch, tmp_path, caplog):
     config.project = None
     config.write_variables_override(job["args"], job["variables_overrides"])
     config.init(orchestration, apply_cluster_config=False)
-    assert config.project.get_config(config.project.get_config("nightly.version_key")) == digest
+    assert (
+        config.project.get_config(config.project.get_config("nightly.forge.version_key")) == digest
+    )
     monkeypatch.setattr(test_skeleton, "create_seed_data_with_completion", Mock())
     with caplog.at_level(logging.INFO):
         assert test_skeleton.do_test() == 0
