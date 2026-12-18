@@ -10,234 +10,116 @@
 __cpt: true
 
 # ──────────────────────────────────────────────
-# vLLM Release — Tier 1 models
-# ──────────────────────────────────────────────
-cpt-vllm-release:
-  __description: "vLLM Release CPT — Tier 1 models across all workload profiles"
-  __engine: vllm
-  rhaiis.engines.vllm.args.enable-prefix-caching: true
-  __models:
-    llama-70b/tp4:
-    llama-70b/tp2:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 2
-    llama-70b-bf16/tp4:
-    llama-70b-bf16/tp2:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 2
-    granite-8b-bf16/tp1:
-    mistral-24b/tp1:
-    mistral-24b-bf16/tp1:
-    qwen25-7b/tp1:
-    qwen25-7b-bf16/tp1:
-  __workloads:
-    - ci-quick
-    - profile1
-    - profile2
-    - profile3
-    - profile4
-  rhaiis.profiler.enabled: true
-  tests.rhaiis.warmup: false
-  tests.rhaiis.run_benchmark: true
-  caliper.postprocess.csv_dashboard.enabled: true
-  tests.rhaiis.slack_notify_always: true
-  rhaiis.agent_analysis.enabled: false
-
-# ──────────────────────────────────────────────
-# SGLang Release — Tier 1 models
-# ──────────────────────────────────────────────
-cpt-sglang-competitive:
-  __description: "SGLang Release CPT — Tier 1 models across all workload profiles"
-  __engine: sglang
-  rhaiis.engines.sglang.args.disable-radix-cache: false
-  __models:
-    llama-70b/tp4:
-    llama-70b-bf16/tp4:
-    granite-8b-bf16/tp1:
-    mistral-24b/tp1:
-    mistral-24b-bf16/tp1:
-    qwen25-7b/tp1:
-    qwen25-7b-bf16/tp1:
-  __workloads:
-    - ci-quick
-    - profile1
-    - profile2
-    - profile3
-    - profile4
-  rhaiis.profiler.enabled: true
-  tests.rhaiis.warmup: false
-  tests.rhaiis.run_benchmark: true
-  caliper.postprocess.csv_dashboard.enabled: true
-  tests.rhaiis.slack_notify_always: true
-  rhaiis.agent_analysis.enabled: false
-
-# ──────────────────────────────────────────────
-# TensorRT-LLM Release — NVIDIA only
-# ──────────────────────────────────────────────
-cpt-trtllm-competitive:
-  __description: "TensorRT-LLM Release CPT — supported NVIDIA models across all workload profiles"
-  __engine: trtllm
-  rhaiis.engines.trtllm.trtllm_config.kv_cache_config.enable_block_reuse: true
-  __accelerator: nvidia
-  __models:
-    llama-70b/tp4:
-    mistral-24b/tp1:
-    qwen25-7b/tp1:
-  __workloads:
-    - ci-quick
-    - profile1
-    - profile2
-    - profile3
-    - profile4
-  rhaiis.profiler.enabled: true
-  tests.rhaiis.warmup: false
-  tests.rhaiis.run_benchmark: true
-  caliper.postprocess.csv_dashboard.enabled: true
-  tests.rhaiis.slack_notify_always: true
-  rhaiis.agent_analysis.enabled: false
-
-# ──────────────────────────────────────────────
-# vLLM Competitive — wider model coverage
-# ──────────────────────────────────────────────
-cpt-vllm-competitive:
-  __description: "vLLM Competitive CPT — wide model coverage for cross-engine comparison"
-  __engine: vllm
-  rhaiis.engines.vllm.args.enable-prefix-caching: true
-  __models:
-    llama-70b/tp4:
-    llama-70b-bf16/tp4:
-    granite-8b-bf16/tp1:
-    mistral-24b/tp1:
-    mistral-24b-bf16/tp1:
-    qwen25-7b/tp1:
-    qwen25-7b-bf16/tp1:
-    llama-8b/tp1:
-    llama-4-scout/tp2:
-    llama-4-maverick/tp8:
-    qwen3-235b/tp4:
-    deepseek-r1/tp8:
-  __workloads:
-    - ci-quick
-    - profile1
-    - profile2
-    - profile3
-    - profile4
-  rhaiis.profiler.enabled: true
-  tests.rhaiis.warmup: false
-  tests.rhaiis.run_benchmark: true
-  caliper.postprocess.csv_dashboard.enabled: true
-  tests.rhaiis.slack_notify_always: true
-  rhaiis.agent_analysis.enabled: false
-
-# ──────────────────────────────────────────────
 # RHAIIS 3.6 release regression — H200
 # ──────────────────────────────────────────────
-cpt-rhaiis-3.6-h200:
-  __description: "RHAIIS 3.6 release regression — H200 model matrix"
-  __engine: vllm
-  rhaiis.engines.vllm.args.enable-prefix-caching: true
-  __accelerator: nvidia
-  __gpu_type: h200
-  __clusters:
-    - hera
-    - zeus
-    - old-zeus
-    - athena-fire
-    - janus
-  __models:
-    qwen3-vl-30b/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-    qwen3-5-122b/tp2:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 2
-      rhaiis.engines.vllm.args.reasoning-parser: qwen3
-      rhaiis.engines.vllm.args.language-model-only: true
-    qwen3-5-397b/tp4:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 4
-      rhaiis.engines.vllm.args.reasoning-parser: qwen3
-      rhaiis.engines.vllm.args.language-model-only: true
-    deepseek-v4-pro/tp8:
-      __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
-      rhaiis.engines.vllm.args.tensor-parallel-size: 8
-      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
-      rhaiis.engines.vllm.args.tokenizer-mode: deepseek_v4
-      rhaiis.engines.vllm.args.tool-call-parser: deepseek_v4
-      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
-      rhaiis.engines.vllm.args.reasoning-parser: deepseek_v4
-    gemma-4-26b-fp8/tp2:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 2
-      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
-      rhaiis.engines.vllm.args.reasoning-parser: gemma4
-      rhaiis.engines.vllm.args.tool-call-parser: gemma4
-      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
-    gemma-4-26b-bf16/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-    gemma-4-31b-bf16/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-    gemma-4-31b-fp8-block/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
-      rhaiis.engines.vllm.args.reasoning-parser: gemma4
-      rhaiis.engines.vllm.args.tool-call-parser: gemma4
-      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
-    gemma-4-e4b/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-    gemma-4-12b/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-    nemotron3super-120b/tp2:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 2
-      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
-    nemotron3ultra-550b/tp8:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 8
-      rhaiis.engines.vllm.args.enable-expert-parallel: true
-      rhaiis.engines.vllm.args.reasoning-parser: nemotron_v3
-      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
-      rhaiis.engines.vllm.args.tool-call-parser: qwen3_coder
-    gpt-oss-120b/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-      # Chat-completions requests trigger harmony errors on this
-      # checkpoint; benchmark via text completions instead.
-      benchmarks.guidellm.args.request_type: /v1/completions
-    ministral-14b/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-    muse-glimmer/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-      rhaiis.engines.vllm.args.generation-config: auto
-      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
-      rhaiis.engines.vllm.args.tool-call-parser: muse_glimmer
-      rhaiis.engines.vllm.args.reasoning-parser: muse_glimmer
-    deepseek-v4-flash-base/tp4:
-      __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
-      rhaiis.engines.vllm.args.tensor-parallel-size: 4
-      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
-      rhaiis.engines.vllm.args.tokenizer-mode: deepseek_v4
-      rhaiis.engines.vllm.args.tool-call-parser: deepseek_v4
-      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
-      rhaiis.engines.vllm.args.reasoning-parser: deepseek_v4
-    google-translategemma/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-      # The checkpoint's chat template only accepts structured
-      # source/target language-code content, so chat-completions requests
-      # are rejected (400); benchmark via raw completions instead.
-      benchmarks.guidellm.args.request_type: /v1/completions
-    qwen3-8-27b-int4/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
-      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
-      rhaiis.engines.vllm.args.tool-call-parser: qwen3_xml
-      rhaiis.engines.vllm.args.reasoning-parser: qwen3
-      rhaiis.engines.vllm.args.mm-encoder-tp-mode: data
-    qwen3-8-27b-bf16/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-      rhaiis.engines.vllm.args.reasoning-parser: qwen3
-    glm-5-3-flash/tp8:
-      __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
-      rhaiis.engines.vllm.args.tensor-parallel-size: 8
-      rhaiis.engines.vllm.args.kv-cache-dtype: bfloat16
-  __workloads: [ci-quick, profile1, profile2, profile4, profile7, profile6]
-  rhaiis.profiler.enabled: true
-  tests.rhaiis.warmup: false
-  tests.rhaiis.run_benchmark: true
-  caliper.postprocess.csv_dashboard.enabled: true
-  tests.rhaiis.slack_notify_always: true
-  rhaiis.agent_analysis.enabled: false
+# cpt-rhaiis-3.6-h200:
+#   __description: "RHAIIS 3.6 release regression — H200 model matrix"
+#   __engine: vllm
+#   rhaiis.engines.vllm.args.enable-prefix-caching: true
+#   __accelerator: nvidia
+#   __gpu_type: h200
+#   __clusters:
+#     - hera
+#     - zeus
+#     - old-zeus
+#     - athena-fire
+#     - janus
+#   __models:
+#     qwen3-vl-30b/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#     qwen3-5-122b/tp2:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 2
+#       rhaiis.engines.vllm.args.reasoning-parser: qwen3
+#       rhaiis.engines.vllm.args.language-model-only: true
+#     qwen3-5-397b/tp4:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 4
+#       rhaiis.engines.vllm.args.reasoning-parser: qwen3
+#       rhaiis.engines.vllm.args.language-model-only: true
+#     deepseek-v4-pro/tp8:
+#       __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 8
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.tokenizer-mode: deepseek_v4
+#       rhaiis.engines.vllm.args.tool-call-parser: deepseek_v4
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.reasoning-parser: deepseek_v4
+#     gemma-4-26b-fp8/tp2:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 2
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.reasoning-parser: gemma4
+#       rhaiis.engines.vllm.args.tool-call-parser: gemma4
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#     gemma-4-26b-bf16/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#     gemma-4-31b-bf16/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#     gemma-4-31b-fp8-block/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.reasoning-parser: gemma4
+#       rhaiis.engines.vllm.args.tool-call-parser: gemma4
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#     gemma-4-e4b/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#     gemma-4-12b/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#     nemotron3super-120b/tp2:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 2
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#     nemotron3ultra-550b/tp8:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 8
+#       rhaiis.engines.vllm.args.enable-expert-parallel: true
+#       rhaiis.engines.vllm.args.reasoning-parser: nemotron_v3
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.tool-call-parser: qwen3_coder
+#     gpt-oss-120b/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       # Chat-completions requests trigger harmony errors on this
+#       # checkpoint; benchmark via text completions instead.
+#       benchmarks.guidellm.args.request_type: /v1/completions
+#     ministral-14b/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#     muse-glimmer/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.generation-config: auto
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.tool-call-parser: muse_glimmer
+#       rhaiis.engines.vllm.args.reasoning-parser: muse_glimmer
+#     deepseek-v4-flash-base/tp4:
+#       __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 4
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.tokenizer-mode: deepseek_v4
+#       rhaiis.engines.vllm.args.tool-call-parser: deepseek_v4
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.reasoning-parser: deepseek_v4
+#     google-translategemma/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       # The checkpoint's chat template only accepts structured
+#       # source/target language-code content, so chat-completions requests
+#       # are rejected (400); benchmark via raw completions instead.
+#       benchmarks.guidellm.args.request_type: /v1/completions
+#     qwen3-8-27b-int4/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.tool-call-parser: qwen3_xml
+#       rhaiis.engines.vllm.args.reasoning-parser: qwen3
+#       rhaiis.engines.vllm.args.mm-encoder-tp-mode: data
+#     qwen3-8-27b-bf16/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.reasoning-parser: qwen3
+#     glm-5-3-flash/tp8:
+#       __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 8
+#       rhaiis.engines.vllm.args.kv-cache-dtype: bfloat16
+#   __workloads: [ci-quick, profile1, profile2, profile4, profile7, profile6]
+#   rhaiis.profiler.enabled: true
+#   tests.rhaiis.warmup: false
+#   tests.rhaiis.run_benchmark: true
+#   caliper.postprocess.csv_dashboard.enabled: true
+#   tests.rhaiis.slack_notify_always: true
+#   rhaiis.agent_analysis.enabled: false
 
 # ──────────────────────────────────────────────
 # RHAIIS 3.6 release regression — H200 (no reasoning parser)
@@ -314,74 +196,74 @@ cpt-rhaiis-3.6-h200-no-reasoning-parser:
 # ──────────────────────────────────────────────
 # RHAIIS 3.6 release regression — B200
 # ──────────────────────────────────────────────
-cpt-rhaiis-3.6-b200:
-  __description: "RHAIIS 3.6 release regression — B200 model matrix"
-  __engine: vllm
-  rhaiis.engines.vllm.args.enable-prefix-caching: true
-  __accelerator: nvidia
-  __gpu_type: b200
-  __clusters: [b200]
-  __models:
-    gpt-oss-120b/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-      benchmarks.guidellm.args.request_type: /v1/completions
-    nemotron3super-120b-nvfp4/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
-    gemma-4-26b/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-      rhaiis.engines.vllm.args.reasoning-parser: gemma4
-      rhaiis.engines.vllm.args.tool-call-parser: gemma4
-      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
-    qwen3-5-397b/tp4:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 4
-      rhaiis.engines.vllm.args.reasoning-parser: qwen3
-      rhaiis.engines.vllm.args.language-model-only: true
-    glm-5-2/tp4:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 4
-      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
-      rhaiis.engines.vllm.args.reasoning-parser: glm45
-      rhaiis.engines.vllm.args.tool-call-parser: glm47
-      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
-    deepseek-v4-flash/tp4:
-      __workloads: [ci-quick, profile1, profile2, profile4, profile5, profile7, profile6]
-      rhaiis.engines.vllm.args.tensor-parallel-size: 4
-      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
-    muse-glimmer/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-      rhaiis.engines.vllm.args.generation-config: auto
-      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
-      rhaiis.engines.vllm.args.tool-call-parser: muse_glimmer
-      rhaiis.engines.vllm.args.reasoning-parser: muse_glimmer
-    glm-5-3-flash-nvfp4/tp4:
-      __workloads: [ci-quick, profile1, profile2, profile4, profile5, profile7, profile6]
-      rhaiis.engines.vllm.args.tensor-parallel-size: 4
-      rhaiis.engines.vllm.args.no-enable-flashinfer-autotune: true
-      rhaiis.engines.vllm.args.tool-call-parser: glm47
-      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
-      rhaiis.engines.vllm.args.reasoning-parser: glm45
-    qwen3-8-27b-nvfp4/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
-      rhaiis.engines.vllm.args.reasoning-parser: qwen3
-      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
-      rhaiis.engines.vllm.args.tool-call-parser: qwen3_xml
-    inkling-small-nvfp4/tp4:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 4
-      rhaiis.engines.vllm.args.tokenizer-mode: inkling
-      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
-      rhaiis.engines.vllm.args.tool-call-parser: inkling
-      rhaiis.engines.vllm.args.reasoning-parser: inkling
-      rhaiis.engines.vllm.args.enable-expert-parallel: true
-    qwen3-vl-30b/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-  __workloads: [ci-quick, profile1, profile2, profile4, profile7, profile6]
-  rhaiis.profiler.enabled: true
-  tests.rhaiis.warmup: false
-  tests.rhaiis.run_benchmark: true
-  caliper.postprocess.csv_dashboard.enabled: true
-  tests.rhaiis.slack_notify_always: true
-  rhaiis.agent_analysis.enabled: false
+# cpt-rhaiis-3.6-b200:
+#   __description: "RHAIIS 3.6 release regression — B200 model matrix"
+#   __engine: vllm
+#   rhaiis.engines.vllm.args.enable-prefix-caching: true
+#   __accelerator: nvidia
+#   __gpu_type: b200
+#   __clusters: [b200]
+#   __models:
+#     gpt-oss-120b/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       benchmarks.guidellm.args.request_type: /v1/completions
+#     nemotron3super-120b-nvfp4/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#     gemma-4-26b/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.reasoning-parser: gemma4
+#       rhaiis.engines.vllm.args.tool-call-parser: gemma4
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#     qwen3-5-397b/tp4:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 4
+#       rhaiis.engines.vllm.args.reasoning-parser: qwen3
+#       rhaiis.engines.vllm.args.language-model-only: true
+#     glm-5-2/tp4:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 4
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.reasoning-parser: glm45
+#       rhaiis.engines.vllm.args.tool-call-parser: glm47
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#     deepseek-v4-flash/tp4:
+#       __workloads: [ci-quick, profile1, profile2, profile4, profile5, profile7, profile6]
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 4
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#     muse-glimmer/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.generation-config: auto
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.tool-call-parser: muse_glimmer
+#       rhaiis.engines.vllm.args.reasoning-parser: muse_glimmer
+#     glm-5-3-flash-nvfp4/tp4:
+#       __workloads: [ci-quick, profile1, profile2, profile4, profile5, profile7, profile6]
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 4
+#       rhaiis.engines.vllm.args.no-enable-flashinfer-autotune: true
+#       rhaiis.engines.vllm.args.tool-call-parser: glm47
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.reasoning-parser: glm45
+#     qwen3-8-27b-nvfp4/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.reasoning-parser: qwen3
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.tool-call-parser: qwen3_xml
+#     inkling-small-nvfp4/tp4:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 4
+#       rhaiis.engines.vllm.args.tokenizer-mode: inkling
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.tool-call-parser: inkling
+#       rhaiis.engines.vllm.args.reasoning-parser: inkling
+#       rhaiis.engines.vllm.args.enable-expert-parallel: true
+#     qwen3-vl-30b/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#   __workloads: [ci-quick, profile1, profile2, profile4, profile7, profile6]
+#   rhaiis.profiler.enabled: true
+#   tests.rhaiis.warmup: false
+#   tests.rhaiis.run_benchmark: true
+#   caliper.postprocess.csv_dashboard.enabled: true
+#   tests.rhaiis.slack_notify_always: true
+#   rhaiis.agent_analysis.enabled: false
 
 # ──────────────────────────────────────────────
 # RHAIIS 3.6 release regression — B200 (no reasoning parser)
@@ -451,96 +333,96 @@ cpt-rhaiis-3.6-b200-no-reasoning-parser:
 # ──────────────────────────────────────────────
 # RHAIIS 3.6 release regression — MI355X
 # ──────────────────────────────────────────────
-cpt-rhaiis-3.6-mi355x:
-  __description: "RHAIIS 3.6 release regression — MI355X model matrix"
-  __engine: vllm
-  rhaiis.engines.vllm.args.enable-prefix-caching: true
-  rhaiis.profiler.ranges: "100-103"
-  rhaiis.profiler.rates: [50]
-  rhaiis.profiler.max_seconds: 400
-  __accelerator: amd
-  __gpu_type: mi355x
-  __clusters: [mi355x]
-  __models:
-    gpt-oss-120b/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-      benchmarks.guidellm.args.request_type: /v1/completions
-    deepseek-v4-pro-redhat/tp8:
-      __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
-      rhaiis.engines.vllm.args.tensor-parallel-size: 8
-      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
-      rhaiis.engines.vllm.args.tokenizer-mode: deepseek_v4
-      rhaiis.engines.vllm.args.tool-call-parser: deepseek_v4
-      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
-      rhaiis.engines.vllm.args.reasoning-parser: deepseek_v4
-    gemma-4-26b-fp8/tp1:
-      rhaiis.accelerator_env_vars.amd.VLLM_ROCM_USE_AITER_MOE: 0
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
-      rhaiis.engines.vllm.args.reasoning-parser: gemma4
-      rhaiis.engines.vllm.args.tool-call-parser: gemma4
-      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
-    glm-5-3-mxfp4/tp4:
-      __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
-      rhaiis.engines.vllm.args.tensor-parallel-size: 4
-      rhaiis.engines.vllm.args.kv-cache-dtype: fp8_e4m3
-      rhaiis.engines.vllm.args.reasoning-parser: glm45
-      rhaiis.engines.vllm.args.speculative-config: '{"method":"mtp","num_speculative_tokens":5}'
-    muse-glimmer-30b-int4/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-      rhaiis.engines.vllm.args.generation-config: auto
-      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
-      rhaiis.engines.vllm.args.tool-call-parser: muse_glimmer
-      rhaiis.engines.vllm.args.reasoning-parser: muse_glimmer
-      rhaiis.engines.vllm.args.attention-backend: ROCM_AITER_FA
-    qwen3-8-27b-mxfp4/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
-      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
-      rhaiis.engines.vllm.args.tool-call-parser: qwen3_xml
-      rhaiis.engines.vllm.args.reasoning-parser: qwen3
-    qwen3-8-27b-int4/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
-      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
-      rhaiis.engines.vllm.args.tool-call-parser: qwen3_xml
-      rhaiis.engines.vllm.args.reasoning-parser: qwen3
-      rhaiis.engines.vllm.args.mm-encoder-tp-mode: data
-    gemma-4-31b-fp8-block/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
-      rhaiis.engines.vllm.args.reasoning-parser: gemma4
-      rhaiis.engines.vllm.args.tool-call-parser: gemma4
-      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
-    ministral-14b/tp1:
-      rhaiis.engines.vllm.args.tensor-parallel-size: 1
-    kimi-k2-6-fp8/tp8:
-      __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
-      rhaiis.engines.vllm.args.tensor-parallel-size: 8
-      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
-      rhaiis.engines.vllm.args.trust-remote-code: true
-      rhaiis.engines.vllm.args.attention-config: '{"mla_prefill_backend":"FLASH_ATTN"}'
-      rhaiis.engines.vllm.args.mm-encoder-tp-mode: data
-      rhaiis.engines.vllm.args.tool-call-parser: kimi_k2
-      rhaiis.engines.vllm.args.reasoning-parser: kimi_k2
-      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
-      rhaiis.env_vars.VLLM_ROCM_USE_AITER_LINEAR: "0"
-      rhaiis.env_vars.MIOPEN_CUSTOM_CACHE_DIR: /tmp/.cache/miopen
-      rhaiis.env_vars.MIOPEN_USER_DB_PATH: /tmp/.config/miopen
-      rhaiis.env_vars.NUMBA_NUM_THREADS: 16
-      rhaiis.env_vars.OPENBLAS_NUM_THREADS: 32
-      benchmarks.guidellm.args.tokenizer: '{"kind":"huggingface_auto","model":"RedHatAI/Kimi-K2.6-FP8-BLOCK","load_kwargs":{"trust_remote_code":true}}'
-    kimi-k3/tp8:
-      __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
-      rhaiis.engines.vllm.args.tensor-parallel-size: 8
-      benchmarks.guidellm.args.tokenizer: '{"kind":"huggingface_auto","model":"moonshotai/Kimi-K3","load_kwargs":{"trust_remote_code":true}}'
-  __workloads: [ci-quick, profile1, profile2, profile4, profile7, profile6]
-  rhaiis.profiler.enabled: true
-  tests.rhaiis.warmup: false
-  tests.rhaiis.run_benchmark: true
-  caliper.postprocess.csv_dashboard.enabled: true
-  tests.rhaiis.slack_notify_always: true
-  rhaiis.agent_analysis.enabled: false
+# cpt-rhaiis-3.6-mi355x:
+#   __description: "RHAIIS 3.6 release regression — MI355X model matrix"
+#   __engine: vllm
+#   rhaiis.engines.vllm.args.enable-prefix-caching: true
+#   rhaiis.profiler.ranges: "100-103"
+#   rhaiis.profiler.rates: [50]
+#   rhaiis.profiler.max_seconds: 400
+#   __accelerator: amd
+#   __gpu_type: mi355x
+#   __clusters: [mi355x]
+#   __models:
+#     gpt-oss-120b/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       benchmarks.guidellm.args.request_type: /v1/completions
+#     deepseek-v4-pro-redhat/tp8:
+#       __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 8
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.tokenizer-mode: deepseek_v4
+#       rhaiis.engines.vllm.args.tool-call-parser: deepseek_v4
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.reasoning-parser: deepseek_v4
+#     gemma-4-26b-fp8/tp1:
+#       rhaiis.accelerator_env_vars.amd.VLLM_ROCM_USE_AITER_MOE: 0
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.reasoning-parser: gemma4
+#       rhaiis.engines.vllm.args.tool-call-parser: gemma4
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#     glm-5-3-mxfp4/tp4:
+#       __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 4
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8_e4m3
+#       rhaiis.engines.vllm.args.reasoning-parser: glm45
+#       rhaiis.engines.vllm.args.speculative-config: '{"method":"mtp","num_speculative_tokens":5}'
+#     muse-glimmer-30b-int4/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.generation-config: auto
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.tool-call-parser: muse_glimmer
+#       rhaiis.engines.vllm.args.reasoning-parser: muse_glimmer
+#       rhaiis.engines.vllm.args.attention-backend: ROCM_AITER_FA
+#     qwen3-8-27b-mxfp4/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.tool-call-parser: qwen3_xml
+#       rhaiis.engines.vllm.args.reasoning-parser: qwen3
+#     qwen3-8-27b-int4/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.tool-call-parser: qwen3_xml
+#       rhaiis.engines.vllm.args.reasoning-parser: qwen3
+#       rhaiis.engines.vllm.args.mm-encoder-tp-mode: data
+#     gemma-4-31b-fp8-block/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.reasoning-parser: gemma4
+#       rhaiis.engines.vllm.args.tool-call-parser: gemma4
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#     ministral-14b/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#     kimi-k2-6-fp8/tp8:
+#       __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 8
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.trust-remote-code: true
+#       rhaiis.engines.vllm.args.attention-config: '{"mla_prefill_backend":"FLASH_ATTN"}'
+#       rhaiis.engines.vllm.args.mm-encoder-tp-mode: data
+#       rhaiis.engines.vllm.args.tool-call-parser: kimi_k2
+#       rhaiis.engines.vllm.args.reasoning-parser: kimi_k2
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.env_vars.VLLM_ROCM_USE_AITER_LINEAR: "0"
+#       rhaiis.env_vars.MIOPEN_CUSTOM_CACHE_DIR: /tmp/.cache/miopen
+#       rhaiis.env_vars.MIOPEN_USER_DB_PATH: /tmp/.config/miopen
+#       rhaiis.env_vars.NUMBA_NUM_THREADS: 16
+#       rhaiis.env_vars.OPENBLAS_NUM_THREADS: 32
+#       benchmarks.guidellm.args.tokenizer: '{"kind":"huggingface_auto","model":"RedHatAI/Kimi-K2.6-FP8-BLOCK","load_kwargs":{"trust_remote_code":true}}'
+#     kimi-k3/tp8:
+#       __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 8
+#       benchmarks.guidellm.args.tokenizer: '{"kind":"huggingface_auto","model":"moonshotai/Kimi-K3","load_kwargs":{"trust_remote_code":true}}'
+#   __workloads: [ci-quick, profile1, profile2, profile4, profile7, profile6]
+#   rhaiis.profiler.enabled: true
+#   tests.rhaiis.warmup: false
+#   tests.rhaiis.run_benchmark: true
+#   caliper.postprocess.csv_dashboard.enabled: true
+#   tests.rhaiis.slack_notify_always: true
+#   rhaiis.agent_analysis.enabled: false
 
 # ──────────────────────────────────────────────
 # RHAIIS 3.6 release regression — MI355X (no reasoning parser)
@@ -627,3 +509,570 @@ cpt-rhaiis-3.6-mi355x-no-reasoning-parser:
   caliper.postprocess.csv_dashboard.enabled: true
   tests.rhaiis.slack_notify_always: true
   rhaiis.agent_analysis.enabled: false
+
+# ──────────────────────────────────────────────
+# RHAIIS 3.7 release regression — H200
+# ──────────────────────────────────────────────
+cpt-rhaiis-3.7-h200:
+  __description: "RHAIIS 3.7 release regression — H200 model matrix"
+  __engine: vllm
+  rhaiis.engines.vllm.args.enable-prefix-caching: true
+  __accelerator: nvidia
+  __gpu_type: h200
+  __clusters:
+    - hera
+    - zeus
+    - old-zeus
+    - athena-fire
+    - janus
+  __models:
+    qwen3-vl-30b/tp1:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
+    qwen3-5-397b/tp4:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 4
+      rhaiis.engines.vllm.args.reasoning-parser: qwen3
+      rhaiis.engines.vllm.args.language-model-only: true
+    deepseek-v4-1-flash-1017/tp4:
+      __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
+      rhaiis.engines.vllm.args.tokenizer-mode: deepseek_v41
+      rhaiis.engines.vllm.args.tensor-parallel-size: 4
+      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+      rhaiis.engines.vllm.args.tool-call-parser: deepseek_v41
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+      rhaiis.engines.vllm.args.reasoning-parser: deepseek_v41
+    gemma-4-26b-fp8/tp2:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 2
+      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+      rhaiis.engines.vllm.args.tool-call-parser: gemma4
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+    gemma-4-31b-fp8-block/tp1:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
+      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+      rhaiis.engines.vllm.args.tool-call-parser: gemma4
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+    nemotron3-5-lightning-30b-nvfp4/tp1:
+      rhaiis.engines.vllm.args.mamba-backend: flashinfer
+      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
+      rhaiis.engines.vllm.args.quantization: modelopt_fp4
+      rhaiis.engines.vllm.args.moe-backend: humming
+      rhaiis.engines.vllm.args.linear-backend: humming
+      rhaiis.engines.vllm.args.mamba-ssu-algorithm: horizontal
+      rhaiis.engines.vllm.args.async-scheduling: true
+      rhaiis.engines.vllm.args.reasoning-parser: nemotron_v3
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+      rhaiis.engines.vllm.args.tool-call-parser: qwen3_coder
+      rhaiis.engines.vllm.args.mamba-ssm-cache-dtype: float16
+      rhaiis.engines.vllm.args.enable-mamba-cache-stochastic-rounding: true
+      rhaiis.engines.vllm.args.mamba-cache-philox-rounds: 5
+    nemotron3-5-super-vl-120b-nvfp4/tp1:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
+      rhaiis.engines.vllm.args.enable-expert-parallel: true
+      rhaiis.engines.vllm.args.enable-prefix-caching: true
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+      rhaiis.engines.vllm.args.reasoning-parser: nemotron_v3
+      rhaiis.engines.vllm.args.tool-call-parser: qwen3_coder
+    gpt-oss-120b/tp1:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
+      # Chat-completions requests trigger harmony errors on this
+      # checkpoint; benchmark via text completions instead.
+      benchmarks.guidellm.args.request_type: /v1/completions
+    ministral-14b/tp1:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
+    muse-glimmer/tp1:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
+      rhaiis.engines.vllm.args.generation-config: auto
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+      rhaiis.engines.vllm.args.tool-call-parser: muse_glimmer
+    deepseek-v4-flash-base/tp4:
+      __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
+      rhaiis.engines.vllm.args.tensor-parallel-size: 4
+      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+      rhaiis.engines.vllm.args.tokenizer-mode: deepseek_v4
+      rhaiis.engines.vllm.args.tool-call-parser: deepseek_v4
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+      rhaiis.engines.vllm.args.reasoning-parser: deepseek_v4
+    google-translategemma/tp1:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
+      # The checkpoint's chat template only accepts structured
+      # source/target language-code content, so chat-completions requests
+      # are rejected (400); benchmark via raw completions instead.
+      benchmarks.guidellm.args.request_type: /v1/completions
+    qwen3-8-27b/tp1:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+      rhaiis.engines.vllm.args.tool-call-parser: qwen3_coder
+      rhaiis.engines.vllm.args.reasoning-parser: qwen3
+    qwen3-8-flash-next-fp8/tp4:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 4
+      rhaiis.engines.vllm.args.moe-backend: triton
+      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+      rhaiis.engines.vllm.args.attention-config: '{"indexer_kv_dtype":"fp8"}'
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+      rhaiis.engines.vllm.args.tool-call-parser: qwen3_coder
+      rhaiis.engines.vllm.args.reasoning-parser: qwen3
+    glm-5-3-flash/tp8:
+      __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
+      rhaiis.engines.vllm.args.tensor-parallel-size: 8
+      rhaiis.engines.vllm.args.kv-cache-dtype: bfloat16
+  __workloads: [ci-quick, profile1, profile2, profile4, profile7, profile6]
+  rhaiis.profiler.enabled: true
+  tests.rhaiis.warmup: false
+  tests.rhaiis.run_benchmark: true
+  caliper.postprocess.csv_dashboard.enabled: true
+  tests.rhaiis.slack_notify_always: true
+  rhaiis.agent_analysis.enabled: false
+
+# ──────────────────────────────────────────────
+
+# RHAIIS 3.7 Rust frontend release regression — H200
+# ──────────────────────────────────────────────
+# cpt-rhaiis-3.7-rust-h200:
+#   __description: "RHAIIS 3.7 Rust frontend release regression — H200 model matrix"
+#   __engine: vllm
+#   rhaiis.env_vars.VLLM_USE_RUST_FRONTEND: 1
+#   rhaiis.engines.vllm.args.enable-prefix-caching: true
+#   __accelerator: nvidia
+#   __gpu_type: h200
+#   __clusters:
+#     - hera
+#     - zeus
+#     - old-zeus
+#     - athena-fire
+#     - janus
+#   __models:
+#     qwen3-vl-30b/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#     qwen3-5-397b/tp4:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 4
+#       rhaiis.engines.vllm.args.reasoning-parser: qwen3
+#       rhaiis.engines.vllm.args.language-model-only: true
+#     deepseek-v4-1-flash-1017/tp4:
+#       __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
+#       rhaiis.engines.vllm.args.tokenizer-mode: deepseek_v41
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 4
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.env_vars.VLLM_ENGINE_READY_TIMEOUT_S: 7200
+#       rhaiis.engines.vllm.args.tool-call-parser: deepseek_v41
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.reasoning-parser: deepseek_v41
+#     gemma-4-26b-fp8/tp2:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 2
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.tool-call-parser: gemma4
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#     gemma-4-31b-fp8-block/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.tool-call-parser: gemma4
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#     nemotron3-5-lightning-30b-nvfp4/tp1:
+#       rhaiis.engines.vllm.args.mamba-backend: flashinfer
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.quantization: modelopt_fp4
+#       rhaiis.engines.vllm.args.moe-backend: humming
+#       rhaiis.engines.vllm.args.linear-backend: humming
+#       rhaiis.engines.vllm.args.mamba-ssu-algorithm: horizontal
+#       rhaiis.engines.vllm.args.async-scheduling: true
+#       rhaiis.engines.vllm.args.reasoning-parser: nemotron_v3
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.tool-call-parser: qwen3_coder
+#       rhaiis.engines.vllm.args.mamba-ssm-cache-dtype: float16
+#       rhaiis.engines.vllm.args.enable-mamba-cache-stochastic-rounding: true
+#       rhaiis.engines.vllm.args.mamba-cache-philox-rounds: 5
+#     nemotron3-5-super-vl-120b-nvfp4/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.enable-expert-parallel: true
+#       rhaiis.engines.vllm.args.enable-prefix-caching: true
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.reasoning-parser: nemotron_v3
+#       rhaiis.engines.vllm.args.tool-call-parser: qwen3_coder
+#     gpt-oss-120b/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       # Chat-completions requests trigger harmony errors on this
+#       # checkpoint; benchmark via text completions instead.
+#       benchmarks.guidellm.args.request_type: /v1/completions
+#     ministral-14b/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#     muse-glimmer/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.generation-config: auto
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.tool-call-parser: muse_glimmer
+#     deepseek-v4-flash-base/tp4:
+#       __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 4
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.tokenizer-mode: deepseek_v4
+#       rhaiis.engines.vllm.args.tool-call-parser: deepseek_v4
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.reasoning-parser: deepseek_v4
+#     google-translategemma/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       # The checkpoint's chat template only accepts structured
+#       # source/target language-code content, so chat-completions requests
+#       # are rejected (400); benchmark via raw completions instead.
+#       benchmarks.guidellm.args.request_type: /v1/completions
+#     qwen3-8-27b/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.tool-call-parser: qwen3_coder
+#       rhaiis.engines.vllm.args.reasoning-parser: qwen3
+#     qwen3-8-flash-next-fp8/tp4:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 4
+#       rhaiis.engines.vllm.args.moe-backend: triton
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.attention-config: '{"indexer_kv_dtype":"fp8"}'
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.tool-call-parser: qwen3_coder
+#       rhaiis.engines.vllm.args.reasoning-parser: qwen3
+#     glm-5-3-flash/tp8:
+#       __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 8
+#       rhaiis.engines.vllm.args.kv-cache-dtype: bfloat16
+#   __workloads: [ci-quick, profile1, profile2, profile4, profile7, profile6]
+#   rhaiis.profiler.enabled: true
+#   tests.rhaiis.warmup: false
+#   tests.rhaiis.run_benchmark: true
+#   caliper.postprocess.csv_dashboard.enabled: true
+#   tests.rhaiis.slack_notify_always: true
+#   rhaiis.agent_analysis.enabled: false
+
+# ──────────────────────────────────────────────
+
+# RHAIIS 3.7 release regression — B200
+# ──────────────────────────────────────────────
+cpt-rhaiis-3.7-b200:
+  __description: "RHAIIS 3.7 release regression — B200 model matrix"
+  __engine: vllm
+  rhaiis.engines.vllm.args.enable-prefix-caching: true
+  __accelerator: nvidia
+  __gpu_type: b200
+  __clusters: [b200]
+  __models:
+    gpt-oss-120b/tp1:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
+      benchmarks.guidellm.args.request_type: /v1/completions
+    nemotron3-5-super-vl-120b-nvfp4/tp1:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
+      rhaiis.engines.vllm.args.enable-expert-parallel: true
+      rhaiis.engines.vllm.args.enable-prefix-caching: true
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+      rhaiis.engines.vllm.args.reasoning-parser: nemotron_v3
+      rhaiis.engines.vllm.args.tool-call-parser: qwen3_coder
+    nemotron3-5-lightning-30b-nvfp4/tp1:
+      rhaiis.engines.vllm.args.mamba-backend: flashinfer
+      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+      rhaiis.engines.vllm.args.moe-backend: marlin
+      rhaiis.engines.vllm.args.quantization: modelopt_fp4
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
+      rhaiis.engines.vllm.args.reasoning-parser: nemotron_v3
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+      rhaiis.engines.vllm.args.tool-call-parser: qwen3_coder
+      rhaiis.engines.vllm.args.mamba-ssm-cache-dtype: float16
+      rhaiis.engines.vllm.args.enable-mamba-cache-stochastic-rounding: true
+      rhaiis.engines.vllm.args.mamba-cache-philox-rounds: 5
+    gemma-4-26b-fp8/tp1:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
+      rhaiis.engines.vllm.args.tool-call-parser: gemma4
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+    qwen3-5-397b/tp4:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 4
+      rhaiis.engines.vllm.args.reasoning-parser: qwen3
+      rhaiis.engines.vllm.args.language-model-only: true
+    deepseek-v4-1-flash-1017/tp4:
+      __workloads: [ci-quick, profile1, profile2, profile4, profile5, profile7, profile6]
+      rhaiis.engines.vllm.args.tokenizer-mode: deepseek_v41
+      rhaiis.engines.vllm.args.tensor-parallel-size: 4
+      rhaiis.engines.vllm.args.attention-config: '{"backend":"FLASHINFER_MLA_SPARSE_DSV41","indexer_kv_dtype":"mxfp4","indexer_sparse_logits":true}'
+      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+      rhaiis.engines.vllm.args.tool-call-parser: deepseek_v41
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+      rhaiis.engines.vllm.args.reasoning-parser: deepseek_v41
+    muse-glimmer/tp1:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
+      rhaiis.engines.vllm.args.generation-config: auto
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+      rhaiis.engines.vllm.args.tool-call-parser: muse_glimmer
+    glm-5-3-flash-nvfp4/tp4:
+      __workloads: [ci-quick, profile1, profile2, profile4, profile5, profile7, profile6]
+      rhaiis.engines.vllm.args.tensor-parallel-size: 4
+      rhaiis.engines.vllm.args.no-enable-flashinfer-autotune: true
+      rhaiis.engines.vllm.args.tool-call-parser: glm47
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+      rhaiis.engines.vllm.args.reasoning-parser: glm45
+    qwen3-8-27b-nvfp4/tp1:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
+      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+      rhaiis.engines.vllm.args.reasoning-parser: qwen3
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+      rhaiis.engines.vllm.args.tool-call-parser: qwen3_xml
+    qwen3-8-flash-next-fp8/tp4:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 4
+      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+      rhaiis.engines.vllm.args.attention-config: '{"indexer_kv_dtype":"fp8"}'
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+      rhaiis.engines.vllm.args.tool-call-parser: qwen3_coder
+      rhaiis.engines.vllm.args.reasoning-parser: qwen3
+    inkling-small-nvfp4/tp4:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 4
+      rhaiis.engines.vllm.args.tokenizer-mode: inkling
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+      rhaiis.engines.vllm.args.tool-call-parser: inkling
+      rhaiis.engines.vllm.args.reasoning-parser: inkling
+      rhaiis.engines.vllm.args.enable-expert-parallel: true
+  __workloads: [ci-quick, profile1, profile2, profile4, profile7, profile6]
+  rhaiis.profiler.enabled: true
+  tests.rhaiis.warmup: false
+  tests.rhaiis.run_benchmark: true
+  caliper.postprocess.csv_dashboard.enabled: true
+  tests.rhaiis.slack_notify_always: true
+  rhaiis.agent_analysis.enabled: false
+
+# ──────────────────────────────────────────────
+
+# RHAIIS 3.7 Rust frontend release regression — B200
+# ──────────────────────────────────────────────
+# cpt-rhaiis-3.7-rust-b200:
+#   __description: "RHAIIS 3.7 Rust frontend release regression — B200 model matrix"
+#   __engine: vllm
+#   rhaiis.env_vars.VLLM_USE_RUST_FRONTEND: 1
+#   rhaiis.engines.vllm.args.enable-prefix-caching: true
+#   __accelerator: nvidia
+#   __gpu_type: b200
+#   __clusters: [b200]
+#   __models:
+#     gpt-oss-120b/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       benchmarks.guidellm.args.request_type: /v1/completions
+#     nemotron3-5-super-vl-120b-nvfp4/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.enable-expert-parallel: true
+#       rhaiis.engines.vllm.args.enable-prefix-caching: true
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.reasoning-parser: nemotron_v3
+#       rhaiis.engines.vllm.args.tool-call-parser: qwen3_coder
+#     nemotron3-5-lightning-30b-nvfp4/tp1:
+#       rhaiis.engines.vllm.args.mamba-backend: flashinfer
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.moe-backend: marlin
+#       rhaiis.engines.vllm.args.quantization: modelopt_fp4
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.reasoning-parser: nemotron_v3
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.tool-call-parser: qwen3_coder
+#       rhaiis.engines.vllm.args.mamba-ssm-cache-dtype: float16
+#       rhaiis.engines.vllm.args.enable-mamba-cache-stochastic-rounding: true
+#       rhaiis.engines.vllm.args.mamba-cache-philox-rounds: 5
+#     gemma-4-26b-fp8/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.tool-call-parser: gemma4
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#     qwen3-5-397b/tp4:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 4
+#       rhaiis.engines.vllm.args.reasoning-parser: qwen3
+#       rhaiis.engines.vllm.args.language-model-only: true
+#     deepseek-v4-1-flash-1017/tp4:
+#       __workloads: [ci-quick, profile1, profile2, profile4, profile5, profile7, profile6]
+#       rhaiis.engines.vllm.args.tokenizer-mode: deepseek_v41
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 4
+#       rhaiis.engines.vllm.args.attention-config: '{"backend":"FLASHINFER_MLA_SPARSE_DSV41","indexer_kv_dtype":"mxfp4","indexer_sparse_logits":true}'
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.tool-call-parser: deepseek_v41
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.reasoning-parser: deepseek_v41
+#     muse-glimmer/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.generation-config: auto
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.tool-call-parser: muse_glimmer
+#     glm-5-3-flash-nvfp4/tp4:
+#       __workloads: [ci-quick, profile1, profile2, profile4, profile5, profile7, profile6]
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 4
+#       rhaiis.engines.vllm.args.no-enable-flashinfer-autotune: true
+#       rhaiis.engines.vllm.args.tool-call-parser: glm47
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.reasoning-parser: glm45
+#     qwen3-8-27b-nvfp4/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.reasoning-parser: qwen3
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.tool-call-parser: qwen3_xml
+#     qwen3-8-flash-next-fp8/tp4:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 4
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.attention-config: '{"indexer_kv_dtype":"fp8"}'
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.tool-call-parser: qwen3_coder
+#       rhaiis.engines.vllm.args.reasoning-parser: qwen3
+#     inkling-small-nvfp4/tp4:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 4
+#       rhaiis.engines.vllm.args.tokenizer-mode: inkling
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.tool-call-parser: inkling
+#       rhaiis.engines.vllm.args.reasoning-parser: inkling
+#       rhaiis.engines.vllm.args.enable-expert-parallel: true
+#   __workloads: [ci-quick, profile1, profile2, profile4, profile7, profile6]
+#   rhaiis.profiler.enabled: true
+#   tests.rhaiis.warmup: false
+#   tests.rhaiis.run_benchmark: true
+#   caliper.postprocess.csv_dashboard.enabled: true
+#   tests.rhaiis.slack_notify_always: true
+#   rhaiis.agent_analysis.enabled: false
+
+# ──────────────────────────────────────────────
+
+# RHAIIS 3.7 release regression — MI355X
+# ──────────────────────────────────────────────
+cpt-rhaiis-3.7-mi355x:
+  __description: "RHAIIS 3.7 release regression — MI355X model matrix"
+  __engine: vllm
+  rhaiis.engines.vllm.args.enable-prefix-caching: true
+  rhaiis.profiler.ranges: "100-103"
+  rhaiis.profiler.rates: [50]
+  rhaiis.profiler.max_seconds: 400
+  __accelerator: amd
+  __gpu_type: mi355x
+  __clusters: [mi355x]
+  __models:
+    gpt-oss-120b/tp1:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
+      benchmarks.guidellm.args.request_type: /v1/completions
+    gemma-4-26b-fp8/tp1:
+      rhaiis.accelerator_env_vars.amd.VLLM_ROCM_USE_AITER_MOE: 0
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
+      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+      rhaiis.engines.vllm.args.tool-call-parser: gemma4
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+    glm-5-3/tp8:
+      __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
+      rhaiis.env_vars.VLLM_ROCM_USE_AITER: 1
+      rhaiis.env_vars.VLLM_ROCM_USE_AITER_FUSION_SHARED_EXPERTS: 1
+      rhaiis.engines.vllm.args.kv-cache-dtype: fp8_e4m3
+      rhaiis.engines.vllm.args.tensor-parallel-size: 8
+      rhaiis.engines.vllm.args.linear-backend: aiter
+      rhaiis.engines.vllm.args.moe-backend: aiter
+      rhaiis.engines.vllm.args.tool-call-parser: glm47
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+      rhaiis.engines.vllm.args.reasoning-parser: glm47
+    muse-glimmer-30b-int4/tp1:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
+      rhaiis.engines.vllm.args.generation-config: auto
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+      rhaiis.engines.vllm.args.tool-call-parser: muse_glimmer
+      rhaiis.engines.vllm.args.attention-backend: ROCM_AITER_FA
+    qwen3-8-27b-mxfp4/tp1:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
+      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+      rhaiis.engines.vllm.args.tool-call-parser: qwen3_xml
+      rhaiis.engines.vllm.args.reasoning-parser: qwen3
+    qwen3-8-2-4t-mxfp4/tp8:
+      rhaiis.deploy.ready_timeout: 4800
+      rhaiis.env_vars.VLLM_ENGINE_READY_TIMEOUT_S: 4800
+      rhaiis.engines.vllm.args.reasoning-parser: qwen3
+      rhaiis.engines.vllm.args.tool-call-parser: qwen3_coder
+      rhaiis.engines.vllm.args.tensor-parallel-size: 8
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+    gemma-4-31b-fp8-block/tp1:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
+      rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+      rhaiis.engines.vllm.args.tool-call-parser: gemma4
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+    ministral-14b/tp1:
+      rhaiis.engines.vllm.args.tensor-parallel-size: 1
+    kimi-k3/tp8:
+      __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
+      rhaiis.engines.vllm.args.tensor-parallel-size: 8
+      rhaiis.engines.vllm.args.reasoning-parser: kimi_k3
+      rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+      rhaiis.engines.vllm.args.tool-call-parser: kimi_k3
+      benchmarks.guidellm.args.tokenizer: '{"kind":"huggingface_auto","model":"moonshotai/Kimi-K3","load_kwargs":{"trust_remote_code":true}}'
+  __workloads: [ci-quick, profile1, profile2, profile4, profile7, profile6]
+  rhaiis.profiler.enabled: true
+  tests.rhaiis.warmup: false
+  tests.rhaiis.run_benchmark: true
+  caliper.postprocess.csv_dashboard.enabled: true
+  tests.rhaiis.slack_notify_always: true
+  rhaiis.agent_analysis.enabled: false
+
+# ──────────────────────────────────────────────
+
+# RHAIIS 3.7 Rust frontend release regression — MI355X
+# ──────────────────────────────────────────────
+# cpt-rhaiis-3.7-rust-mi355x:
+#   __description: "RHAIIS 3.7 Rust frontend release regression — MI355X model matrix"
+#   __engine: vllm
+#   rhaiis.env_vars.VLLM_USE_RUST_FRONTEND: 1
+#   rhaiis.engines.vllm.args.enable-prefix-caching: true
+#   rhaiis.profiler.ranges: "100-103"
+#   rhaiis.profiler.rates: [50]
+#   rhaiis.profiler.max_seconds: 400
+#   __accelerator: amd
+#   __gpu_type: mi355x
+#   __clusters: [mi355x]
+#   __models:
+#     gpt-oss-120b/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       benchmarks.guidellm.args.request_type: /v1/completions
+#     gemma-4-26b-fp8/tp1:
+#       rhaiis.accelerator_env_vars.amd.VLLM_ROCM_USE_AITER_MOE: 0
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.tool-call-parser: gemma4
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#     glm-5-3/tp8:
+#       __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
+#       rhaiis.env_vars.VLLM_ROCM_USE_AITER: 1
+#       rhaiis.env_vars.VLLM_ROCM_USE_AITER_FUSION_SHARED_EXPERTS: 1
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8_e4m3
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 8
+#       rhaiis.engines.vllm.args.linear-backend: aiter
+#       rhaiis.engines.vllm.args.moe-backend: aiter
+#       rhaiis.engines.vllm.args.tool-call-parser: glm47
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.reasoning-parser: glm47
+#     muse-glimmer-30b-int4/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.generation-config: auto
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.tool-call-parser: muse_glimmer
+#       rhaiis.engines.vllm.args.attention-backend: ROCM_AITER_FA
+#     qwen3-8-27b-mxfp4/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.tool-call-parser: qwen3_xml
+#       rhaiis.engines.vllm.args.reasoning-parser: qwen3
+#     qwen3-8-2-4t-mxfp4/tp8:
+#       rhaiis.deploy.ready_timeout: 4800
+#       rhaiis.env_vars.VLLM_ENGINE_READY_TIMEOUT_S: 4800
+#       rhaiis.engines.vllm.args.reasoning-parser: qwen3
+#       rhaiis.engines.vllm.args.tool-call-parser: qwen3_coder
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 8
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#     gemma-4-31b-fp8-block/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#       rhaiis.engines.vllm.args.kv-cache-dtype: fp8
+#       rhaiis.engines.vllm.args.tool-call-parser: gemma4
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#     ministral-14b/tp1:
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 1
+#     kimi-k3/tp8:
+#       __workloads: [profile1, profile2, profile4, profile5, profile7, profile6]
+#       rhaiis.engines.vllm.args.tensor-parallel-size: 8
+#       rhaiis.engines.vllm.args.reasoning-parser: kimi_k3
+#       rhaiis.engines.vllm.args.enable-auto-tool-choice: true
+#       rhaiis.engines.vllm.args.tool-call-parser: kimi_k3
+#       benchmarks.guidellm.args.tokenizer: '{"kind":"huggingface_auto","model":"moonshotai/Kimi-K3","load_kwargs":{"trust_remote_code":true}}'
+#   __workloads: [ci-quick, profile1, profile2, profile4, profile7, profile6]
+#   rhaiis.profiler.enabled: true
+#   tests.rhaiis.warmup: false
+#   tests.rhaiis.run_benchmark: true
+#   caliper.postprocess.csv_dashboard.enabled: true
+#   tests.rhaiis.slack_notify_always: true
+#   rhaiis.agent_analysis.enabled: false
+
+# ──────────────────────────────────────────────
