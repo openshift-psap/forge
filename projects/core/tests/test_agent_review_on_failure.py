@@ -312,3 +312,35 @@ def test_exception_path_without_prognosis_saves_nothing(agent_calls, monkeypatch
         phase()
 
     assert saved == []
+
+
+def test_prepare_agent_llm_initializes_vault_on_demand(monkeypatch):
+    """An early failure (e.g. the CI group callback failing on a bad preset,
+    before the phase vault init) leaves the vault manager uninitialized:
+    _prepare_agent_llm initializes the models vault on demand and retries."""
+    calls = {"load": 0, "init": 0}
+
+    def fake_load_model_config(vault_name, content_name):
+        calls["load"] += 1
+        if calls["load"] == 1:
+            raise RuntimeError("VaultManager not initialized. Call vault.init() first.")
+        return {"default": {"model_id": "some-model", "model_api": "openai"}}
+
+    monkeypatch.setattr(failure_review, "AGENTS_HARD_DISABLED", False)
+    monkeypatch.setattr(failure_review, "_is_agentic_dependencies_available", lambda: True)
+    monkeypatch.setattr(failure_review, "load_model_config", fake_load_model_config)
+    monkeypatch.setattr(failure_review, "create_llm_client", lambda model_config: object())
+
+    def fake_vault_init(vaults=None):
+        calls["init"] += 1
+        assert vaults == ["models-vault"]
+
+    monkeypatch.setattr(failure_review.vault, "init", fake_vault_init)
+
+    llm, disable_reason = failure_review._prepare_agent_llm(
+        model_key="default", vault_name="models-vault", vault_content="agent-models.yaml"
+    )
+
+    assert disable_reason is None
+    assert llm is not None
+    assert calls == {"load": 2, "init": 1}
