@@ -18,6 +18,10 @@ logger = logging.getLogger(__name__)
 FJOB_FORGE_ENGINE_NAME = "forge"
 
 
+class MissingClusterAssignmentError(ValueError):
+    """FournosJob execution requires an assigned cluster."""
+
+
 def check_fjob_resolver_error():
     """Fetch the FournosJob from the cluster and fail if a resolver error is set."""
 
@@ -223,13 +227,17 @@ def transform_fournos_config_to_variable_overrides(fjob: dict) -> dict:
         variable_overrides["ci_job.hardware"] = fjob_spec["hardware"]
 
     status = fjob.get("status") or {}
+    phase = status.get("phase")
     assigned_cluster = status.get("cluster")
     if fjob_spec.get("clusterless") or assigned_cluster == "[clusterless]":
         variable_overrides.pop("ci_job.cluster", None)
     elif assigned_cluster:
         variable_overrides["ci_job.cluster"] = assigned_cluster
-    elif status.get("phase") in {"Admitted", "Running", "Stopping", "Succeeded"}:
-        raise ValueError("Admitted FournosJob has no assigned cluster")
+    elif phase in {"Admitted", "Running", "Stopping", "Succeeded"}:
+        raise MissingClusterAssignmentError(
+            f"FournosJob {metadata.get('name', '<unknown>')!r} has no assigned cluster "
+            f"(status.cluster is missing in phase {phase})."
+        )
     elif fjob_spec.get("cluster"):
         variable_overrides["ci_job.cluster"] = fjob_spec["cluster"]
     elif fjob_spec.get("clusterPool"):
@@ -382,8 +390,16 @@ def process_forge_config(fjob_spec, metadata_dir, fjob):
     logger.info("Processing FOURNOS fjob to variable_overrides format")
     logger.debug(f"Full fjob content: {fjob}")
 
-    # Transform full fjob to variable_overrides format
-    variable_overrides = transform_fournos_config_to_variable_overrides(fjob)
+    try:
+        variable_overrides = transform_fournos_config_to_variable_overrides(fjob)
+    except MissingClusterAssignmentError as exc:
+        from projects.core.library import ci
+
+        try:
+            ci.add_notification_file("FOURNOS_CLUSTER_ASSIGNMENT_MISSING", str(exc))
+        except OSError:
+            logger.exception("Failed to write the Fournos cluster assignment notification")
+        raise
 
     output_file = metadata_dir / "variable_overrides.yaml"
     with open(output_file, "w") as f:
