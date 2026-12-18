@@ -11,3 +11,10 @@ smoke-test:
 standalone:
   platform.mode: standalone
   images.operator: quay.io/opendatahub/mlflow-operator:odh-stable
+
+# The upstream nightly benchmark uses standalone mode with the full trace matrix.
+nightly:
+  extends: [standalone]
+  test.matrix_benchmarking.dimensions:
+    test.agents: [1, 2, 4, 8, 16]
+    platform.replicas: [1]

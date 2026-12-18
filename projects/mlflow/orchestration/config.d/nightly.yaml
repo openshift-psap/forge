@@ -19,9 +19,5 @@ sources:
 fjob:
   pipeline: forge-cloud-cluster
 forge:
-  args: [standalone]
-  configOverrides:
-    test.matrix_benchmarking.dimensions:
-      test.agents: [1, 2, 4, 8, 16]
-      platform.replicas: [1]
+  args: [nightly]
   version_key: caliper.export.backend.mlflow.config.parameters.mlflow_version

@@ -49,24 +49,22 @@ stable releases in `mlflow/mlflow` against the public
 in the `mlflow_version` parameter. Upstream publishes versioned images on
 stable releases; it does not publish commit-SHA nightly images.
 
-The child uses the `standalone` preset and `forge-cloud-cluster` pipeline. It
-creates and destroys its IBM Cloud cluster through the shared
-`projects/ibmcloud_cluster` lifecycle, then runs the MLflow project's normal
-prepare, preflight and benchmark phases. Preflight checks worker capacity,
+The child uses the `nightly` preset, which extends `standalone` and selects the
+1, 2, 4, 8, 16 agent matrix at one replica. It runs with the
+`forge-cloud-cluster` pipeline, which creates and destroys its IBM Cloud
+cluster through the shared `projects/ibmcloud_cluster` lifecycle, then runs
+the MLflow project's normal prepare, preflight and benchmark phases. Preflight
+checks worker capacity,
 deploys a temporary MLflow stack, runs the existing trace write/read smoke test,
 and cleans up before the benchmark. The MLflow export workspace is
 `ashtarkb`. Set the required IBM Cloud values in the parent nightly job's
 `nightly.forge.configOverrides` so they reach the child cluster job:
 
 The project defaults already enable replay, select Exgentic and export to
-`ashtarkb`. The nightly benchmark sets one replica and runs that trace replay
-at 1, 2, 4, 8 and 16 agents. It does not use the synthetic preset.
+`ashtarkb`. The nightly preset does not use synthetic data.
 
 ```yaml
 nightly.forge.configOverrides:
-  test.matrix_benchmarking.dimensions:
-    test.agents: [1, 2, 4, 8, 16]
-    platform.replicas: [1]
   ibmcloud.base_domain: clusters.example.com
   ibmcloud.resource_group: forge-mlflow
   ibmcloud.release.image: quay.io/openshift-release-dev/ocp-release@sha256:REPLACE_ME
