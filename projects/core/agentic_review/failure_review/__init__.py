@@ -114,6 +114,7 @@ def _is_agentic_dependencies_available():
     model_key="agentic_review.model_key",
     vault_name="agentic_review.vault_name",
     vault_content="agentic_review.vault_content",
+    max_tokens="agentic_review.max_tokens",
 )
 def _get_agentic_config(_cfg):
     """Get agentic configuration using @config.requires decorator"""
@@ -1073,13 +1074,20 @@ def get_failure_explanations(base_artifact_dir: Path) -> list[dict]:
     return explanations
 
 
-def _prepare_agent_llm(model_key: str = None, vault_name: str = None, vault_content: str = None):
+def _prepare_agent_llm(
+    model_key: str = None,
+    vault_name: str = None,
+    vault_content: str = None,
+    max_tokens: int = None,
+):
     """Validate the agent gating and create the LLM client.
 
     Args:
         model_key: Model key override — falls back to the project configuration
         vault_name: Vault name override — falls back to the project configuration
         vault_content: Vault content override — falls back to the project configuration
+        max_tokens: Response token budget override — falls back to the project
+            configuration
 
     Returns:
         Tuple (llm, disable_reason) — exactly one of them is set.
@@ -1114,6 +1122,8 @@ def _prepare_agent_llm(model_key: str = None, vault_name: str = None, vault_cont
             vault_name = agentic_config.vault_name
         if vault_content is None:
             vault_content = agentic_config.vault_content
+        if max_tokens is None:
+            max_tokens = agentic_config.max_tokens
     elif model_key is None:
         raise ValueError("Configuration not available and no model_key received ...")
 
@@ -1146,7 +1156,7 @@ def _prepare_agent_llm(model_key: str = None, vault_name: str = None, vault_cont
 
     # Create LangChain LLM client
     logger.info("Creating LangChain LLM client...")
-    return create_llm_client(model_config), None
+    return create_llm_client(model_config, max_tokens=max_tokens), None
 
 
 def run_on_failure_agent(

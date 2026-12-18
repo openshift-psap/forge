@@ -329,7 +329,9 @@ def test_prepare_agent_llm_initializes_vault_on_demand(monkeypatch):
     monkeypatch.setattr(failure_review, "AGENTS_HARD_DISABLED", False)
     monkeypatch.setattr(failure_review, "_is_agentic_dependencies_available", lambda: True)
     monkeypatch.setattr(failure_review, "load_model_config", fake_load_model_config)
-    monkeypatch.setattr(failure_review, "create_llm_client", lambda model_config: object())
+    monkeypatch.setattr(
+        failure_review, "create_llm_client", lambda model_config, max_tokens=None: object()
+    )
 
     def fake_vault_init(vaults=None):
         calls["init"] += 1
@@ -347,9 +349,10 @@ def test_prepare_agent_llm_initializes_vault_on_demand(monkeypatch):
 
 
 def test_create_llm_client_max_tokens():
-    """The max_tokens budget comes from the vault model config, defaulting well
-    below the gateway cap (1048576): 4096 silently truncated the model output
-    to nothing on large prompts."""
+    """The max_tokens budget takes, in order: the explicit argument (the
+    project's agentic_review.max_tokens), the vault model config, then a
+    conservative default — 4096 silently truncated model outputs to nothing
+    on large prompts."""
     pytest.importorskip("langchain_openai")
     from projects.core.agentic_review.review.models import create_llm_client
 
@@ -360,6 +363,42 @@ def test_create_llm_client_max_tokens():
 
     llm = create_llm_client(dict(base_config))
     assert llm.max_tokens == 16384
+
+
+def test_prepare_agent_llm_threads_max_tokens(monkeypatch):
+    """The project's agentic_review.max_tokens reaches the LLM client."""
+    monkeypatch.setattr(failure_review, "AGENTS_HARD_DISABLED", False)
+    monkeypatch.setattr(failure_review, "_is_agentic_dependencies_available", lambda: True)
+    monkeypatch.setattr(failure_review, "config", SimpleNamespace(project="not-none"))
+    monkeypatch.setattr(
+        failure_review,
+        "_get_agentic_config",
+        lambda: SimpleNamespace(
+            agentic_enabled=True,
+            failure_review_enabled=True,
+            model_key="default",
+            vault_name="models-vault",
+            vault_content="agent-models.yaml",
+            max_tokens=2048,
+        ),
+    )
+    monkeypatch.setattr(
+        failure_review,
+        "load_model_config",
+        lambda vault_name, content_name: {"default": {"model_id": "m", "model_api": "a"}},
+    )
+    created = {}
+
+    def fake_create_llm_client(model_config, max_tokens=None):
+        created["max_tokens"] = max_tokens
+        return object()
+
+    monkeypatch.setattr(failure_review, "create_llm_client", fake_create_llm_client)
+
+    _llm, disable_reason = failure_review._prepare_agent_llm()
+
+    assert disable_reason is None
+    assert created["max_tokens"] == 2048
 
 
 def test_read_requested_files_basename_fallback(tmp_path):

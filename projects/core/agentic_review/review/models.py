@@ -42,8 +42,13 @@ def load_model_config(vault_name: str, content_name: str) -> dict:
         return yaml.safe_load(f)
 
 
-def create_llm_client(model_config: dict):
-    """Create a LangChain LLM client from vault configuration"""
+def create_llm_client(model_config: dict, max_tokens: int = None):
+    """Create a LangChain LLM client from vault configuration.
+
+    The max_tokens budget takes, in order: the explicit argument (the
+    project's `agentic_review.max_tokens`), the vault model config, then the
+    conservative default.
+    """
     # Check if required dependencies are available
     if not _AGENTIC_AVAILABLE:
         raise ImportError(
@@ -92,9 +97,11 @@ def create_llm_client(model_config: dict):
             ) from None
 
         # The gateway accepts max_tokens up to 1048576 (max_model_len): the
-        # budget is a cost guard, not a model limit, so it stays well below
-        # the cap and is overridable per model from the vault config.
-        max_tokens = model_config.get("max_tokens", 16384)
+        # budget is a cost guard, not a model limit. Precedence: the explicit
+        # argument (the project's agentic_review.max_tokens), the vault model
+        # config, then a conservative default.
+        if max_tokens is None:
+            max_tokens = model_config.get("max_tokens", 16384)
         logger.info(f"LLM client: max_tokens={max_tokens}")
 
         llm = ChatOpenAI(
