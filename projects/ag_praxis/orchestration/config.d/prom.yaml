@@ -5,6 +5,8 @@ prepare:
 
 capture:
   enabled: true
+  # when false, a capture failure publishes a notification file and the test continues
+  fail_on_error: false
   db:
     enabled: true
     system_metrics:
@@ -67,6 +69,12 @@ capture:
         variables:
           NAMESPACE: "kuadrant-system"
           POD_NAME: ".*"
+      resource_gateway_infra:
+        enabled: true
+        files: [resource_cpu, resource_memory, resource_network, resource_limits, resource_open_fds, workload]
+        variables:
+          NAMESPACE: "redhat-ai-gateway-infra"
+          POD_NAME: ".*"
       worker_node:
         enabled: true
         files: [worker_node]
@@ -78,6 +86,17 @@ capture:
       auth_path:
         enabled: true
         files: [maas_auth_path]
+      praxis_extproc:
+        enabled: true
+        files: [praxis_extproc]
+        variables:
+          NAMESPACE: "openshift-ingress"
+          POD_NAME: "payload-.*"
+      gateway_envoy:
+        enabled: true
+        files: [gateway_envoy]
+        variables:
+          NAMESPACE: "openshift-ingress"
       control_plane:
         enabled: true
         files: [control_plane]

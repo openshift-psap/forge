@@ -575,33 +575,30 @@ def _update_artifacts(
     )
 
 
+def _s3_postprocess_enabled() -> bool:
+    s3_export = config.project.get_config("caliper.postprocess.s3.export", {})
+    s3_import = config.project.get_config("caliper.postprocess.s3.import", {})
+    return bool(s3_export.get("enabled", False) or s3_import.get("enabled", False))
+
+
 def caliper_export_list_vaults() -> list[str]:
     """List vaults required for Caliper export operations.
 
     Returns:
         List of vault names needed for export functionality
     """
-    # STUB: This function determines which vaults are needed for export operations
-    # Currently returns the S3 export vault if S3 export is enabled in the project config
-
     export_vaults = []
 
     try:
-        from projects.core.library import config
+        postprocess_enabled = config.project.get_config(
+            "caliper.postprocess.enabled", None, warn=False
+        )
+        if postprocess_enabled is None:
+            logger.warning("Caliper postprocessing is not configured. Skipping S3 vault discovery.")
 
-        # S3 vaults are only needed when postprocessing is enabled
-        postprocess_enabled = config.project.get_config("caliper.postprocess.enabled", False)
-
-        # Check if S3 export or import is enabled in the project configuration
-        s3_parent_config = config.project.get_config("caliper.postprocess.s3", {})
-        s3_export_config = config.project.get_config("caliper.postprocess.s3.export", {})
-        s3_import_config = config.project.get_config("caliper.postprocess.s3.import", {})
-
-        s3_export_enabled = s3_export_config.get("enabled", False)
-        s3_import_enabled = s3_import_config.get("enabled", False)
-
-        if postprocess_enabled and (s3_export_enabled or s3_import_enabled):
+        if postprocess_enabled and _s3_postprocess_enabled():
             # Add the configured vault for S3 credentials (shared between import and export)
+            s3_parent_config = config.project.get_config("caliper.postprocess.s3", {})
             vault_config = s3_parent_config.get("vault", {})
             vault_name = (
                 vault_config.get("name") if isinstance(vault_config, dict) else vault_config
@@ -626,16 +623,6 @@ def caliper_export_list_vaults() -> list[str]:
                     "MLflow export enabled but no vault specified in caliper.export.backend.mlflow.secrets.vault.name"
                 )
 
-        # Check if notifications are enabled and any export backend is enabled
-        config.project.get_config("caliper.export.notifications", {})
-        (s3_export_enabled or s3_import_enabled or mlflow_config.get("enabled", False))
-
-        # Note: notification vault is handled separately as optional vault
-        # See caliper_export_list_optional_vaults() function
-
-        # STUB: Could add other export-related vaults here in the future
-        # e.g., for different cloud providers, artifact repositories, etc.
-
     except Exception as e:
         logger.warning(f"Failed to determine export vaults from config: {e}")
         # Return empty list on error - export operations will handle missing vaults gracefully
@@ -653,20 +640,20 @@ def caliper_export_list_optional_vaults() -> list[str]:
     optional_vaults = []
 
     try:
-        from projects.core.library import config
+        notification_config = config.project.get_config(
+            "caliper.export.notifications", None, warn=False
+        )
+        if notification_config is None:
+            logger.warning("Export notifications are not configured. No notification vault added.")
+            notification_config = {}
 
-        # Check if notifications are enabled and any export backend is enabled
-        notification_config = config.project.get_config("caliper.export.notifications", {})
-
-        # Check if any export operations are enabled
-        s3_export_config = config.project.get_config("caliper.postprocess.s3.export", {})
-        s3_import_config = config.project.get_config("caliper.postprocess.s3.import", {})
+        postprocess_enabled = config.project.get_config(
+            "caliper.postprocess.enabled", False, warn=False
+        )
         mlflow_config = config.project.get_config("caliper.export.backend.mlflow", {})
 
-        any_export_enabled = (
-            s3_export_config.get("enabled", False)
-            or s3_import_config.get("enabled", False)
-            or mlflow_config.get("enabled", False)
+        any_export_enabled = mlflow_config.get("enabled", False) or (
+            postprocess_enabled and _s3_postprocess_enabled()
         )
 
         if notification_config.get("enabled", False) and any_export_enabled:
@@ -696,10 +683,10 @@ def caliper_agentic_list_vaults() -> list[str]:
     agentic_vaults = []
 
     try:
-        from projects.core.library import config
-
-        # Check if agentic features are enabled in the project configuration
-        agentic_config = config.project.get_config("agentic_review", {})
+        agentic_config = config.project.get_config("agentic_review", None, warn=False)
+        if agentic_config is None:
+            logger.warning("Agentic review is not configured. Skipping model vault discovery.")
+            agentic_config = {}
 
         if agentic_config.get("enabled", False):
             # An explicit null value is a config error, not "disabled"

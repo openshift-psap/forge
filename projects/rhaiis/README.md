@@ -293,6 +293,8 @@ Available configOverrides:
 | `rhaiis.profiler.ranges` | vLLM forward-pass range to capture (default: `500-503`) |
 | `rhaiis.profiler.transfer_timeout_seconds` | Timeout for each rank-0 trace transfer (default: `300`) |
 | `rhaiis.agent_analysis.enabled` | Enable AI agent regression and improvement analysis |
+| `rhaiis.agent_analysis.model` | Model for the analysis and PR follow-up (default: `gemini-4-neon`) |
+| `rhaiis.agent_analysis.thinking_level` | Thinking level for both requests when using Gemini 4 Neon or Argon. Set `low`, `medium`, or `high` (default), or `null` to use Google's model default. |
 | `caliper.postprocess.csv_dashboard.enabled` | Enable dashboard CSV S3 sync |
 | `benchmarks.guidellm.timeout` | Benchmark timeout in seconds |
 | `benchmarks.guidellm.hf_token_secret` | K8s secret name for HF_TOKEN (omit to skip) |

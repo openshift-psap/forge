@@ -1,5 +1,28 @@
 # Fournos Launcher Orchestration Changelog
 
+## 2026-12-11 - Renamed /interruptible directive to /detach
+
+### Changed
+- **Detach Directive**: Replaced the `/interruptible false` directive with a bare `/detach` flag
+  - **Format**: `/detach` (no argument — the previous double negative is gone)
+  - **Effect**: Sets `fournos.job.detach` to `true`. The job is submitted without waiting for its
+    completion, and is neither shut down nor cleaned up by the CI process (e.g., on a new push)
+  - **Validation**: Raises an error if `/detach` carries an argument
+  - **Default**: Unchanged — jobs are waited for, cleaned up, and shut down on interruption
+- **Config Key Rename**: `fournos.job.interrupt_on_push` replaced by `fournos.job.detach`
+  (default `false`). Signal handlers skip the job shutdown when detached; job cleanup is skipped
+  after the submission (single and parallel paths)
+- **Notification**: Detached completions carry a note that the job runs on the cluster and its
+  test results are not reported by the CI run
+- **Notification**: The names of the submitted FournosJobs are shown in the notification summary;
+  the detached note names the jobs left running on the cluster
+
+### Files Modified
+- `projects/fournos_launcher/orchestration/pr_args.py` - Replaced the directive handler, dispatcher entry, and help text
+- `projects/fournos_launcher/orchestration/submit.py` - Pass `wait=False` to `submit_and_wait`, skip job cleanup, notification note
+- `projects/fournos_launcher/orchestration/job_management.py` - Skip job shutdown when detached
+- `projects/fournos_launcher/orchestration/config.yaml` - `fournos.job.detach` replaces `interrupt_on_push`
+
 ## 2026-07-13 - Clusterless Mode and New Directives
 
 ### New PR Directives

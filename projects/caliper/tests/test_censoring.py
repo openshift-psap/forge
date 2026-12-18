@@ -16,7 +16,10 @@ Covers:
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
+
+import yaml
 
 from projects.caliper.engine.file_export.censoring import (
     ArtifactCensor,
@@ -31,6 +34,8 @@ from projects.caliper.engine.file_export.censoring_rules import (
     KEYWORD_PATTERNS,
     matches_sensitive_filename,
 )
+from projects.caliper.orchestration.censoring import retrieve_vault_secrets
+from projects.core.library import vault
 
 # ---------------------------------------------------------------------------
 # _merge_overlapping_spans
@@ -103,6 +108,19 @@ class TestMatchesSensitiveFilename:
     def test_credential_in_name(self):
         assert matches_sensitive_filename("credential_store.json")
 
+    def test_safe_files_are_exact_and_directory_local(self, tmp_path):
+        marker = tmp_path / ".caliper_censoring"
+        marker.write_text("safe_files:\n- credentials.sh\n- private.key\n")
+        assert not matches_sensitive_filename(str(tmp_path / "credentials.sh"))
+        assert matches_sensitive_filename(str(tmp_path / "credentials.sh.bak"))
+        assert matches_sensitive_filename(str(tmp_path / "subdir/credentials.sh"))
+        assert matches_sensitive_filename(str(tmp_path / "private.key"))
+
+    def test_invalid_rules_keep_filename_protection(self, tmp_path):
+        for rules in ("safe_files: [", "safe_files: credentials.sh", "[]"):
+            (tmp_path / ".caliper_censoring").write_text(rules)
+            assert matches_sensitive_filename(str(tmp_path / "credentials.sh"))
+
     def test_password_in_name(self):
         assert matches_sensitive_filename("password_file.txt")
 
@@ -151,6 +169,9 @@ class TestKeywordPatterns:
     def test_password_colon(self):
         assert self._matches_any_pattern("password: my_password")
 
+    def test_password_redaction_sed_expression_is_not_a_secret(self):
+        assert not self._matches_any_pattern("s/password: .*/password: REDACTED/;")
+
     def test_api_key_pattern(self):
         assert self._matches_any_pattern("api_key=abc123xyz")
 
@@ -196,6 +217,25 @@ class TestKeywordPatterns:
 
     def test_mongodb_uri(self):
         assert self._matches_any_pattern("mongodb://user:pass@host")
+
+    def test_header_presence_markers_not_flagged(self):
+        """Load-test request logs report auth headers as Header=absent/present, never values."""
+        presence_lines = [
+            '"auth_headers":"Authorization=absent X-Api-Key=absent"',
+            '"auth_headers":"Authorization=present X-Api-Key=present"',
+            "X-Api-Key=absent",
+            "x-api-token: absent",
+            "access-token=present",
+        ]
+
+        for text in presence_lines:
+            matches = self._matches_any_pattern(text)
+            assert not matches, f"False positive detected: '{text}'"
+
+    def test_values_starting_with_presence_markers_still_flagged(self):
+        """Only the exact markers are excluded, not values merely starting with them."""
+        assert self._matches_any_pattern("api_key=absentminded42")
+        assert self._matches_any_pattern("X-Api-Key=sk-abcdefghijklmnopqrstuvwxyz123456")
 
     def test_postgresql_uri(self):
         assert self._matches_any_pattern("postgresql://admin:secret@db.example.com")
@@ -421,6 +461,17 @@ class TestSanitizeFileContent:
         assert "[REDACTED]" in content
         # Other content should be preserved
         assert "other_line" in content
+
+    def test_safe_file_still_scans_patterns_and_vault_values(self, tmp_path):
+        (tmp_path / ".caliper_censoring").write_text("safe_files:\n- credentials.sh\n")
+        script = tmp_path / "credentials.sh"
+        script.write_text("echo ok\npassword=hunter2\necho supersecrettoken123\n")
+        censor = ArtifactCensor(vault_secrets={"supersecrettoken123"})
+        censor._sanitize_file_content(script)
+        content = script.read_text()
+        assert "echo ok" in content
+        assert "hunter2" not in content
+        assert "supersecrettoken123" not in content
 
     def test_sensitive_filename_is_sanitized(self, tmp_path):
         f = tmp_path / "secret_config.yaml"
@@ -727,3 +778,95 @@ class TestEndToEndDirectoryCensoring:
         content = f.read_text()
         assert "test123" not in content
         assert "über cool" in content
+
+
+# ---------------------------------------------------------------------------
+# retrieve_vault_secrets (orchestration-level)
+# ---------------------------------------------------------------------------
+
+
+class TestRetrieveVaultSecrets:
+    """Vault secret discovery for censoring.
+
+    Censoring must cover every vault mounted in the CI job (the fjob
+    secretRefs), not only the vaults the current step initialized.
+    """
+
+    ENV_KEY = "MYVAULT_SECRET_PATH"
+
+    @staticmethod
+    def _make_vault_manager(vaults_dir: Path) -> vault.VaultManager:
+        """Build a hermetic VaultManager with a single vault definition."""
+        vaults_dir.mkdir(parents=True, exist_ok=True)
+        (vaults_dir / "myvault.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "env_key": TestRetrieveVaultSecrets.ENV_KEY,
+                    "description": "Vault mounted in the CI job via secretRefs",
+                    "content": {
+                        "token": {"description": "A sensible token"},
+                        "endpoint": {
+                            "description": "A non-sensible endpoint",
+                            "sensible": False,
+                        },
+                    },
+                }
+            )
+        )
+        return vault.VaultManager(vaults_dir)
+
+    def test_uninitialized_vault_still_censored(self, monkeypatch, tmp_path, caplog):
+        """A vault mounted (env var set, secret dir on disk) but not initialized by
+        the current step still contributes its sensible content to the censoring set."""
+        secret_dir = tmp_path / "mounted"
+        secret_dir.mkdir()
+        (secret_dir / "token").write_text("hf_fake_token_VALUE")
+        (secret_dir / "endpoint").write_text("https://example.com")
+        monkeypatch.setenv(self.ENV_KEY, str(secret_dir))
+
+        manager = self._make_vault_manager(tmp_path / "vaults")
+        monkeypatch.setattr(vault, "_vault_manager", manager)
+        assert manager._initialized_vaults == set()  # the step did not request this vault
+
+        with caplog.at_level(logging.WARNING):
+            secrets, mapping, _ = retrieve_vault_secrets(verbose=True)
+
+        assert "hf_fake_token_VALUE" in secrets
+        assert mapping["hf_fake_token_VALUE"] == "myvault/token"
+        assert not [r for r in caplog.records if "Invalid vault" in r.getMessage()]
+
+    def test_genuinely_missing_content_warns(self, monkeypatch, tmp_path, caplog):
+        """When the content file is really absent from the mounted vault, the
+        (missing) warning must fire and the vault contributes nothing."""
+        secret_dir = tmp_path / "mounted"
+        secret_dir.mkdir()
+        monkeypatch.setenv(self.ENV_KEY, str(secret_dir))
+
+        manager = self._make_vault_manager(tmp_path / "vaults")
+        monkeypatch.setattr(vault, "_vault_manager", manager)
+
+        with caplog.at_level(logging.WARNING):
+            secrets, _, _ = retrieve_vault_secrets()
+
+        assert secrets == set()
+        assert any(
+            "Invalid vault found: myvault token (missing)" in r.getMessage() for r in caplog.records
+        )
+
+    def test_empty_content_warns(self, monkeypatch, tmp_path, caplog):
+        """An empty content file is reported as invalid and contributes nothing."""
+        secret_dir = tmp_path / "mounted"
+        secret_dir.mkdir()
+        (secret_dir / "token").write_text("   \n")
+        monkeypatch.setenv(self.ENV_KEY, str(secret_dir))
+
+        manager = self._make_vault_manager(tmp_path / "vaults")
+        monkeypatch.setattr(vault, "_vault_manager", manager)
+
+        with caplog.at_level(logging.WARNING):
+            secrets, _, _ = retrieve_vault_secrets()
+
+        assert secrets == set()
+        assert any(
+            "Invalid vault found: myvault token (empty)" in r.getMessage() for r in caplog.records
+        )

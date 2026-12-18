@@ -39,6 +39,7 @@ from projects.core.agentic_review.config_review.queries import (
     execute_config_query_sequence,
 )
 from projects.core.agentic_review.config_review.report import generate_config_html_report
+from projects.core.agentic_review.review.hard_disable import AGENTS_HARD_DISABLED
 from projects.core.agentic_review.review.models import create_llm_client, load_model_config
 from projects.core.library import ci as ci_lib
 from projects.core.library import vault
@@ -528,6 +529,14 @@ def trigger_config_review_for_ci(base_artifact_dir: Path, async_mode: bool = Fal
     """
     from projects.core.library import config
 
+    # Hard kill-switch: the LiteMaas endpoint is going EOL, the agents must not
+    # run whatever the project configuration says (Refs #565)
+    if AGENTS_HARD_DISABLED:
+        logger.debug(
+            "🤖 Agents hard-disabled (LiteMaas endpoint EOL, Refs #565) - skipping config review"
+        )
+        return
+
     # Check if agentic features are enabled (master switch)
     agentic_enabled = config.project.get_config(
         "agentic_review.enabled", False, print=False, warn=False
@@ -601,6 +610,17 @@ def run_config_review_agent(base_artifact_dir: str | Path, verbose: bool = False
     Returns:
         Dictionary containing analysis results
     """
+    # Hard kill-switch: the LiteMaas endpoint is going EOL, the agents must not
+    # run whatever the project configuration says (Refs #565)
+    if AGENTS_HARD_DISABLED:
+        logger.info(
+            "🤖 Agents hard-disabled (LiteMaas endpoint EOL, Refs #565) - skipping config review"
+        )
+        return {
+            "status": "disabled",
+            "reason": "agents hard-disabled (LiteMaas endpoint EOL, Refs #565)",
+        }
+
     try:
         # Check if agentic dependencies are available
         if not _is_agentic_dependencies_available():

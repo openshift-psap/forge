@@ -48,6 +48,7 @@ entity Pipeline {
     s3_import_failed: Boolean?
     analyze_failed: Boolean?
     s3_export_failed: Boolean?
+    trace_reports_failed: Boolean?
 
     -- Computed outcome
     final_status: FinalStatus?
@@ -117,7 +118,8 @@ rule NoStepsEnabled {
 }
 
 rule ExecutePipeline {
-    -- Main pipeline: parse -> visualize -> kpi_and_ai_data sub-pipeline -> finalize
+    -- Main pipeline: parse -> visualize -> kpi_and_ai_data sub-pipeline
+    --                -> trace_reports -> finalize
     when: RunPostprocess(pipeline)
     requires: config.postprocess_enabled
     requires: any_step_enabled()
@@ -152,12 +154,13 @@ rule SkipParseWhenDisabled {
 -- Flow: Parse Failure Gate
 
 rule ParseFailedAbortsPipeline {
-    -- Parse failure aborts the entire remaining pipeline.
+    -- Parse failure aborts the remaining parse-dependent steps. The trace
+    -- reports read only the retained trace bundles, so they still run.
     when: ParseStepCompleted(pipeline)
     requires: pipeline.parse_failed = true
 
     ensures:
-        pipeline.final_status = compute_final_status(pipeline)
+        RunTraceReportsStep(pipeline)
 }
 
 rule ParseSucceededContinuesPipeline {
@@ -407,10 +410,40 @@ rule AfterS3Export {
         KpiSubPipelineCompleted(pipeline)
 }
 
+rule AfterKpiSubPipeline {
+    when: KpiSubPipelineCompleted(pipeline)
+
+    ensures:
+        RunTraceReportsStep(pipeline)
+}
+
+-- Flow: Trace Reports Step
+-- Runs whenever trace bundles exist, independently of parse, visualize and KPIs.
+
+rule RunTraceReportsWhenBundlesExist {
+    when: RunTraceReportsStep(pipeline)
+    requires: trace_bundles_exist(pipeline)   -- black box: bundles under the artifact tree
+
+    ensures:
+        -- On success: trace_reports_failed = false
+        -- On failure: trace_reports_failed = true, and a notification is written
+        ExecuteStep(pipeline, step_name: trace_reports)
+        TraceReportsStepCompleted(pipeline)
+}
+
+rule SkipTraceReportsWithoutBundles {
+    when: RunTraceReportsStep(pipeline)
+    requires: not trace_bundles_exist(pipeline)
+
+    ensures:
+        -- No step result is recorded; trace_reports_failed remains null.
+        TraceReportsStepCompleted(pipeline)
+}
+
 -- Flow: Finalize
 
 rule ComputeFinalStatus {
-    when: KpiSubPipelineCompleted(pipeline)
+    when: TraceReportsStepCompleted(pipeline)
 
     ensures:
         pipeline.final_status = compute_final_status(pipeline)
@@ -435,8 +468,8 @@ rule RecordStepFailure {
         -- purpose of setting failure flags. Both propagate to
         -- the final status computation.
         --
-        -- parse and visualize use direct flag assignment rather than
-        -- this shared mechanism.
+        -- parse, visualize and trace_reports use direct flag assignment
+        -- rather than this shared mechanism.
 }
 
 rule RecordStepSuccess {
@@ -460,7 +493,8 @@ rule RecordStepSuccess {
 --   1. test_failed         — test_phase = failed_
 --   2. parse_visualize_failed — parse_failed or visualize_failed
 --   3. kpi_pipeline_failed — any of: artifacts_to_kpis_failed, ai_data_failed,
---                            s3_import_failed, s3_export_failed, analyze_failed
+--                            s3_import_failed, s3_export_failed, analyze_failed,
+--                            trace_reports_failed
 --   4. performance_regression — has_regression (currently unimplemented)
 --   5. performance_increase  — has_improvement (currently unimplemented)
 --   6. success
@@ -473,8 +507,9 @@ deferred FinalStatusComputation.compute_final_status
 ------------------------------------------------------------
 
 invariant ParseGatesAllSubsequentSteps {
-    -- When parse has failed, no subsequent steps may have a success or failed status.
-    -- They remain unrecorded (the pipeline was aborted).
+    -- When parse has failed, no subsequent parse-dependent steps may have a
+    -- success or failed status. They remain unrecorded (the pipeline was
+    -- aborted). trace_reports does not depend on parse and is not gated.
     for pipeline in Pipelines:
         pipeline.parse_failed = true implies
             pipeline.visualize_failed = null

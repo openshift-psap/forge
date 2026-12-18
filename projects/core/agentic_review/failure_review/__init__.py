@@ -62,6 +62,7 @@ from projects.core.agentic_review.failure_review.report import (
     generate_html_report,
     text_to_code_block,
 )
+from projects.core.agentic_review.review.hard_disable import AGENTS_HARD_DISABLED
 from projects.core.agentic_review.review.models import create_llm_client, load_model_config
 from projects.core.library import ci as ci_lib
 from projects.core.library import config, env
@@ -143,6 +144,15 @@ def agent_review_on_failure(func):
     def wrapper(*args, **kwargs):
         function_name = func.__name__
 
+        # Hard kill-switch: the LiteMaas endpoint is going EOL, the agents must not
+        # run whatever the project configuration says (Refs #565)
+        if AGENTS_HARD_DISABLED:
+            logger.debug(
+                f"🤖 Agents hard-disabled (LiteMaas endpoint EOL, Refs #565)"
+                f" - skipping agent review for '{function_name}'"
+            )
+            return func(*args, **kwargs)
+
         # Check if agentic dependencies are available
         if not _is_agentic_dependencies_available():
             return func(*args, **kwargs)
@@ -164,7 +174,7 @@ def agent_review_on_failure(func):
         logger.info(f"🤖 Agent review enabled for CI command: {function_name}")
 
         try:
-            exit_code = func(*args, **kwargs)
+            result = func(*args, **kwargs)
         except Exception as e:
             logger.info(
                 f"🤖 Exception in CI command '{function_name}': {e} ==> triggering failure agent"
@@ -172,17 +182,28 @@ def agent_review_on_failure(func):
             _try_run_agent_on_exception(e)
             raise e
 
+        # Normalize the return value: CI phase functions may return None, 0 (scalar
+        # convention), or a (exit_code, ExitCategory, reason) tuple, which
+        # safe_ci_entrypoint/_run_ci_function would normalize after us.
+        # A zero exit code means the phase did not fail: the category then only
+        # distinguishes SUCCESS / WARNING / SKIPPED, all non-fatal outcomes.
+        if isinstance(result, tuple) and len(result) == 3:
+            exit_code = result[0]
+        else:
+            exit_code = result
+        succeeded = exit_code in (0, None)
+
         # Success - no agent needed
-        if exit_code in (0, None):
+        if succeeded:
             logger.info(f"✅ CI command '{function_name}' succeeded - no agent review needed")
-            return exit_code
+            return result
 
         # Failure - run agent
         logger.info(
-            f"❌ CI command '{function_name}' failed with exit code {exit_code} ==> triggering failure agent"
+            f"❌ CI command '{function_name}' failed with exit code {result} ==> triggering failure agent"
         )
         _run_agent_and_log_results()
-        return exit_code
+        return result
 
     return wrapper
 
@@ -823,6 +844,14 @@ def _prepare_agent_llm(model_key: str = None, vault_name: str = None, vault_cont
         Tuple (llm, disable_reason) — exactly one of them is set.
         disable_reason is None when the agent can run.
     """
+    # Hard kill-switch: the LiteMaas endpoint is going EOL, the agents must not
+    # run whatever the project configuration says (Refs #565)
+    if AGENTS_HARD_DISABLED:
+        logger.info(
+            "🤖 Agents hard-disabled (LiteMaas endpoint EOL, Refs #565) - skipping failure analysis"
+        )
+        return None, "agents hard-disabled (LiteMaas endpoint EOL, Refs #565)"
+
     # Check if agentic dependencies are available
     if not _is_agentic_dependencies_available():
         return None, "missing agentic dependencies"

@@ -28,6 +28,7 @@ from projects.core.library.export import (
 )
 from projects.core.library.postprocess import run_postprocess_after_test
 from projects.core.orchestration.replot import caliper_replot_entrypoint
+from projects.llm_d.orchestration import dashboard_csv, profiler_phase
 from projects.llm_d.orchestration.cleanup_phase import (
     cleanup_operators,
 )
@@ -61,6 +62,11 @@ def init_vaults_for_phase(phase: str):
     extra_mandatory = []
     if phase == "prepare":
         extra_mandatory.extend(rhoai_list_mandatory_vaults())
+    elif phase == "test":
+        extra_mandatory.extend(dashboard_csv.list_vaults())
+    elif phase == "nightly":
+        extra_mandatory.extend(_nightly_catalog_vaults())
+        extra_mandatory.extend(caliper_export_list_vaults())
 
     vault.phase_vault_init(phase, extra_mandatory=(extra_mandatory or None))
 
@@ -104,8 +110,18 @@ def main(ctx, preset):
     init_vaults_for_phase(ctx.invoked_subcommand)
     ensure_mlflow_destination_marker()
 
-    if ctx.invoked_subcommand not in ("export-artifacts", "replot"):
+    if ctx.invoked_subcommand not in ("export-artifacts", "replot", "nightly"):
         ensure_kubeconfig_works()
+
+
+@main.command()
+@click.pass_context
+@ci_lib.safe_ci_entrypoint
+def nightly(ctx) -> None:
+    """Check for a new RHOAI nightly catalog and run the simulator smoke test."""
+    from projects.core.nightly.handler import run as run_nightly
+
+    run_nightly()
 
 
 @main.command()
@@ -124,6 +140,16 @@ def prepare(ctx) -> int:
 def preflight(ctx) -> int:
     """Preflight check phase - Validate required CRDs exist before testing."""
     return preflight_toolbox_run()
+
+
+def _sync_dashboard_csv() -> None:
+    try:
+        dashboard_csv.sync_dashboard_csv(dashboard_csv.find_dashboard_csv())
+    except Exception as e:
+        ci_lib.add_notification_file(
+            "DASHBOARD_CSV_SYNC_FAILED", f"Could not append the results to the dashboard CSV: {e}"
+        )
+        raise
 
 
 @main.command()
@@ -158,6 +184,16 @@ def test(ctx) -> int:
         if status is None or not status.get("success", False):
             if max_exit_code == 0:
                 max_exit_code = 1  # Set exit code to 1 if post-processing failed but tests passed
+
+        # Export the profiler traces captured by the test phase (no-op when
+        # none were captured): the test phase captures data, the exports run
+        # here with the other post-test exports — regardless of the test
+        # outcome, the captured traces are valid data.
+        profiler_phase.upload_captured_traces(env.BASE_ARTIFACT_DIR)
+
+        # Only results of fully successful test runs go to the dashboard
+        if max_exit_code == 0 and dashboard_csv.is_enabled():
+            _sync_dashboard_csv()
 
     except Exception as e:
         exit_msg = f"Test failed: {e}"
@@ -205,7 +241,15 @@ def post_cleanup(ctx) -> int:
     return 0
 
 
+def _nightly_catalog_vaults() -> list[str]:
+    return [config.project.get_config("platform.rhoai.custom_catalog.pull_secret.vault.name")]
+
+
 def _resolve_spec_defaults(spec: dict) -> None:
+    if spec.get("pipeline") == "nightly":
+        secret_refs = spec.get("secretRefs") or []
+        spec["secretRefs"] = list(dict.fromkeys([*secret_refs, *_nightly_catalog_vaults()]))
+
     if not spec.get("cluster") and not spec.get("clusterless"):
         default_cluster = config.project.get_config("ci_job.llm_d.default_cluster", None)
         if default_cluster:
@@ -222,6 +266,7 @@ main.add_command(
             caliper_export_list_vaults,
             caliper_export_list_optional_vaults,
             caliper_agentic_list_vaults,
+            dashboard_csv.list_vaults,
         ],
         spec_resolver_func=_resolve_spec_defaults,
     )

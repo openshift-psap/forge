@@ -489,3 +489,79 @@ def test_extract_status_data_normalizes_errors() -> None:
     bd = data[0]["error_breakdown"][0]
     assert "LocalProtocolError(<number>)" in bd
     assert bd["LocalProtocolError(<number>)"] == 5
+
+
+def _status_record(auth_timeout: str, errored: list[int]):
+    return UnifiedResultRecord(
+        test_base_path="/test",
+        distinguishing_labels={"auth_timeout": auth_timeout},
+        metrics={
+            "performance_curves": {
+                "intended_concurrency": [256, 512],
+                "successful_requests": [10, 20],
+                "errored_requests": errored,
+            },
+            "error_breakdown": [{}, {}],
+        },
+        run_identity={"guidellm": True},
+        parse_notes=[],
+    )
+
+
+def test_extract_status_data_sorts_groups_naturally() -> None:
+    # records arrive in an arbitrary order; groups must come out natural-sorted
+    records = [
+        _status_record("15s", [1, 1]),
+        _status_record("1s", [1, 1]),
+        _status_record("10s", [1, 1]),
+        _status_record("5s", [1, 1]),
+    ]
+
+    data = _extract_status_data(records)
+
+    # lexicographic order would be "10s", "15s", "1s", "5s"
+    assert [group["legend_name"] for group in data] == ["1s", "5s", "10s", "15s"]
+
+
+@needs_plotly
+def test_error_ratio_plot_colors_match_performance_palette() -> None:
+    from projects.guidellm.postprocess.guidellm.plotting.legend_style import (
+        config_color_map,
+    )
+
+    records = [
+        _status_record("15s", [1, 2]),
+        _status_record("1s", [3, 4]),
+        _status_record("5s", [0, 1]),
+        _status_record("10s", [2, 0]),
+    ]
+
+    fig = create_error_ratio_plot(records)
+
+    assert fig is not None
+    expected = config_color_map(["1s", "5s", "10s", "15s"])
+    # traces in natural legend order, colored like the performance-analysis plots
+    assert [trace.name for trace in fig.data] == ["1s", "5s", "10s", "15s"]
+    for trace in fig.data:
+        assert trace.marker.color == expected[trace.name]
+        assert trace.line.color == expected[trace.name]
+
+
+@needs_plotly
+def test_successful_requests_plot_colors_match_performance_palette() -> None:
+    from projects.guidellm.postprocess.guidellm.plotting.legend_style import (
+        config_color_map,
+    )
+
+    records = [
+        _status_record("10s", [0, 0]),
+        _status_record("1s", [0, 0]),
+    ]
+
+    fig = create_successful_requests_plot(records)
+
+    assert fig is not None
+    expected = config_color_map(["1s", "10s"])
+    assert [trace.name for trace in fig.data] == ["1s", "10s"]
+    for trace in fig.data:
+        assert trace.marker.color == expected[trace.name]

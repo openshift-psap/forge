@@ -85,7 +85,29 @@ def main(ctx, presets):
         logger.info("No need to initialize the vaults for the resolve step")
         return
 
-    vault.phase_vault_init(ctx.invoked_subcommand)
+    extra = []
+    if ctx.invoked_subcommand == "nightly":
+        extra = [_catalog_vault(), *caliper_export_list_vaults()]
+    vault.phase_vault_init(ctx.invoked_subcommand, extra_mandatory=extra)
+
+
+def _catalog_vault() -> str:
+    return config.project.get_config("platform.rhoai.custom_catalog.pull_secret.vault.name")
+
+
+def _resolve_nightly_vault(spec: dict) -> None:
+    if spec.get("pipeline") == "nightly":
+        spec["secretRefs"] = list(dict.fromkeys([*spec["secretRefs"], _catalog_vault()]))
+
+
+@main.command()
+@click.pass_context
+@ci_lib.safe_ci_entrypoint
+def nightly(ctx) -> None:
+    """Check for a new RHOAI catalog and run the clusterless skeleton test."""
+    from projects.core.nightly.handler import run as run_nightly
+
+    run_nightly()
 
 
 @main.command()
@@ -161,6 +183,7 @@ main.add_command(
             caliper_export_list_optional_vaults,
             caliper_agentic_list_vaults,
         ],
+        spec_resolver_func=_resolve_nightly_vault,
         hardware_resolver_func=test_skeleton.resolve_hardware_request,
     )
 )

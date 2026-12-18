@@ -17,7 +17,7 @@ from projects.caliper.postprocess.prometheus.report import assemble_report
 
 logger = logging.getLogger(__name__)
 
-ENDPOINT_ORDER = ["svc", "maas/ipp", "maas/praxis"]
+ENDPOINT_ORDER = ["svc", "maas/default", "maas/ipp", "maas/praxis"]
 
 
 def _merge_replica_curves(

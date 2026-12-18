@@ -24,6 +24,9 @@ platform:
   kustomize_base: null
   platform_repo: https://github.com/Kuadrant/mcp-gateway.git
   platform_repo_subdir: config/openshift
+  # "auto" removes upstream version pins so the installed Sail operator uses
+  # its supported default. Set a version here to pin Istio and IstioCNI.
+  istio_version: auto
 
   steps:
     - name: service-mesh-operator

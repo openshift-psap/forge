@@ -44,13 +44,15 @@ def compute_final_postprocess_status(
     s3_import_failed: bool,
     s3_export_failed: bool,
     analyze_failed: bool,
+    trace_reports_failed: bool,
     has_regression: bool,
     has_improvement: bool,
 ) -> FinalPostprocessStatus:
     """
     Single authoritative label for CI / dashboards.
 
-    Priority (first match wins): test failure → parse/viz failure → KPI/analyze/ai_data/s3_import/s3_export pipeline failure →
+    Priority (first match wins): test failure → parse/viz failure →
+    KPI/analyze/ai_data/s3_import/s3_export/trace_reports pipeline failure →
     regression → improvement → success.
     """
     if test_outcome.phase == "FAILED":
@@ -63,6 +65,7 @@ def compute_final_postprocess_status(
         or s3_import_failed
         or s3_export_failed
         or analyze_failed
+        or trace_reports_failed
     ):
         return FINAL_KPI_PIPELINE_FAILED
     if has_regression:

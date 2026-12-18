@@ -7,12 +7,18 @@ vaults:
   test: []
   test-optional:
   - psap-forge-hf
+  - psap-forge-dashboard-s3
 
 caliper:
   export:
     from: null
     verbose: true
     dry_run: false
+    traces:
+      # Ingest discovered trace bundles natively when MLflow export is enabled.
+      # Off by default: an untraced run never touches the native trace endpoint.
+      # The `tracing-smoke` preset turns this on alongside tracing.mode.
+      enabled: false
     backend:
       mlflow:
         enabled: true
@@ -70,6 +76,16 @@ caliper:
       artifacts_to_ai_data:
         enabled: false
         output_dir: ai_data
+
+    # Append the dashboard CSV rows to the consolidated staging dashboard CSV
+    csv_dashboard:
+      enabled: false
+      dry_run: false
+      bucket: psap-dashboard-data
+      s3_key: staging/llmd-dashboard/llmd-dashboard.csv
+      vault:
+        name: psap-forge-aws-s3-export
+        credentials_file: aws.credentials
 
     s3:
       bucket: psap-dashboard-data

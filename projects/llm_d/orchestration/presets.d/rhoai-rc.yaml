@@ -14,3 +14,9 @@ rhoai-3.5:
   platform.operators.rhods-operator.channel: stable-3.5
   cpt.kpi.labels.product_version: RHOAI-3.5.0-RC2
   platform.rhoai.custom_catalog.image: quay.io/rhoai/rhoai-fbc-fragment@sha256:97f5ab3316dce79c2e12839b2c7186eac4700abd9e17aa098d1d7ce9655f9cf6
+
+rhoai-3.6-rc2:
+  extends: [rhoai-rc]
+  platform.operators.rhods-operator.channel: stable-3.6
+  cpt.kpi.labels.product_version: RHOAI-3.6.0-RC2
+  platform.rhoai.custom_catalog.image: quay.io/rhoai/rhoai-fbc-fragment@sha256:c5a570fe31d082c10d524689cac39faac073afde79a3868c26b0807b498baf3a

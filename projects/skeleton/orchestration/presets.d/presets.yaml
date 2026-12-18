@@ -25,3 +25,8 @@ agentic_review:
 
 fail:
   skeleton.test.fail: true
+
+nightly-status:
+  caliper.export.backend.mlflow.config.experiment: nightly-status
+  caliper.postprocess.s3.import.enabled: false
+  caliper.postprocess.s3.export.enabled: false

@@ -22,3 +22,5 @@ spec:
       kind: Task
     - group: image.openshift.io
       kind: ImageStream
+    - group: fournos.dev
+      kind: FournosJob
