@@ -76,6 +76,7 @@ def main(ctx):
     if ctx.invoked_subcommand not in (
         "export-artifacts",
         "replot",
+        "nightly",
         "resolve-fournos-config",
         *IBM_CLOUD_LIFECYCLE_PHASES,
     ):
