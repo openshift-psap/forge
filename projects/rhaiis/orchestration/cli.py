@@ -93,12 +93,12 @@ def test(
         config.project.apply_preset(name)
 
     model_key = model or runtime_config.get_test_model_key()
-    workload_key = workload or runtime_config.get_test_workload_key()
+    workload_keys = [workload] if workload else runtime_config.get_test_workload_keys()
     namespace = namespace or runtime_config.get_namespace()
 
     # Apply CLI overrides to config so test_phase reads them via runtime_config
     _apply_cli_overrides(
-        workload_key=workload_key,
+        workload_keys=workload_keys,
         accelerator=accelerator,
         engine=engine,
         serving_image=serving_image,
@@ -113,7 +113,8 @@ def test(
     )
 
     if dry_run:
-        _print_dry_run(model_key, workload_key, namespace, deployment_name)
+        for selected_workload in workload_keys:
+            _print_dry_run(model_key, selected_workload, namespace, deployment_name)
         return
 
     from projects.rhaiis.orchestration import test_phase
@@ -121,7 +122,7 @@ def test(
     try:
         test_phase.run(
             model_key=model_key,
-            workload_keys=[workload_key],
+            workload_keys=workload_keys,
             namespace=namespace,
             deployment_name=deployment_name,
         )
@@ -134,7 +135,7 @@ def test(
 
 def _apply_cli_overrides(
     *,
-    workload_key: str,
+    workload_keys: list[str],
     accelerator: str | None,
     engine: str | None,
     serving_image: str | None,
@@ -174,11 +175,18 @@ def _apply_cli_overrides(
         config.project.set_config("rhaiis.deploy.image_pull_secret", image_pull_secret)
     if service_account_name:
         config.project.set_config("rhaiis.deploy.service_account_name", service_account_name)
+    workload_overrides = {}
     if rates:
-        rate_list = [int(r) for r in rates.split(",")]
-        config.project.set_config(f"workloads.{workload_key}.rates", rate_list)
+        workload_overrides["rates"] = [int(rate) for rate in rates.split(",")]
     if max_seconds is not None:
-        config.project.set_config(f"workloads.{workload_key}.max_seconds", max_seconds)
+        workload_overrides["max_seconds"] = max_seconds
+    if not workload_overrides:
+        return
+
+    for workload_key in workload_keys:
+        workload = runtime_config.get_workload(workload_key)
+        workload.update(workload_overrides)
+        config.project.set_config(f"workloads.{workload_key}", workload)
 
 
 def _print_dry_run(
@@ -213,8 +221,12 @@ def _print_dry_run(
     )
     click.echo(f"  Image pull secret: {deploy_cfg.get('image_pull_secret') or '(none)'}")
     click.echo(f"  Service account: {deploy_cfg.get('service_account_name') or '(none)'}")
-    click.echo(f"  Rates: {workload_cfg.get('rates', [1])}")
-    click.echo(f"  Max seconds: {workload_cfg.get('max_seconds', 180)}")
+    if benchconf_ref := workload_cfg.get("benchconf"):
+        click.echo(f"  BenchConf: {benchconf_ref}")
+    if not benchconf_ref or workload_cfg.get("rates") is not None:
+        click.echo(f"  Rates: {workload_cfg.get('rates', [1])}")
+    if not benchconf_ref or workload_cfg.get("max_seconds") is not None:
+        click.echo(f"  Max seconds: {workload_cfg.get('max_seconds', 180)}")
 
 
 @cli.command()
