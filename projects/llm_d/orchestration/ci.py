@@ -92,6 +92,7 @@ def _signal_callback(sig, frame, log_file):
 @click.option("--preset", multiple=True, help="Set preset configuration before starting")
 @click.pass_context
 @ci_lib.safe_ci_function
+@agent_review_on_failure
 def main(ctx, preset):
     """LLM-D Project CI Operations for FORGE."""
     ctx.ensure_object(types.SimpleNamespace)

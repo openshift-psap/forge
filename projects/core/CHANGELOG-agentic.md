@@ -1,5 +1,73 @@
 # Agentic Framework Changelog
 
+## 2026-12-18 - Failure Prognosis: Permanent vs Flake Classification
+
+### New Features
+- **Failure Prognosis**: the On-Failure Agent now assesses whether a failure is
+  `permanent`, a `flake`, or `indeterminate` — will it reproduce if the test runs
+  again in the same conditions?
+- **Exit Status as Analysis Context**: the `(exit_code, ExitCategory, reason)`
+  record of the failing CI phase is passed to the analysis queries. The category
+  is a prior for the analysis; `internal_error` (the default unclassified bucket)
+  tells the agent to categorize the failure from the evidence.
+- **Agent-Classified Exit Categories**: an unclassified (`internal_error`) failure
+  with a confident prognosis is reclassified in the exit status, so the step
+  notification reads `agent_permanent_failure` or `agent_flake_failure` instead of
+  `internal_error`. Categories the phase raised deliberately (`test_failure`,
+  `config_error`, ...) are trusted over the agent's opinion and never overridden.
+  On the exception path the classification is saved as an extra exit record before
+  the phase's own one (`ExitStatus.primary`, the first record, is what the
+  notifications render).
+- **Machine-Readable Verdict**: the `FAILURE_REVIEW` notification file now
+  starts with a header consumers can parse:
+
+```
+**<failure directory>**
+
+classification: <permanent|flake|indeterminate>
+
+<synthetic summary>
+```
+
+  The notification carries only the classification. The full prognosis —
+  verdict plus the justification citing the evidence — is saved to
+  `000__ci_metadata/failure_prognosis_<failure directory>.txt`, out of the
+  notification noise.
+
+  When the failure directory is the artifact root (exception mode), the path
+  line is skipped instead of rendering a stray `.`.
+
+### Details
+- The verdict is emitted by a dedicated `Failure Prognosis` query closing the
+  analysis sequence, grounded in the root cause, the detailed file analysis and
+  the exit status — not in the failure symptom alone.
+- The prognosis is a final-phase query: it runs *after* the requested artifact
+  files are read, so it sees the detailed file analysis instead of the
+  first-pass `NEED_FILES` requests. Mistaking those file requests for missing
+  files skewed the verdict of the first live run (MLflow run `e1f3959a`).
+- The verdict is advisory for the exit *code*: it changes the recorded category
+  and the message, never the return code.
+- The prognosis also lands in the agent log (`🔮 Prognosis: ...`), the
+  structured analysis (`structured_analysis["prognosis"]`), and the JSON output
+  of the failure-review CLI (`result["prognosis"]`).
+- A response that does not follow the strict `VERDICT:`/`JUSTIFICATION:`
+  format yields no classification header (a warning is logged) — the summary
+  is still written.
+- **Analysis robustness** (from a live run whose final report claimed missing
+  files):
+  - `NEED_FILES` markers are stripped from the stored analysis results and
+    replaced with an explicit note — raw markers leaking into downstream
+    prompts were read as missing-file evidence.
+  - An empty model response is retried once and never stored: a model that
+    exhausted its token budget on hidden reasoning returned 0 chars, silently
+    dropping the detailed file analysis.
+  - `max_tokens` comes from the vault model config (default 16384, gateway
+    accepts up to 1048576) instead of the hardcoded 4096 that truncated
+    outputs.
+  - Bare-filename file requests resolve through a filename search over the
+    artifact tree, so `variable_overrides.yaml` finds
+    `000__ci_metadata/variable_overrides.yaml`.
+
 ## 2026-06-24 - Configurable Agentic Processing
 
 ### New Features

@@ -37,6 +37,11 @@ class ExitCategory(StrEnum):
     SIGNAL_ABORT = "signal_abort"
     CONFIG_ERROR = "config_error"
     INTERNAL_ERROR = "internal_error"
+    # Agent classification of an otherwise-unclassified (internal_error) failure,
+    # decided by the failure-review agent prognosis: see
+    # projects/core/agentic_review/failure_review
+    AGENT_PERMANENT_FAILURE = "agent_permanent_failure"
+    AGENT_FLAKE_FAILURE = "agent_flake_failure"
 
 
 class CIError(Exception):
