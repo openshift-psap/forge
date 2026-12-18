@@ -63,6 +63,10 @@ and cleans up before the benchmark. The MLflow export workspace is
 The project defaults already enable replay, select Exgentic and export to
 `ashtarkb`. The nightly preset does not use synthetic data.
 
+The scheduled status record uses the `nightly-status` experiment and preset.
+The child benchmark results remain in `forge-mlflow-trace-replay`, selected by
+the nightly verifier configuration.
+
 ```yaml
 nightly.forge.configOverrides:
   ibmcloud.base_domain: clusters.example.com
