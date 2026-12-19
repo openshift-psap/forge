@@ -15,9 +15,37 @@ IPP_ANNOTATION_VALUE = "ipp"
 DEPLOYMENTS_TO_CHECK = ["payload-processing", "payload-pre-processing"]
 
 # Controller ceiling (MaxExtProcMaxRequests). Values above it are REJECTED by the
-# controller with a silent fallback to the default 8 -- not clamped -- so the range
-# is enforced here, before annotating.
+# controller with a silent fallback to the default 8 -- not clamped -- so budgets
+# within the range are annotated, and budgets above it take the hard path: the
+# operator chain below is scaled to zero and the rendered EnvoyFilter is patched
+# directly (see scale_extproc_operators / patch_extproc_envoyfilter).
 MAX_EXTPROC_MAX_REQUESTS = 1024
+
+# Label carried by the EnvoyFilter ai-gateway-controller renders from its
+# praxis-extproc overlay: the ext_proc circuit breakers live in its CLUSTER
+# patches. The CR name is tenant-suffixed, so the patch task matches by label.
+EXTPROC_ENVOYFILTER_MANAGED_BY = "app.kubernetes.io/managed-by=ai-gateway-controller"
+
+# The operator chain that must be down for a hand-applied budget, outermost
+# reverter first: the RHOAI operator (rhods-operator) reconciles the Platform
+# CR that owns ai-gateway-operator, ai-gateway-operator re-asserts the
+# controller's replicas: 1 on reconcile, and ai-gateway-controller re-asserts
+# its render on a 5-minute drift resync. Scaling the CSV-owned rhods-operator
+# Deployment is not reverted by OLM: it re-applies the spec only on CSV
+# install/upgrade. Nothing above the chain re-creates it while it is gone
+# (verified on kpouget-llmd, 2026-12-19: 10+ minutes, no restore).
+RHOAI_OPERATOR_DEPLOYMENT = "rhods-operator"
+EXTPROC_OPERATOR_DEPLOYMENTS = ("ai-gateway-operator", "ai-gateway-controller")
+
+# Snapshot of the chain's replica counts (rhods-operator runs 3, the pair runs
+# 1), recorded on the MaasTenantConfig before scaling down and restored
+# verbatim on the way back up -- a plain scale-to-1 would silently drop the
+# RHOAI operator's leader-elected HA for every later run.
+EXTPROC_OPERATOR_REPLICAS_ANNOTATION_KEY = "praxis.forge/extproc-operator-replicas"
+
+# Envoy h2 stream cap the controller renders alongside the circuit breakers
+# (configureExtProcConcurrency); the hard-budget patch mirrors the layout.
+EXTPROC_H2_PROTOCOL_OPTIONS_KEY = "envoy.extensions.upstreams.http.v3.HttpProtocolOptions"
 
 # Envoy duration format accepted for the wasm shim auth-service timeout
 # (e.g. "500ms", "2s", "1m"). RHCL configures the kuadrant wasm shim with a
@@ -209,6 +237,345 @@ def _patch_subscription_auth_timeout(subscription: dict, desired) -> None:
     )
 
 
+def is_hard_extproc_budget(args) -> bool:
+    """True when this run applies an ExtProc budget above the controller ceiling.
+
+    Such budgets cannot be annotated (out-of-range values are silently rejected
+    by the controller, falling back to the default 8): the operator chain is
+    scaled down and the rendered EnvoyFilter is patched directly instead.
+    """
+    return (
+        args.activate
+        and args.extproc_max_requests is not None
+        and args.extproc_max_requests > MAX_EXTPROC_MAX_REQUESTS
+    )
+
+
+def extproc_reconcile_chain(args) -> list[tuple[str, str]]:
+    """The (namespace, deployment) pairs to scale, outermost reverter first.
+
+    The RHOAI operator reconciles the Platform CR that owns ai-gateway-operator,
+    which reconciles the AIGateway CR that owns ai-gateway-controller: stopping
+    only part of the chain leaves a live reconciler above it that re-asserts
+    what was scaled down.
+    """
+    return [
+        (args.rhoai_operator_namespace, RHOAI_OPERATOR_DEPLOYMENT),
+        *[(args.operator_namespace, name) for name in EXTPROC_OPERATOR_DEPLOYMENTS],
+    ]
+
+
+def extproc_operator_state(chain) -> dict[tuple[str, str], dict]:
+    """Live replica state of the chain: {(namespace, name): {replicas, ready}}.
+
+    Raises when a deployment is missing: benchmarking against a half-installed
+    MaaS (or silently skipping the chain reconciliation) is worse than failing.
+    """
+    state = {}
+    for namespace, name in chain:
+        deploy = oc_get_json("deployment", name=name, namespace=namespace, ignore_not_found=True)
+        if deploy is None:
+            raise RuntimeError(
+                f"Deployment {name} not found in {namespace} -- the ext_proc "
+                "operator chain is part of the MaaS deployment and must exist"
+            )
+        state[(namespace, name)] = {
+            "replicas": deploy.get("spec", {}).get("replicas") or 0,
+            "ready": deploy.get("status", {}).get("readyReplicas") or 0,
+        }
+    return state
+
+
+def reconcile_extproc_operators(chain, *, running: bool, target_replicas=None):
+    """Converge the ext_proc operator chain to running (or scaled to zero).
+
+    Shared by enable_maas_praxis (annotation-path restore, hard-budget
+    scale-down) and ensure_maas_default (leftover-knob hygiene). On restore,
+    target_replicas ({(namespace, name): replicas}, from the snapshot recorded
+    before scaling down) decides the target; a deployment with NO snapshot
+    entry was never scaled down by this harness and is left at its current
+    replica count (only readiness is required) -- scaling a healthy
+    rhods-operator to 1 would silently drop its leader-elected HA. Returns a
+    result string, or (False, message) while a change is still propagating --
+    the callers are @retry tasks that poll on it.
+    """
+    state = extproc_operator_state(chain)
+    pending = []
+    for (namespace, name), info in state.items():
+        if running:
+            target = (target_replicas or {}).get((namespace, name))
+            if target is None:
+                if info["ready"] <= 0:
+                    pending.append(f"{namespace}/{name}")
+                continue
+        else:
+            target = 0
+        if info["replicas"] != target:
+            oc(
+                "scale",
+                f"deployment/{name}",
+                "-n",
+                namespace,
+                f"--replicas={target}",
+            )
+            pending.append(f"{namespace}/{name}")
+        elif (info["ready"] > 0) != running:
+            pending.append(f"{namespace}/{name}")
+
+    if pending:
+        action = "up" if running else "to zero"
+        return False, f"Waiting for {', '.join(pending)} to scale {action}"
+
+    names = ", ".join(f"{namespace}/{name}" for namespace, name in state)
+    if running:
+        return f"ext_proc operator chain running: {names}"
+    return f"ext_proc operator chain scaled to zero: {names}"
+
+
+def record_extproc_operator_replicas(chain, tenant_namespace: str, tenant_name: str) -> str:
+    """Snapshot the chain's replica counts on the MaasTenantConfig (idempotent).
+
+    Recorded before scaling down and restored verbatim: a plain scale-to-1 on
+    the way back up would silently drop rhods-operator's leader-elected HA.
+    An existing snapshot is never overwritten, so a re-run after a crash
+    mid-scale-down does not record the already-zeroed counts.
+    """
+    tenant = oc_get_json("maastenantconfig", name=tenant_name, namespace=tenant_namespace)
+    annotations = (tenant or {}).get("metadata", {}).get("annotations") or {}
+    if EXTPROC_OPERATOR_REPLICAS_ANNOTATION_KEY in annotations:
+        return "operator replica snapshot already recorded"
+
+    state = extproc_operator_state(chain)
+    snapshot = {
+        f"{namespace}/{name}": info["replicas"] or 1 for (namespace, name), info in state.items()
+    }
+    oc(
+        "annotate",
+        "maastenantconfig",
+        tenant_name,
+        "-n",
+        tenant_namespace,
+        f"{EXTPROC_OPERATOR_REPLICAS_ANNOTATION_KEY}={json.dumps(snapshot)}",
+        "--overwrite",
+    )
+    return f"Recorded operator replica snapshot: {json.dumps(snapshot)}"
+
+
+def extproc_operator_restore_targets(
+    tenant_namespace: str, tenant_name: str, chain
+) -> dict[tuple[str, str], int | None]:
+    """Per-deployment replica targets for the restore, from the snapshot annotation.
+
+    Deployments absent from the snapshot map to None: the harness never scaled
+    them down, so their replica count must be left alone. Raises on an
+    unparseable snapshot: restoring silently degraded replica counts is exactly
+    the failure the snapshot exists to prevent.
+    """
+    tenant = oc_get_json("maastenantconfig", name=tenant_name, namespace=tenant_namespace)
+    annotations = (tenant or {}).get("metadata", {}).get("annotations") or {}
+    raw = annotations.get(EXTPROC_OPERATOR_REPLICAS_ANNOTATION_KEY)
+    snapshot = {}
+    if raw is not None:
+        try:
+            snapshot = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"Unparseable {EXTPROC_OPERATOR_REPLICAS_ANNOTATION_KEY} on "
+                f"{tenant_name}: {raw!r} ({exc}) -- remove it manually after "
+                "checking the operator replica counts"
+            ) from exc
+    targets = {}
+    for namespace, name in chain:
+        recorded = snapshot.get(f"{namespace}/{name}")
+        targets[(namespace, name)] = int(recorded) or 1 if recorded is not None else None
+    return targets
+
+
+def clear_extproc_operator_replicas(tenant_namespace: str, tenant_name: str) -> str:
+    """Remove the operator replica snapshot if present (idempotent)."""
+    tenant = oc_get_json("maastenantconfig", name=tenant_name, namespace=tenant_namespace)
+    annotations = (tenant or {}).get("metadata", {}).get("annotations") or {}
+    if EXTPROC_OPERATOR_REPLICAS_ANNOTATION_KEY not in annotations:
+        return "no operator replica snapshot to remove"
+
+    oc(
+        "annotate",
+        "maastenantconfig",
+        tenant_name,
+        "-n",
+        tenant_namespace,
+        f"{EXTPROC_OPERATOR_REPLICAS_ANNOTATION_KEY}-",
+    )
+    return f"removed {EXTPROC_OPERATOR_REPLICAS_ANNOTATION_KEY} from {tenant_name}"
+
+
+def restore_extproc_operator_chain(args):
+    """Shared restore: scale the chain back to its snapshotted replicas, clear markers.
+
+    Used by enable_maas_praxis's ensure_extproc_operators and ensure_maas_default's
+    restore_extproc_operators. Returns a result string, or (False, message)
+    while a change is still propagating.
+    """
+    chain = extproc_reconcile_chain(args)
+    targets = extproc_operator_restore_targets(args.tenant_namespace, args.tenant_name, chain)
+    result = reconcile_extproc_operators(chain, running=True, target_replicas=targets)
+    if isinstance(result, tuple):
+        return result
+
+    return (
+        result
+        + "; "
+        + clear_extproc_hard_budget(args.tenant_namespace, args.tenant_name)
+        + "; "
+        + clear_extproc_operator_replicas(args.tenant_namespace, args.tenant_name)
+    )
+
+
+def mark_extproc_hard_budget(tenant_namespace: str, tenant_name: str, budget: int) -> str:
+    """Set the forge hard-budget marker on the MaasTenantConfig.
+
+    The marker is what the capture reports compare the effective circuit
+    breakers against while a hand-applied budget is in effect (the platform
+    annotation is clamped to the controller ceiling by design).
+    """
+    from projects.ag_praxis.toolbox.capture_maas_praxis.main import (
+        EXTPROC_HARD_BUDGET_ANNOTATION_KEY,
+    )
+
+    oc(
+        "annotate",
+        "maastenantconfig",
+        tenant_name,
+        "-n",
+        tenant_namespace,
+        f"{EXTPROC_HARD_BUDGET_ANNOTATION_KEY}={budget}",
+        "--overwrite",
+    )
+    return f"Marked {EXTPROC_HARD_BUDGET_ANNOTATION_KEY}={budget} on {tenant_name}"
+
+
+def clear_extproc_hard_budget(tenant_namespace: str, tenant_name: str) -> str:
+    """Remove the forge hard-budget marker if present (idempotent).
+
+    Called once the operator chain runs again: from then on the controller's
+    render -- driven by the (clamped) platform annotation -- is the truth, and
+    the marker would make the capture reports expect a stale hand override.
+    """
+    from projects.ag_praxis.toolbox.capture_maas_praxis.main import (
+        EXTPROC_HARD_BUDGET_ANNOTATION_KEY,
+    )
+
+    tenant = oc_get_json("maastenantconfig", name=tenant_name, namespace=tenant_namespace)
+    annotations = (tenant or {}).get("metadata", {}).get("annotations") or {}
+    if EXTPROC_HARD_BUDGET_ANNOTATION_KEY not in annotations:
+        return "no hard-budget marker to remove"
+
+    oc(
+        "annotate",
+        "maastenantconfig",
+        tenant_name,
+        "-n",
+        tenant_namespace,
+        f"{EXTPROC_HARD_BUDGET_ANNOTATION_KEY}-",
+    )
+    return f"removed {EXTPROC_HARD_BUDGET_ANNOTATION_KEY} from {tenant_name}"
+
+
+def find_extproc_envoyfilter(ingress_namespace: str) -> dict:
+    """The EnvoyFilter ai-gateway-controller rendered for the praxis stack.
+
+    Matched by its managed-by label (the name is tenant-suffixed). Absence or
+    ambiguity raises: patching the wrong EnvoyFilter would silently leave the
+    controller ceiling in force.
+    """
+    result = oc_get_json(
+        "envoyfilter",
+        namespace=ingress_namespace,
+        selector=EXTPROC_ENVOYFILTER_MANAGED_BY,
+    )
+    items = (result or {}).get("items") or []
+    if len(items) == 1:
+        return items[0]
+    names = [item.get("metadata", {}).get("name", "?") for item in items]
+    raise RuntimeError(
+        f"Expected exactly one EnvoyFilter labeled {EXTPROC_ENVOYFILTER_MANAGED_BY} in "
+        f"{ingress_namespace}, found {len(items)}: {names} -- cannot pick the one to patch"
+    )
+
+
+def build_extproc_envoyfilter_patch(config_patches: list, budget: int) -> tuple[list, list]:
+    """JSON-patch ops applying the budget to every ext_proc CLUSTER patch.
+
+    Mirrors the controller's render (configureExtProcConcurrency): the budget
+    goes into the three circuit_breakers threshold fields and into h2
+    max_concurrent_streams, as a single thresholds entry. The CR itself is
+    edited -- never a layered EnvoyFilter MERGE: thresholds is a repeated
+    field, a MERGE appends a second entry and the original limits stay in
+    force.
+
+    Returns (ops, patched_cluster_names); raises ValueError when the EnvoyFilter
+    carries no ext_proc CLUSTER patch (patching nothing would silently leave the
+    ceiling in force).
+    """
+    ops = []
+    clusters = []
+    for index, patch in enumerate(config_patches or []):
+        if not isinstance(patch, dict) or patch.get("applyTo") != "CLUSTER":
+            continue
+        value = (patch.get("patch") or {}).get("value") or {}
+        cluster_name = value.get("name") or ""
+        if "extproc" not in cluster_name:
+            continue
+        clusters.append(cluster_name)
+        base = f"/spec/configPatches/{index}/patch/value"
+
+        thresholds = (value.get("circuit_breakers") or {}).get("thresholds") or []
+        if thresholds:
+            for field in ("max_connections", "max_pending_requests", "max_requests"):
+                ops.append(
+                    {
+                        "op": "replace",
+                        "path": f"{base}/circuit_breakers/thresholds/0/{field}",
+                        "value": budget,
+                    }
+                )
+        else:
+            ops.append(
+                {
+                    "op": "add",
+                    "path": f"{base}/circuit_breakers",
+                    "value": {
+                        "thresholds": [
+                            {
+                                "max_connections": budget,
+                                "max_pending_requests": budget,
+                                "max_requests": budget,
+                            }
+                        ]
+                    },
+                }
+            )
+
+        ops.append(
+            {
+                "op": "replace",
+                "path": (
+                    f"{base}/typed_extension_protocol_options/"
+                    f"{EXTPROC_H2_PROTOCOL_OPTIONS_KEY}/explicit_http_config/"
+                    "http2_protocol_options/max_concurrent_streams"
+                ),
+                "value": budget,
+            }
+        )
+
+    if not clusters:
+        raise ValueError(
+            "No ext_proc CLUSTER patches found in the EnvoyFilter -- it does not carry "
+            "the circuit breakers the hard budget must raise"
+        )
+    return ops, clusters
+
+
 @entrypoint
 def run(
     *,
@@ -222,6 +589,8 @@ def run(
     extproc_max_requests: int | None = None,
     auth_timeout: str | None = None,
     verify_podmonitors: bool = True,
+    operator_namespace: str = "redhat-ods-applications",
+    rhoai_operator_namespace: str = "redhat-ods-operator",
 ):
     """Activate or deactivate praxis payload processing on a MaasTenantConfig.
 
@@ -262,7 +631,13 @@ def run(
             (maas.opendatahub.io/experimental-extproc-max-requests). The operator default
             is 8 (ai-gateway-controller PR #217 hardening): above 8 concurrent in-flight
             ext_proc calls the gateway sheds requests with an empty HTTP 500 before auth.
-            Valid range 1-1024. The effective limits are verified against the gateway's
+            Valid annotation range 1-1024; values ABOVE 1024 take the hard path: the
+            operator chain (rhods-operator, ai-gateway-operator, ai-gateway-controller)
+            is scaled to zero once the praxis render is complete and the budget is
+            hand-patched into the rendered EnvoyFilter (see scale_extproc_operators /
+            patch_extproc_envoyfilter), with the annotation clamped to the ceiling so an
+            operator restore degrades the budget to a known-good 1024 instead of the
+            silent default 8. The effective limits are verified against the gateway's
             live Envoy config (see verify_extproc_limits).
         auth_timeout: Timeout of the kuadrant wasm shim's auth-service hop to
             authorino, in Envoy duration format (e.g. "200ms", "2s", "1m"). RHCL
@@ -288,16 +663,25 @@ def run(
             whole activation on the first attempt. False skips the check --
             the nightly pipeline does this, as an unattended run must not die
             on a control-plane blip.
+        operator_namespace: Namespace of the ext_proc operator chain
+            (ai-gateway-operator, ai-gateway-controller). The chain is restored
+            on every non-hard-budget invocation and scaled to zero for budgets
+            above the controller ceiling (see ensure_extproc_operators /
+            scale_extproc_operators).
+        rhoai_operator_namespace: Namespace of the RHOAI operator (rhods-operator),
+            the outermost reverter of the chain: it reconciles the Platform CR
+            that owns ai-gateway-operator. Scaled to zero and restored with the
+            chain on hard-budget runs, at its snapshotted replica count.
     """
-    if (
-        extproc_max_requests is not None
-        and not 1 <= extproc_max_requests <= MAX_EXTPROC_MAX_REQUESTS
-    ):
-        raise ValueError(
-            f"Invalid extproc_max_requests: {extproc_max_requests!r}. "
-            f"Valid range: 1-{MAX_EXTPROC_MAX_REQUESTS}. "
-            "Out-of-range values are silently rejected by the controller "
-            "(fallback to the default 8), so they are refused here instead."
+    if extproc_max_requests is not None and extproc_max_requests < 1:
+        raise ValueError(f"Invalid extproc_max_requests: {extproc_max_requests!r}. Must be >= 1.")
+
+    if extproc_max_requests is not None and extproc_max_requests > MAX_EXTPROC_MAX_REQUESTS:
+        logger.info(
+            "ExtProc budget %s exceeds the controller ceiling %s: applying the hard path "
+            "(operator chain scaled down, EnvoyFilter patched directly)",
+            extproc_max_requests,
+            MAX_EXTPROC_MAX_REQUESTS,
         )
 
     if auth_timeout is not None and not AUTH_TIMEOUT_PATTERN.match(auth_timeout):
@@ -308,6 +692,34 @@ def run(
         )
 
     return execute_tasks(locals())
+
+
+@retry(attempts=30, delay=10, backoff=1.0)
+@task
+def ensure_extproc_operators(args, ctx):
+    """Ensure the ext_proc operator chain runs (annotation path, and restore).
+
+    ai-gateway-controller renders the praxis stack (payload deployments,
+    EnvoyFilter) and reconciles the annotated budget; ai-gateway-operator
+    re-asserts the controller's replicas on reconcile; the RHOAI operator
+    re-asserts ai-gateway-operator's. The whole chain must run for the
+    annotation path to take effect, and it is restored here -- at its
+    snapshotted replica counts -- after a hard-budget run, or an aborted one,
+    scaled it down. Runs first, so the render every later task waits on is
+    driven by a live controller.
+
+    Once the chain runs again, the controller's drift resync re-asserts the
+    annotated budget within ~5 minutes, so the hard-budget marker and the
+    replica snapshot are removed from the MaasTenantConfig here: from this
+    point the annotation is the truth again.
+
+    Skipped on hard-budget activation: scale_extproc_operators takes the chain
+    down once the praxis render is complete.
+    """
+    if is_hard_extproc_budget(args):
+        return "Skipped: hard-budget run, the chain is scaled down after the render"
+
+    return restore_extproc_operator_chain(args)
 
 
 @task
@@ -419,6 +831,12 @@ def set_extproc_max_requests(args, ctx):
     clusters. The annotation is only read on reconcile, which for annotation-only
     changes may wait for the controller resync -- verify_extproc_limits waits for
     the effective config to catch up.
+
+    Hard-budget runs (values above the controller ceiling) annotate the ceiling
+    instead: out-of-range values are silently rejected by the controller
+    (fallback to the default 8), so an operator restore mid-run must find a
+    valid annotation and degrade the budget to a known-good 1024, never to 8.
+    The real budget is applied to the EnvoyFilter by patch_extproc_envoyfilter.
     """
     if not args.activate:
         return "Skipped: praxis is being deactivated (annotation left as-is)"
@@ -429,19 +847,20 @@ def set_extproc_max_requests(args, ctx):
         EXTPROC_MAX_REQUESTS_ANNOTATION_KEY,
     )
 
+    annotation_value = args.extproc_max_requests
+    if is_hard_extproc_budget(args):
+        annotation_value = MAX_EXTPROC_MAX_REQUESTS
+
     oc(
         "annotate",
         "maastenantconfig",
         args.tenant_name,
         "-n",
         args.tenant_namespace,
-        f"{EXTPROC_MAX_REQUESTS_ANNOTATION_KEY}={args.extproc_max_requests}",
+        f"{EXTPROC_MAX_REQUESTS_ANNOTATION_KEY}={annotation_value}",
         "--overwrite",
     )
-    return (
-        f"Set {EXTPROC_MAX_REQUESTS_ANNOTATION_KEY}={args.extproc_max_requests} "
-        f"on {args.tenant_name}"
-    )
+    return f"Set {EXTPROC_MAX_REQUESTS_ANNOTATION_KEY}={annotation_value} on {args.tenant_name}"
 
 
 @task
@@ -682,6 +1101,91 @@ def wait_for_deployment_images(args, ctx):
     return f"Praxis {action}: all deployments ready with expected images"
 
 
+@retry(attempts=30, delay=10, backoff=1.0)
+@task
+def scale_extproc_operators(args, ctx):
+    """Scale the ext_proc operator chain to zero (hard-budget runs only).
+
+    A budget above the controller ceiling cannot be annotated: the controller
+    silently rejects out-of-range values (fallback to the default 8). It is
+    applied by patching the rendered EnvoyFilter directly -- but the controller
+    re-asserts its render on a 5-minute drift resync, ai-gateway-operator
+    re-asserts the controller's replicas on reconcile, and the RHOAI operator
+    re-asserts ai-gateway-operator's, so the whole chain goes down first,
+    outermost reverter first. Runs after wait_for_deployment_images:
+    everything the activation needs from the controllers is rendered by then.
+    Model registration later in the orchestration only needs maas-controller,
+    which stays up -- but ExternalModel registration does need
+    ai-gateway-controller and cannot run while the chain is down.
+
+    Before scaling, the chain's replica counts are snapshotted on the
+    MaasTenantConfig (see record_extproc_operator_replicas) so the restore
+    brings rhods-operator back at its 3 leader-elected replicas, not 1. Once
+    the chain is down, the hard budget is marked too
+    (see mark_extproc_hard_budget) so the capture reports compare the effective
+    circuit breakers against the hand-applied value, not the clamped annotation.
+
+    The benchmark is unprotected against anything scaling the chain back up
+    mid-run: the controller's drift resync would re-assert the annotated ceiling
+    within ~5 minutes. The next non-hard invocation restores the chain
+    (ensure_extproc_operators) and the controller re-asserts the annotation.
+    """
+    if not is_hard_extproc_budget(args):
+        return "Skipped: budget within the annotation range, operators stay up"
+
+    chain = extproc_reconcile_chain(args)
+    record_extproc_operator_replicas(chain, args.tenant_namespace, args.tenant_name)
+
+    result = reconcile_extproc_operators(chain, running=False)
+    if isinstance(result, tuple):
+        return result
+
+    return (
+        result
+        + "; "
+        + mark_extproc_hard_budget(
+            args.tenant_namespace, args.tenant_name, args.extproc_max_requests
+        )
+    )
+
+
+@task
+def patch_extproc_envoyfilter(args, ctx):
+    """Hand-apply the ExtProc budget to the rendered EnvoyFilter (hard-budget runs).
+
+    With the operator chain down (scale_extproc_operators), the EnvoyFilter CR
+    is inert YAML: patching the circuit breakers on its ext_proc CLUSTER
+    entries is not fought by any reconcile. istiod only consumes EnvoyFilters
+    -- it renders the patched CR into the gateway's live config and pushes
+    within seconds; verify_extproc_limits confirms against the live config,
+    which also catches a mid-run operator restore (the re-asserted ceiling
+    would mismatch the expected budget).
+    """
+    if not is_hard_extproc_budget(args):
+        return "Skipped: budget within the annotation range"
+
+    manifest = find_extproc_envoyfilter(args.ingress_namespace)
+    name = manifest["metadata"]["name"]
+    ops, clusters = build_extproc_envoyfilter_patch(
+        manifest.get("spec", {}).get("configPatches"), args.extproc_max_requests
+    )
+    oc(
+        "patch",
+        "envoyfilter",
+        name,
+        "-n",
+        args.ingress_namespace,
+        "--type",
+        "json",
+        "-p",
+        json.dumps(ops),
+    )
+    return (
+        f"Patched EnvoyFilter {name}: ExtProc budget {args.extproc_max_requests} "
+        f"on {', '.join(clusters)}"
+    )
+
+
 @task
 def bump_hot_path_pods(args, ctx):
     """Delete the pods of the gateway-side hot-path deployments.
@@ -825,14 +1329,27 @@ def verify_extproc_limits(args, ctx):
             continue
 
         seen.append(name)
+        cluster_problems = []
         for entry in entries:
             mismatched = {
                 field: entry.get(field)
                 for field in EXTPROC_VERIFIED_FIELDS
                 if entry.get(field) is not None and entry[field] != expected
             }
-            if "payload" in name and (mismatched or data["threshold_entries"] > 1):
-                problems.append(f"{name}: limits={entries}")
+            if mismatched:
+                cluster_problems.append(f"limits={entries}")
+                break
+        if data["threshold_entries"] > 1:
+            cluster_problems.append(f"threshold_entries={data['threshold_entries']}")
+
+        # The h2 stream cap the controller renders alongside the thresholds
+        # (and the hard-budget patch mirrors); None on configs without it.
+        streams = data.get("max_concurrent_streams")
+        if streams is not None and streams != expected:
+            cluster_problems.append(f"max_concurrent_streams={streams}")
+
+        if "payload" in name and cluster_problems:
+            problems.append(f"{name}: {'; '.join(cluster_problems)}")
 
     if problems:
         return False, (

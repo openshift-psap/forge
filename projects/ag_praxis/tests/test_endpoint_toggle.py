@@ -6,6 +6,8 @@ import pytest
 
 MAAS_CFG = {
     "tenant_namespace": "models-as-a-service",
+    "operator_namespace": "redhat-ods-applications",
+    "rhoai_operator_namespace": "redhat-ods-operator",
     "gateway": {"name": "maas-default-gateway", "namespace": "openshift-ingress"},
 }
 

@@ -15,6 +15,7 @@ from projects.ag_praxis.toolbox.enable_maas_praxis.main import (
     apply_auth_timeout,
     find_kuadrant_operator,
     find_operator_subscription,
+    restore_extproc_operator_chain,
 )
 from projects.core.dsl import entrypoint, execute_tasks, retry, task
 from projects.core.dsl.utils.k8s import oc, oc_get_json
@@ -30,6 +31,8 @@ def run(
     ingress_namespace: str = "openshift-ingress",
     kuadrant_namespace: str = "kuadrant-system",
     gateway_name: str = "maas-default-gateway",
+    operator_namespace: str = "redhat-ods-applications",
+    rhoai_operator_namespace: str = "redhat-ods-operator",
 ):
     """Ensure the MaaS deployment is in its default configuration.
 
@@ -52,6 +55,11 @@ def run(
       waiting for the operator rollout and the EnvoyFilter regeneration
     - the praxis gateway PodMonitor in the ingress namespace (left over from
       an aborted praxis activation)
+    - the ext_proc operator chain (ai-gateway-operator, ai-gateway-controller)
+      scaled to zero by a hard-budget run (extproc_max_requests above the
+      controller ceiling): restored here so a baseline is never benchmarked
+      against a frozen render, with the hard-budget marker removed from the
+      MaasTenantConfig
 
     Then the hot-path pods (payload extprocs, gateway, authorino, limitador)
     are bumped so the benchmark starts from fresh pods -- the same hygiene
@@ -79,8 +87,31 @@ def run(
         ingress_namespace: Namespace where the gateway and payload-processing deployments live.
         kuadrant_namespace: Namespace where the authorino and limitador deployments live.
         gateway_name: Name of the MaaS Gateway resource.
+        operator_namespace: Namespace of the ext_proc operator chain
+            (ai-gateway-operator, ai-gateway-controller) a hard-budget run may
+            have scaled down.
+        rhoai_operator_namespace: Namespace of the RHOAI operator
+            (rhods-operator), the outermost reverter of the chain.
     """
     return execute_tasks(locals())
+
+
+@retry(attempts=30, delay=10, backoff=1.0)
+@task
+def restore_extproc_operators(args, ctx):
+    """Restore the ext_proc operator chain a hard-budget run scaled down.
+
+    A run with platform.praxis.extproc_max_requests above the controller
+    ceiling scales the operator chain (rhods-operator, ai-gateway-operator,
+    ai-gateway-controller) to zero and hand-patches the EnvoyFilter;
+    benchmarking the default configuration with the chain still down would
+    freeze that hand override in effect. Runs first so every later reconcile
+    (knob removal, image roll) is driven by a live controller, and restores
+    each deployment at its snapshotted replica count, clearing the hard-budget
+    markers once the chain runs again: from then on the controller's render is
+    the truth.
+    """
+    return restore_extproc_operator_chain(args)
 
 
 @task

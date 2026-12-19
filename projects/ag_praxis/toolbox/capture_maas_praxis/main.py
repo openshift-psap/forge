@@ -22,16 +22,35 @@ GATEWAY_NAME_LABEL = "gateway.networking.k8s.io/gateway-name"
 # clamped). Shared with enable_maas_praxis, which sets and verifies the budget.
 EXTPROC_MAX_REQUESTS_ANNOTATION_KEY = "maas.opendatahub.io/experimental-extproc-max-requests"
 OPERATOR_DEFAULT_EXTPROC_MAX_REQUESTS = 8
+# Threshold fields the controller's render (configureExtProcConcurrency) writes
+# into circuit_breakers.thresholds. The fourth limit it renders -- h2
+# max_concurrent_streams -- lives under typed_extension_protocol_options in the
+# live Envoy config, not in the thresholds, so it is captured and verified
+# separately (see extract_extproc_cluster_limits / verify_extproc_limits).
 EXTPROC_CIRCUIT_BREAKER_FIELDS = (
     "max_requests",
     "max_pending_requests",
     "max_connections",
+)
+EXTPROC_VERIFIED_FIELDS = EXTPROC_CIRCUIT_BREAKER_FIELDS
+
+# Live-config path of the h2 stream cap, under the cluster's
+# typed_extension_protocol_options.
+EXTPROC_H2_STREAMS_PATH = (
+    "typed_extension_protocol_options",
+    "envoy.extensions.upstreams.http.v3.HttpProtocolOptions",
+    "explicit_http_config",
+    "http2_protocol_options",
     "max_concurrent_streams",
 )
-# Fields verified against the annotated budget (the controller is expected to
-# write the same value into all four, but only these three existed when the
-# verification was written -- kept as-is to avoid flagging pre-existing configs).
-EXTPROC_VERIFIED_FIELDS = ("max_requests", "max_pending_requests", "max_connections")
+
+# Forge-owned marker for a hand-applied ExtProc budget above the controller
+# ceiling (set by enable_maas_praxis while the operator chain is scaled down).
+# It is what the effective limits are compared against while it is present:
+# the platform annotation cannot carry the value (out-of-range values are
+# silently rejected by the controller, falling back to the default 8), so it is
+# clamped to the ceiling instead and the real budget lives here.
+EXTPROC_HARD_BUDGET_ANNOTATION_KEY = "praxis.forge/extproc-hard-budget"
 
 # The kuadrant wasm shim running on the gateway. Its configuration is a compact
 # JSON string embedded in the EnvoyFilter CR the kuadrant operator generates
@@ -767,9 +786,11 @@ def extract_wasm_shim_services(document: dict) -> dict | None:
 def extract_extproc_cluster_limits(config_dump: dict) -> dict[str, dict]:
     """Circuit-breaker limits of the ext_proc clusters in an Envoy config_dump.
 
-    Returns {cluster_name: {"threshold_entries": int, "limits": [{field: value}]}}.
-    A threshold_entries greater than one means a botched MERGE appended to the
-    repeated field -- the original limits may still be in force.
+    Returns {cluster_name: {"threshold_entries": int, "limits": [{field: value}],
+    "max_concurrent_streams": int | None}}. A threshold_entries greater than one
+    means a botched MERGE appended to the repeated field -- the original limits
+    may still be in force. The h2 stream cap the controller renders alongside
+    the thresholds is captured too (None when the config doesn't carry it).
     """
     limits = {}
     for config_entry in config_dump.get("configs", []):
@@ -778,12 +799,18 @@ def extract_extproc_cluster_limits(config_dump: dict) -> dict[str, dict]:
         if "extproc" not in name:
             continue
         thresholds = cluster.get("circuit_breakers", {}).get("thresholds") or []
+        streams = cluster
+        for key in EXTPROC_H2_STREAMS_PATH:
+            streams = (streams or {}).get(key)
+            if streams is None:
+                break
         limits[name] = {
             "threshold_entries": len(thresholds),
             "limits": [
                 {field: entry.get(field) for field in EXTPROC_CIRCUIT_BREAKER_FIELDS}
                 for entry in thresholds
             ],
+            "max_concurrent_streams": streams,
         }
     return limits
 
@@ -830,7 +857,13 @@ def _load_yaml_file(path: Path):
 
 
 def summarize_extproc_budget(artifacts: Path) -> dict:
-    """Observed ExtProc budget: annotated value vs effective Envoy circuit breakers."""
+    """Observed ExtProc budget: annotated value vs effective Envoy circuit breakers.
+
+    While the forge hard-budget marker is present (enable_maas_praxis scales
+    the operator chain down and hand-patches the EnvoyFilter), the effective
+    limits are compared against the marker instead of the platform annotation:
+    the annotation is clamped to the controller ceiling by design.
+    """
     tenant = _load_yaml_file(artifacts / "maastenantconfig.yaml") or {}
     annotations = tenant.get("metadata", {}).get("annotations") or {}
     raw = annotations.get(EXTPROC_MAX_REQUESTS_ANNOTATION_KEY)
@@ -842,6 +875,15 @@ def summarize_extproc_budget(artifacts: Path) -> dict:
             annotation = int(raw)
         except (TypeError, ValueError):
             annotation_invalid = str(raw)
+
+    hard_override = None
+    hard_override_invalid = None
+    raw_hard = annotations.get(EXTPROC_HARD_BUDGET_ANNOTATION_KEY)
+    if raw_hard is not None:
+        try:
+            hard_override = int(raw_hard)
+        except (TypeError, ValueError):
+            hard_override_invalid = str(raw_hard)
 
     effective = None
     limits_path = artifacts / "extproc_limits.json"
@@ -859,13 +901,25 @@ def summarize_extproc_budget(artifacts: Path) -> dict:
             if "payload" in name
             for entry in data.get("limits", [])
         }
-        expected = annotation if annotation is not None else OPERATOR_DEFAULT_EXTPROC_MAX_REQUESTS
+        if hard_override is not None:
+            expected = hard_override
+        elif annotation is not None:
+            expected = annotation
+        else:
+            expected = OPERATOR_DEFAULT_EXTPROC_MAX_REQUESTS
         if payload_values:
             consistent = payload_values == {expected}
 
-    summary = {"annotation": annotation, "effective": effective, "consistent": consistent}
+    summary = {
+        "annotation": annotation,
+        "hard_override": hard_override,
+        "effective": effective,
+        "consistent": consistent,
+    }
     if annotation_invalid is not None:
         summary["annotation_invalid"] = annotation_invalid
+    if hard_override_invalid is not None:
+        summary["hard_override_invalid"] = hard_override_invalid
     return summary
 
 
