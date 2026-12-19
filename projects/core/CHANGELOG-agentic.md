@@ -1,5 +1,44 @@
 # Agentic Framework Changelog
 
+## 2026-12-19 - Failure Review Hardening
+
+Addresses the code review findings on the prognosis change (PR #579).
+
+### Verdict parsing and classification
+- The `VERDICT:` line is matched against the whole line: `VERDICT: permanent | flake`
+  or trailing commentary no longer yields a label, and a verdict without a non-empty
+  `JUSTIFICATION:` is rejected. Off-format responses degrade to no classification
+  header, as before.
+- With several failures analyzed, the phase classification requires unanimous
+  verdicts: a lone, missing, or conflicting verdict keeps the phase
+  `internal_error` (a warning is logged).
+- The numeric exit code is part of the analysis context, next to the category
+  and the reason.
+
+### Exit code guarantee
+- A scalar non-zero return is normalized to exit code 1 before the agent
+  classification is applied — the process exit code no longer depends on
+  whether the model returned a verdict.
+
+### Artifact read confinement
+- The files the model asks to read (`NEED_FILES` requests) are confined to
+  `ARTIFACT_DIR` and `FORGE_HOME`: an absolute path or a `..` traversal
+  resolving anywhere else (symlinks followed) aborts the analysis with
+  `status: error`. Previously an absolute path in a file request was opened
+  as-is.
+
+### Exit-record analysis mode
+- A failing CI phase that wrote no `FAILURE.txt` (e.g. the test phase
+  succeeded and postprocessing returned an `internal_error`) is now analyzed
+  on its exit record — return code, category, reason — mirroring the exception
+  path. It gets a prognosis and a `classification:` header like any other
+  failure.
+
+### Preset error handling
+- The skeleton, minimal, and inference playbooks CLIs catch `CIError` when
+  applying presets (raised by the config for an unknown preset), restoring the
+  logged failure path instead of a raw traceback.
+
 ## 2026-12-18 - Failure Prognosis: Permanent vs Flake Classification
 
 ### New Features
@@ -49,7 +88,7 @@ classification: <permanent|flake|indeterminate>
   and the message, never the return code.
 - The prognosis also lands in the agent log (`🔮 Prognosis: ...`), the
   structured analysis (`structured_analysis["prognosis"]`), and the JSON output
-  of the failure-review CLI (`result["prognosis"]`).
+  of the failure-review CLI (`result["analyses"][i]["prognosis"]`).
 - A response that does not follow the strict `VERDICT:`/`JUSTIFICATION:`
   format yields no classification header (a warning is logged) — the summary
   is still written.
