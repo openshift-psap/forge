@@ -240,7 +240,6 @@ def _inject_fournos_job_tags():
 def run_caliper_orchestration_export(
     *, artifact_dir: Path, disable_censoring: bool = False, disable_file_export: bool = False
 ):
-
     # Use FJOB_NAME as fallback for mlflow run_name if not configured
     run_name = config.project.get_config(
         "caliper.export.backend.mlflow.config.run_name", None, print=False, warn=False

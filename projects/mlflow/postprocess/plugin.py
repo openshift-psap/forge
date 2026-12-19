@@ -136,7 +136,6 @@ class ReplayPlugin(PostProcessingPlugin):
         plugin_settings=None,
     ):
         import plotly.graph_objects as go
-        from plotly.offline import get_plotlyjs
 
         rows = [{**r.distinguishing_labels, **r.metrics} for r in model.unified_result_records]
         if not rows:
@@ -457,9 +456,6 @@ class ReplayPlugin(PostProcessingPlugin):
         th { background:#f4f7fb; color:#43546a; } th:first-child,td:first-child { text-align:left; }
         a { color:#075da8; }
         """
-        # Share one local Plotly runtime across pages so the report works offline without
-        # duplicating the multi-megabyte library into every HTML file.
-        (root / "plotly.min.js").write_text(get_plotlyjs(), encoding="utf-8")
         page_sections = {
             "Overview": overview_sections,
             "Replay performance": performance_sections,
@@ -474,10 +470,6 @@ class ReplayPlugin(PostProcessingPlugin):
                 display_title,
                 sections,
                 extra_css=css,
-            ).replace(
-                '<script src="https://cdn.plot.ly/plotly-latest.min.js"></script>',
-                '<script src="plotly.min.js"></script>',
-                1,
             )
             (root / filename).write_text(html, encoding="utf-8")
             reports.append(
