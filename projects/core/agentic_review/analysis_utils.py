@@ -72,6 +72,11 @@ def extract_prognosis(analysis_text: str) -> dict:
         VERDICT: permanent | flake | indeterminate
         JUSTIFICATION: <one or two sentences>
 
+    The verdict line must carry exactly one label: `VERDICT: permanent | flake`
+    or trailing commentary on the line are off-format and rejected. A verdict
+    without a non-empty justification is rejected too — the classification is
+    not recorded without the evidence backing it.
+
     Args:
         analysis_text: Raw LLM response of the prognosis query
 
@@ -81,7 +86,11 @@ def extract_prognosis(analysis_text: str) -> dict:
           not follow the expected format (the caller then skips the verdict)
         - "justification": the evidence cited for the verdict
     """
-    verdict_match = re.search(r"VERDICT:\s*(\w+)", analysis_text, re.IGNORECASE)
+    # Anchor to the whole verdict line: a loose search would accept
+    # 'permanent' out of 'VERDICT: permanent | flake'.
+    verdict_match = re.search(
+        r"^\s*VERDICT:\s*(\w+)\s*$", analysis_text, re.IGNORECASE | re.MULTILINE
+    )
     justification_match = re.search(
         r"JUSTIFICATION:\s*(.+?)\s*\Z", analysis_text, re.DOTALL | re.IGNORECASE
     )
@@ -93,5 +102,8 @@ def extract_prognosis(analysis_text: str) -> dict:
     justification = ""
     if justification_match:
         justification = re.sub(r"\s+", " ", justification_match.group(1)).strip()
+
+    if not justification:
+        verdict = ""
 
     return {"verdict": verdict, "justification": justification}

@@ -63,6 +63,29 @@ def test_extract_prognosis_missing_fields():
     assert prognosis == {"verdict": "", "justification": ""}
 
 
+def test_extract_prognosis_rejects_ambiguous_verdict_line():
+    """'VERDICT: permanent | flake' is not a verdict: the line must carry
+    exactly one label, anything else is off-format."""
+
+    prognosis = extract_prognosis("VERDICT: permanent | flake\nJUSTIFICATION: unclear")
+
+    assert prognosis == {"verdict": "", "justification": "unclear"}
+
+
+def test_extract_prognosis_rejects_verdict_with_trailing_text():
+    prognosis = extract_prognosis("VERDICT: flake, because the network blipped")
+
+    assert prognosis == {"verdict": "", "justification": ""}
+
+
+def test_extract_prognosis_rejects_verdict_without_justification():
+    """A verdict with no evidence backing it is not recorded."""
+
+    prognosis = extract_prognosis("VERDICT: permanent\nJUSTIFICATION:")
+
+    assert prognosis == {"verdict": "", "justification": ""}
+
+
 def _make_failure_data(exit_record=None):
     failure_data = {
         "failure_content": "benchmark failed",
@@ -84,6 +107,7 @@ def test_exit_status_section_present():
 
     assert "EXIT STATUS" in context
     assert "`infra_failure`" in context
+    assert "(exit code: `1`)" in context
     assert "node down" in context
     assert "unclassified" in context  # the category meanings are explained
 

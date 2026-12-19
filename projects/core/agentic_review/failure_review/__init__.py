@@ -242,7 +242,11 @@ def agent_review_on_failure(func):
         agent_category = _agent_exit_category(exit_record["category"], prognosis)
         if agent_category:
             logger.info(f"🤖 Agent classified the failure as {agent_category}")
-            result = (exit_record["return_code"], agent_category, exit_record["reason"])
+            # A scalar non-zero return would have been normalized to exit code 1
+            # by the base CI normalizer (ci._run_ci_function): the prognosis
+            # changes the category, never the exit code.
+            exit_code = exit_record["return_code"] if isinstance(result, tuple) else 1
+            result = (exit_code, agent_category, exit_record["reason"])
         return result
 
     return wrapper
@@ -272,10 +276,14 @@ def _get_artifact_dir_with_failures():
 
 
 def _extract_agent_prognosis(agent_result: dict | None) -> dict | None:
-    """Extract the first confident prognosis from an agent result, if any.
+    """Extract the phase prognosis from an agent result, if any.
 
     Handles both result shapes: the multi-failure analysis (a list of analyses)
-    and the exception-mode analysis (the prognosis at the top level).
+    and the exception/exit-record modes (the prognosis at the top level).
+
+    With several failures analyzed, the verdicts must be unanimous: the
+    analyses are not tied to the phase exit individually, so a lone,
+    missing, or conflicting verdict must not classify the whole phase.
     """
     if not isinstance(agent_result, dict) or agent_result.get("status") != "success":
         return None
@@ -284,14 +292,32 @@ def _extract_agent_prognosis(agent_result: dict | None) -> dict | None:
     if prognosis and prognosis.get("verdict"):
         return prognosis
 
+    confident = []
     for analysis in agent_result.get("analyses") or []:
-        if not isinstance(analysis, dict):
-            continue
-        prognosis = analysis.get("prognosis")
-        if prognosis and prognosis.get("verdict"):
-            return prognosis
+        if not isinstance(analysis, dict) or analysis.get("status") != "success":
+            logger.warning(
+                "🤖 A failure analysis produced no verdict - keeping the phase unclassified"
+            )
+            return None
 
-    return None
+        prognosis = analysis.get("prognosis") or {}
+        if not prognosis.get("verdict"):
+            logger.warning(
+                "🤖 A failure analysis produced no verdict - keeping the phase unclassified"
+            )
+            return None
+
+        confident.append(prognosis)
+
+    verdicts = {p["verdict"] for p in confident}
+    if len(verdicts) > 1:
+        logger.warning(
+            f"🤖 Agent verdicts disagree across the analyzed failures ({sorted(verdicts)})"
+            " - keeping the phase unclassified"
+        )
+        return None
+
+    return confident[0] if confident else None
 
 
 def _agent_exit_category(exit_category: str, prognosis: dict | None) -> ci_lib.ExitCategory | None:
@@ -337,8 +363,15 @@ def _run_agent_and_log_results(exit_record: dict | None = None) -> dict | None:
     """
     artifact_dir = _get_artifact_dir_with_failures()
     if not artifact_dir:
-        logger.info("🤖 No FAILURE.txt files found - agent review not needed")
-        return None
+        # No FAILURE.txt anywhere: the exit record is the only evidence left
+        # (e.g. the test phase succeeded and postprocessing returned a
+        # failure) — analyze it, like the exception path analyzes the
+        # exception itself.
+        if not exit_record:
+            logger.info("🤖 No FAILURE.txt files found - agent review not needed")
+            return None
+
+        return _run_agent_on_exit_record(exit_record)
 
     logger.info(f"🤖 Running failure agent on: {artifact_dir}")
     try:
@@ -438,6 +471,76 @@ def _run_agent_on_exception(e, exit_record: dict | None = None) -> dict | None:
         return None
 
 
+def _run_agent_on_exit_record(exit_record: dict) -> dict | None:
+    """Run the failure agent on a failure that left no FAILURE.txt.
+
+    The CI command returned a failing exit record without writing any failure
+    artifact (e.g. the test phase succeeded and postprocessing failed): the
+    exit record — return code, category, reason — becomes the failure under
+    analysis, mirroring _run_agent_on_exception.
+
+    Returns the agent's prognosis when one is available.
+    """
+    base_artifact_dir = env.BASE_ARTIFACT_DIR
+
+    try:
+        logger.info("🤖 No FAILURE.txt found - running failure agent on the exit record")
+        agent_result = run_on_exit_record_agent(exit_record, base_artifact_dir, verbose=False)
+        _log_agent_results(
+            {
+                "status": agent_result.get("status"),
+                "failures_found": 1,
+                "successful_analyses": int(agent_result.get("status") == "success"),
+                "analyses": [agent_result],
+            }
+        )
+        return _extract_agent_prognosis(agent_result)
+    except Exception as agent_error:
+        logger.error(f"🤖 Exception while running failure agent: {agent_error}")
+        return None
+
+
+class RequestedPathOutsideAllowedRootsError(RuntimeError):
+    """The model asked to read a file outside the allowed read roots.
+
+    The requested file paths come from the LLM output: unconfined, an absolute
+    path or a ``..`` traversal would let the model pull arbitrary
+    process-readable files into its context. The read is refused and the
+    analysis aborted instead.
+    """
+
+
+def _allowed_read_roots() -> tuple[Path, ...]:
+    """Roots the on-failure agent may read from: ARTIFACT_DIR and FORGE_HOME."""
+    artifact_dir = getattr(env, "ARTIFACT_DIR", None) or os.environ.get("ARTIFACT_DIR")
+    if artifact_dir:
+        roots = [Path(artifact_dir)]
+    else:
+        logger.warning("🤖 ARTIFACT_DIR not set - the agent can only read under FORGE_HOME")
+        roots = []
+
+    roots.append(Path(env.FORGE_HOME))
+    return tuple(root.resolve() for root in roots)
+
+
+def _confine_requested_path(candidate: Path, allowed_roots: tuple[Path, ...]) -> Path:
+    """Resolve a model-requested candidate path and confine it to the allowed roots.
+
+    Raises:
+        RequestedPathOutsideAllowedRootsError: the resolved path is neither
+            ARTIFACT_DIR nor FORGE_HOME nor under one of them.
+    """
+    resolved = candidate.resolve()
+    for root in allowed_roots:
+        if resolved == root or root in resolved.parents:
+            return resolved
+
+    raise RequestedPathOutsideAllowedRootsError(
+        f"The agent requested '{candidate}', which resolves to '{resolved}', outside "
+        "the allowed read roots (ARTIFACT_DIR, FORGE_HOME)"
+    )
+
+
 def _read_requested_files(
     failure_dir: Path, base_artifact_dir: Path, requested_files: list[str]
 ) -> tuple[dict[str, str], dict[str, str]]:
@@ -453,16 +556,24 @@ def _read_requested_files(
         Tuple of (file_contents_dict, full_paths_dict) where:
         - file_contents_dict: maps relative paths to their content
         - full_paths_dict: maps relative paths to their absolute paths where found
+
+    Raises:
+        RequestedPathOutsideAllowedRootsError: a requested path resolves outside
+            the allowed read roots (ARTIFACT_DIR, FORGE_HOME) — the analysis
+            aborts, the file is not read.
     """
     file_contents = {}
     full_paths = {}
+    allowed_roots = _allowed_read_roots()
 
     for file_path in requested_files:
         try:
             found = False
 
-            # Try relative to failure directory first
-            failure_path = failure_dir / file_path
+            # Try relative to failure directory first.
+            # The requested paths come from the model output: confine each
+            # candidate to the allowed roots before touching the filesystem.
+            failure_path = _confine_requested_path(failure_dir / file_path, allowed_roots)
             if failure_path.exists() and failure_path.is_file():
                 with open(failure_path, encoding="utf-8", errors="replace") as f:
                     content = f.read()
@@ -475,7 +586,7 @@ def _read_requested_files(
 
             # If not found in failure dir, try base artifact directory
             if not found:
-                base_path = base_artifact_dir / file_path
+                base_path = _confine_requested_path(base_artifact_dir / file_path, allowed_roots)
                 if base_path.exists() and base_path.is_file():
                     with open(base_path, encoding="utf-8", errors="replace") as f:
                         content = f.read()
@@ -495,7 +606,7 @@ def _read_requested_files(
                     key=lambda p: len(p.parts),
                 )
                 if candidates:
-                    matched_path = candidates[0]
+                    matched_path = _confine_requested_path(candidates[0], allowed_roots)
                     with open(matched_path, encoding="utf-8", errors="replace") as f:
                         content = f.read()
                         file_contents[file_path] = content
@@ -515,6 +626,10 @@ def _read_requested_files(
                     f"📄 Requested file not found: {file_path} in either {failure_dir.name}/ or base dir"
                 )
 
+        except RequestedPathOutsideAllowedRootsError:
+            # Abort the whole analysis: the model asked for a file it must not
+            # read, this is not a per-file read error.
+            raise
         except Exception as e:
             file_contents[file_path] = f"ERROR READING FILE: {e}"
             full_paths[file_path] = f"ERROR: {file_path}"
@@ -1264,6 +1379,81 @@ def run_on_exception_agent(
         logger.info("🤖 On Failure Agent starting (exception mode)...")
 
         failure_data = _build_exception_failure_data(e, base_artifact_dir, exit_record)
+        return analyze_single_failure_multi_query(failure_data, llm, base_artifact_dir, verbose)
+
+    except Exception as agent_error:
+        logger.exception(f"❌ Agent failed: {agent_error}")
+        return {"status": "error", "error": str(agent_error)}
+
+
+def _build_exit_record_failure_data(exit_record: dict, base_artifact_dir: Path) -> dict:
+    """Build a failure_data dict from a non-exception phase failure.
+
+    Used when the CI command returned a failing exit record without writing
+    any FAILURE.txt (e.g. the test phase succeeded and postprocessing
+    failed): the exit record — return code, category, reason — stands in for
+    both the failure and the task log.
+    """
+    agent_md_content = ""
+    agent_md_file = Path(base_artifact_dir) / "AGENT.md"
+    if agent_md_file.exists():
+        try:
+            agent_md_content = agent_md_file.read_text(encoding="utf-8", errors="replace").strip()
+        except Exception as md_error:
+            logger.warning(f"Failed to read AGENT.md file {agent_md_file}: {md_error}")
+
+    return_code = exit_record.get("return_code")
+    category = exit_record.get("category") or "internal_error"
+    reason = exit_record.get("reason") or "(no reason provided)"
+
+    return {
+        "failure_file": "exit record (no FAILURE.txt file)",
+        "failure_dir": str(base_artifact_dir),
+        "failure_content": (
+            f"CI command returned exit code {return_code} with category '{category}': {reason}"
+        ),
+        "log_file": "No log file found",
+        "log_type": None,
+        "log_content": "",
+        "agent_md_file": str(agent_md_file) if agent_md_content else "No AGENT.md file found",
+        "agent_md_content": agent_md_content,
+        "exit_record": exit_record,
+    }
+
+
+def run_on_exit_record_agent(
+    exit_record: dict,
+    base_artifact_dir: Path,
+    verbose: bool = False,
+    model_key: str = None,
+    vault_name: str = None,
+    vault_content: str = None,
+) -> dict:
+    """
+    Analyze a CI-command exit record with the On Failure Agent
+
+    Used when the command returned a failing exit record without writing any
+    FAILURE.txt: the exit record itself is the failure under analysis.
+
+    Args:
+        exit_record: Exit record of the failing CI phase
+            ({"return_code", "category", "reason"} — see _exit_record_from_result)
+        base_artifact_dir: Path to the base artifact directory for file lookups and reports
+        model_key: Model key override — falls back to the project configuration
+        vault_name: Vault name override — falls back to the project configuration
+        vault_content: Vault content override — falls back to the project configuration
+
+    Returns:
+        Dictionary containing analysis results
+    """
+    try:
+        llm, disable_reason = _prepare_agent_llm(model_key, vault_name, vault_content)
+        if disable_reason:
+            return {"status": "disabled", "reason": disable_reason, "analyses": []}
+
+        logger.info("🤖 On Failure Agent starting (exit record mode)...")
+
+        failure_data = _build_exit_record_failure_data(exit_record, base_artifact_dir)
         return analyze_single_failure_multi_query(failure_data, llm, base_artifact_dir, verbose)
 
     except Exception as agent_error:

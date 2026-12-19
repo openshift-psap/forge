@@ -157,9 +157,11 @@ IMPORTANT:
             return ""
 
         reason = self.exit_record.get("reason") or "(no reason provided)"
+        return_code = self.exit_record.get("return_code")
+        exit_code_str = f" (exit code: `{return_code}`)" if return_code is not None else ""
         return f"""
 ## EXIT STATUS:
-The CI framework classified this failure as `{category}`: {reason}
+The CI framework classified this failure as `{category}`{exit_code_str}: {reason}
 
 Category meanings:
 - `test_failure`: the test itself failed (assertion, benchmark result) - usually permanent
