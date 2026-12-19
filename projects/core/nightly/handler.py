@@ -59,36 +59,57 @@ def _resolve_class(dotted_path: str):
     return getattr(mod, class_name)
 
 
-def _get_fjob_env(fjob_env: dict) -> dict[str, str]:
+def _get_fjob_env(fjob_env: dict, extra_env: dict | None = None) -> dict[str, str]:
     """Build the env passed to the child FournosJob.
 
     ``fjob_env`` (``nightly.fjob.env``) lists the env keys to pass, in
     precedence order, mapped to their configured values (null = inherit from
     the parent job). The first key with a value wins; a configured value beats
-    the value inherited from the parent job's environment.
+    the value inherited from the parent job's environment. ``extra_env`` adds
+    other configured or inherited values alongside the selected key.
     """
     if not isinstance(fjob_env, dict) or not fjob_env:
         raise ValueError("nightly.fjob.env must be a non-empty mapping of env keys")
 
-    for env_key, configured in fjob_env.items():
-        if not isinstance(env_key, str) or not env_key.strip():
-            raise ValueError(f"nightly.fjob.env keys must be non-empty strings, got {env_key!r}")
-        if configured is None or isinstance(configured, str):
-            continue
-        if isinstance(configured, int) and not isinstance(configured, bool):
-            continue
-        raise ValueError(
-            f"nightly.fjob.env['{env_key}'] must be a string, an integer, or null, "
-            f"got {type(configured).__name__}"
-        )
+    def validate_env(mapping, config_name, *, optional=False):
+        if mapping is None and optional:
+            return
+        if not isinstance(mapping, dict):
+            raise ValueError(f"{config_name} must be a mapping of environment variables")
+        for env_key, configured in mapping.items():
+            if not isinstance(env_key, str) or not env_key.strip():
+                raise ValueError(f"{config_name} keys must be non-empty strings, got {env_key!r}")
+            if configured is None or isinstance(configured, str):
+                continue
+            if isinstance(configured, int) and not isinstance(configured, bool):
+                continue
+            raise ValueError(
+                f"{config_name}['{env_key}'] must be a string, an integer, or null, "
+                f"got {type(configured).__name__}"
+            )
 
+    validate_env(fjob_env, "nightly.fjob.env")
+    validate_env(extra_env, "nightly.fjob.extraEnv", optional=True)
+
+    selected_env = {}
     for env_key, configured in fjob_env.items():
         if configured:
-            return {env_key: str(configured)}
-    for env_key in fjob_env:
-        if inherited := os.environ.get(env_key):
-            return {env_key: inherited}
-    return {}
+            selected_env = {env_key: str(configured)}
+            break
+    if not selected_env:
+        for env_key in fjob_env:
+            if inherited := os.environ.get(env_key):
+                selected_env = {env_key: inherited}
+                break
+
+    for env_key, configured in (extra_env or {}).items():
+        if env_key in selected_env:
+            raise ValueError(f"nightly.fjob.extraEnv['{env_key}'] conflicts with nightly.fjob.env")
+        value = configured if configured is not None else os.environ.get(env_key)
+        if value:
+            selected_env[env_key] = str(value)
+
+    return selected_env
 
 
 def _receive_image(receiver_name: str, receiver_cfg: dict) -> ResolvedImage:
@@ -163,9 +184,10 @@ def _create_fournos_job(
         raise ValueError("nightly.forge.args must be null or a list of non-empty strings")
 
     fjob_env = config.project.get_config("nightly.fjob.env")
+    extra_fjob_env = config.project.get_config("nightly.fjob.extraEnv")
 
     # Fournos resolves PULL_NUMBER to its latest commit before this phase.
-    job_env = _get_fjob_env(fjob_env)
+    job_env = _get_fjob_env(fjob_env, extra_fjob_env)
 
     version = image.version
     overrides = dict(config.project.get_config("nightly.forge.configOverrides") or {})

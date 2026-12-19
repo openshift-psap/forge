@@ -12,8 +12,8 @@ from projects.core.nightly.handler import _get_fjob_env
 BASE_CONFIG = pathlib.Path(nightly_handler.__file__).parent / "base_config.yaml"
 
 
-def _job_env(env_cfg):
-    return _get_fjob_env(env_cfg)
+def _job_env(env_cfg, extra_env=None):
+    return _get_fjob_env(env_cfg, extra_env)
 
 
 def test_first_configured_value_wins(monkeypatch):
@@ -91,16 +91,27 @@ def test_base_config_defines_the_nightly_schema():
     # every key the project chunks may set must be declared here — exactly these
     assert set(base) == {"source", "sources", "forge", "fjob"}
     assert set(base["forge"]) == {"args", "configOverrides", "version_key"}
-    assert set(base["fjob"]) == {"cluster", "pipeline", "owner", "env"}
+    assert set(base["fjob"]) == {"cluster", "pipeline", "owner", "env", "extraEnv"}
     for key in ("source", "sources"):
         assert base[key] is None, key
     for key in ("args", "configOverrides", "version_key"):
         assert base["forge"][key] is None, key
     assert base["fjob"]["cluster"] is None
     assert base["fjob"]["env"] == {"PULL_PULL_SHA": None, "PULL_NUMBER": None}
+    assert base["fjob"]["extraEnv"] is None
     # non-null defaults: any non-empty string is a valid value
     assert isinstance(base["fjob"]["pipeline"], str) and base["fjob"]["pipeline"]
     assert isinstance(base["fjob"]["owner"], str) and base["fjob"]["owner"]
+
+
+def test_extra_child_environment_is_forwarded_alongside_pull_identifier(monkeypatch):
+    monkeypatch.setenv("PULL_PULL_SHA", "parent-sha")
+    monkeypatch.setenv("PULL_NUMBER", "582")
+
+    assert _job_env(
+        {"PULL_PULL_SHA": None, "PULL_NUMBER": None},
+        {"PSAP_FORGE_WAIT_DURATION": "1200"},
+    ) == {"PULL_PULL_SHA": "parent-sha", "PSAP_FORGE_WAIT_DURATION": "1200"}
 
 
 def test_nightly_status_parameters_include_child_mlflow_parent_url(monkeypatch, tmp_path):

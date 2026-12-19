@@ -37,3 +37,5 @@ fjob:
   env:
     PULL_PULL_SHA: null
     PULL_NUMBER: null
+  # Additional child-job environment variables; null values inherit from the parent.
+  extraEnv: null
