@@ -13,9 +13,9 @@ from projects.core.library import ci, config, env, postprocess
 from projects.core.library.matrix import activate_combination, compute_matrix
 from projects.mlflow.orchestration import cleanup_phase
 from projects.mlflow.toolbox.apply_infra import main as apply_infra_command
+from projects.mlflow.toolbox.backends import backend_for_mode
 from projects.mlflow.toolbox.capture_postgresql_stats import run as capture_postgresql_stats
 from projects.mlflow.toolbox.capture_test_logs import main as capture_test_logs
-from projects.mlflow.toolbox.infra import APPLICATIONS
 from projects.mlflow.toolbox.run_k6_workload import main as workload
 
 
@@ -62,6 +62,7 @@ def run_cells(combinations):
     source="test.source",
     replay="test.replay",
     cache="test.cache",
+    upstream_ref="platform.upstream_ref",
 )
 def run_current(_cfg):
     if not _cfg.replay:
@@ -122,6 +123,9 @@ def _apply_infra(cfg, *, monitoring: bool) -> None:
         postgresql_image=cfg.images["postgresql"],
         seaweedfs_image=cfg.images["seaweedfs"],
         aws_cli_image=cfg.images["aws_cli"],
+        mode=cfg.mode,
+        upstream_ref=getattr(cfg, "upstream_ref", "master"),
+        upstream_image=cfg.images.get("upstream_runtime", "python:3.12-slim"),
     )
 
 
@@ -179,5 +183,10 @@ def capture_replay(cfg, *, allow_missing=False):
     end = end.replace(microsecond=0)
     with env.NextArtifactDir("prometheus_metrics"):
         capture_prometheus(
-            start, end, {"namespace": cfg.namespace, "applications": APPLICATIONS[cfg.mode]}
+            start,
+            end,
+            {
+                "namespace": cfg.namespace,
+                "applications": backend_for_mode(cfg.mode, cfg.namespace).applications_namespace,
+            },
         )

@@ -1,28 +1,124 @@
 __multiple: true
 
-smoke-test:
+# Shared replay settings. Source presets extend this base before selecting the
+# implementation and MLflow results experiment.
+mlflow-benchmark:
   test.replay: true
+  test.source: exgentic
+  platform.replicas: 1
+
+# Source presets define the server implementation and result routing once.
+midstream:
+  extends: [mlflow-benchmark]
+  platform.mode: standalone
+  images.operator: quay.io/opendatahub/mlflow-operator:odh-stable
+  images.mlflow: quay.io/opendatahub/mlflow:odh-stable
+  caliper.export.backend.mlflow.config.experiment: forge-mlflow-trace-reply-midstream
+  caliper.export.backend.mlflow.config.run_naming.prefix: forge-mlflow-midstream
+
+upstream:
+  extends: [mlflow-benchmark]
+  platform.mode: upstream
+  platform.upstream_ref: master
+  caliper.export.backend.mlflow.config.experiment: forge-mlflow-trace-reply-upstream
+  caliper.export.backend.mlflow.config.run_naming.prefix: forge-mlflow-upstream
+
+# Nightly keeps the existing 1–16 agent coverage, independent of the larger
+# workload presets below.
+nightly-matrix:
+  test.matrix_benchmarking.dimensions:
+    test.agents: [1, 2, 4, 8, 16]
+    platform.replicas: [1]
+
+nightly-matrix-midstream:
+  extends: [midstream, nightly-matrix]
+
+nightly-matrix-upstream:
+  extends: [upstream, nightly-matrix]
+
+# A single-agent smoke-sized workload for either source.
+one-agent-midstream:
+  extends: [midstream]
+  test.agents: 1
+  test.matrix_benchmarking.dimensions:
+    test.agents: [1]
+    platform.replicas: [1]
+
+one-agent-upstream:
+  extends: [upstream]
+  test.agents: 1
+  test.matrix_benchmarking.dimensions:
+    test.agents: [1]
+    platform.replicas: [1]
+
+# A single high-load run with 128 concurrent agents.
+lot-agent-midstream:
+  extends: [midstream]
+  test.agents: 128
+  test.matrix_benchmarking.dimensions:
+    test.agents: [128]
+    platform.replicas: [1]
+
+lot-agent-upstream:
+  extends: [upstream]
+  test.agents: 128
+  test.matrix_benchmarking.dimensions:
+    test.agents: [128]
+    platform.replicas: [1]
+
+# Exponential scale sweep: 1 through 2048 concurrent agents.
+full-matrix-midstream:
+  extends: [midstream]
+  test.matrix_benchmarking.dimensions:
+    test.agents: [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048]
+    platform.replicas: [1]
+
+full-matrix-upstream:
+  extends: [upstream]
+  test.matrix_benchmarking.dimensions:
+    test.agents: [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048]
+    platform.replicas: [1]
+
+# Synthetic traces remain available for a quick wiring check.
+smoke-test:
+  extends: [mlflow-benchmark]
   test.source: synthetic
   test.agents: 1
   test.matrix_benchmarking.dimensions:
     test.agents: [1, 2, 4]
 
-# The IBM Cloud pipeline currently provisions the standalone MLflow operator.
-standalone:
-  platform.mode: standalone
-  images.operator: quay.io/opendatahub/mlflow-operator:odh-stable
-  test.matrix_benchmarking.dimensions:
-    test.agents: [1, 2, 4]
+# Downstream currently means the RHOAI deployment path. Its nightly receiver
+# and verifier will be added once the downstream promotion source is designed.
+downstream:
+  extends: [mlflow-benchmark]
+  platform.mode: rhoai
+  caliper.export.backend.mlflow.config.experiment: forge-mlflow-trace-reply-downstream
+  caliper.export.backend.mlflow.config.run_naming.prefix: forge-mlflow-downstream
 
-# The upstream nightly benchmark uses standalone mode with the full trace matrix.
-nightly:
-  extends: [standalone]
-  test.matrix_benchmarking.dimensions:
-    test.agents: [1, 2, 4, 8, 16]
-    platform.replicas: [1]
-
-# Keep the scheduled resolver/status record separate from benchmark results.
-nightly-status:
-  caliper.export.backend.mlflow.config.experiment: nightly-status
-  caliper.export.backend.mlflow.config.run_naming.prefix: forge-mlflow-nightly
+# Each source gets its own parent status experiment. Downstream's source path
+# is intentionally not configured yet.
+nightly-status-midstream:
+  nightly.source: midstream
+  nightly.forge.args: [nightly-matrix-midstream]
+  nightly.forge.version_key: caliper.export.backend.mlflow.config.parameters.mlflow_image_digest
+  caliper.export.backend.mlflow.config.experiment: nightly-status-midstream
+  caliper.export.backend.mlflow.config.run_naming.prefix: forge-mlflow-nightly-midstream
   caliper.export.backend.mlflow.config.run_naming.single_run: "{prefix}-{timestamp}-{outcome}"
+
+nightly-status-upstream:
+  nightly.source: upstream
+  nightly.forge.args: [nightly-matrix-upstream]
+  nightly.forge.version_key: caliper.export.backend.mlflow.config.parameters.mlflow_commit_sha
+  caliper.export.backend.mlflow.config.experiment: nightly-status-upstream
+  caliper.export.backend.mlflow.config.run_naming.prefix: forge-mlflow-nightly-upstream
+  caliper.export.backend.mlflow.config.run_naming.single_run: "{prefix}-{timestamp}-{outcome}"
+
+nightly-status-downstream:
+  nightly.source: downstream
+  caliper.export.backend.mlflow.config.experiment: nightly-status-downstream
+  caliper.export.backend.mlflow.config.run_naming.prefix: forge-mlflow-nightly-downstream
+  caliper.export.backend.mlflow.config.run_naming.single_run: "{prefix}-{timestamp}-{outcome}"
+
+# Keep existing scheduled FournosJobs working as midstream.
+nightly-status:
+  extends: [nightly-status-midstream]

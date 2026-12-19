@@ -14,7 +14,27 @@ spec:
   containers:
     - name: smoke
       image: {{ image | tojson }}
+      env:
+        - {name: MLFLOW_AUTH_ENABLED, value: {{ auth_enabled | string | lower | tojson }}}
+        - {name: MLFLOW_WORKSPACE, value: {{ workspace | tojson }}}
+{% if ref %}
+        - {name: PYTHONPATH, value: /tmp/mlflow-site}
+{% endif %}
+{% if ref %}
+      command: ["/bin/sh", "-ec"]
+      args:
+        - |
+          export PYTHONPATH=/tmp/mlflow-site
+          python -m pip install --disable-pip-version-check --no-cache-dir --target "$PYTHONPATH" \
+            "mlflow @ https://github.com/mlflow/mlflow/archive/{{ ref }}.tar.gz"
+          sleep 1800
+      readinessProbe:
+        exec: {command: ["python", "-c", "import mlflow"]}
+        periodSeconds: 5
+        timeoutSeconds: 3
+{% else %}
       command: ["sleep", "1800"]
+{% endif %}
       securityContext:
         allowPrivilegeEscalation: false
         capabilities: {drop: ["ALL"]}

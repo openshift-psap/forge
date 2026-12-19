@@ -23,11 +23,14 @@ spec:
             capabilities: {drop: ["ALL"]}
           env:
             - {name: AGENTS, value: "{{ agents }}"}
-            - {name: WORKSPACE, value: {{ namespace | tojson }}}
-            - {name: MLFLOW_URL, value: "https://mlflow.{{ applications }}.svc:8443/mlflow"}
+            - {name: MLFLOW_WORKSPACE_HEADER, value: {{ workspace_header | tojson }}}
+            - {name: MLFLOW_URL, value: {{ tracking_uri | tojson }}}
             - {name: OTLP_URL, value: "https://collector.{{ namespace }}.svc:4318/v1/traces"}
             - {name: SESSION_LENGTHS, value: '{{ lengths | tojson }}'}
             - {name: SSL_CERT_FILE, value: /var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt}
+{% if auth_enabled %}
+            - {name: MLFLOW_AUTH_TOKEN_PATH, value: /var/run/secrets/kubernetes.io/serviceaccount/token}
+{% endif %}
           command: ["/bin/sh", "-ec"]
           args:
             - |

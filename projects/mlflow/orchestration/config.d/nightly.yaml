@@ -1,23 +1,33 @@
-# Upstream MLflow publishes stable release images to GHCR. Resolve only images
-# that are already present, since the release and image publication can race.
+# Keep ODH midstream image testing and upstream source testing selectable independently.
 __defaults: projects/core/nightly/base_config.yaml
 
-source: ghcr
+source: midstream
 sources:
-  ghcr:
+  midstream:
     receiver:
-      class: projects.mlflow.nightly_resolvers.ghcr_release_receiver.GHCRReleaseReceiver
-      repo: mlflow/mlflow
-      image: mlflow/mlflow
-      tag_suffix: -full
+      class: projects.mlflow.nightly_resolvers.quay_image_receiver.QuayImageDigestReceiver
+      repository: opendatahub/mlflow
+      tag: odh-stable
     verifier:
       class: projects.core.nightly.verifiers.mlflow_verifier.CaliperMLflowVerifier
-      experiment: forge-mlflow-trace-replay
-      version_parameter: mlflow_version
+      experiment: forge-mlflow-trace-reply-midstream
+      version_parameter: mlflow_image_digest
       missing_experiment_is_empty: true
+  upstream:
+    receiver:
+      class: projects.mlflow.nightly_resolvers.github_commit_receiver.GitHubCommitReceiver
+      repo: mlflow/mlflow
+      branch: master
+    verifier:
+      class: projects.core.nightly.verifiers.mlflow_verifier.CaliperMLflowVerifier
+      experiment: forge-mlflow-trace-reply-upstream
+      version_parameter: mlflow_commit_sha
+      missing_experiment_is_empty: true
+  # The source is reserved until the downstream promotion/image path is agreed.
+  downstream: {}
 
 fjob:
   pipeline: forge-cloud-cluster
 forge:
-  args: [nightly]
-  version_key: caliper.export.backend.mlflow.config.parameters.mlflow_version
+  args: [nightly-matrix-midstream]
+  version_key: caliper.export.backend.mlflow.config.parameters.mlflow_image_digest

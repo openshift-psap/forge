@@ -3,7 +3,6 @@
 import base64
 import json
 import re
-from collections import Counter
 from pathlib import Path
 from secrets import token_hex
 
@@ -12,6 +11,7 @@ import yaml
 from projects.core.dsl import entrypoint, execute_tasks, retry, task
 from projects.core.dsl.template import render_template
 from projects.core.dsl.utils.k8s import condition_status, oc, oc_apply, oc_get_json
+from projects.mlflow.toolbox.backends import backend_for_mode
 from projects.mlflow.toolbox.infra import (
     APPLICATIONS,
     CONTROLLER,
@@ -20,7 +20,6 @@ from projects.mlflow.toolbox.infra import (
     check_operator_access,
     deployment_ready,
     get_mlflow_deployment,
-    mlflow_role_binding,
     owned,
 )
 
@@ -39,6 +38,9 @@ def run(
     postgres_exporter_image: str = "",
     seaweedfs_image: str = IMAGES["seaweedfs"],
     aws_cli_image: str = IMAGES["aws_cli"],
+    mode: str = "auto",
+    upstream_ref: str = "",
+    upstream_image: str = IMAGES["upstream_runtime"],
 ) -> int:
     """Deploy PostgreSQL, SeaweedFS and MLflow.
 
@@ -52,6 +54,9 @@ def run(
         postgres_exporter_image: Optional PostgreSQL metrics sidecar.
         seaweedfs_image: SeaweedFS server image.
         aws_cli_image: AWS CLI image for creating the artifact bucket.
+        mode: rhoai, standalone, upstream, or auto-detect an operator installation.
+        upstream_ref: MLflow Git branch or full commit SHA to install for upstream mode.
+        upstream_image: Python runtime image used to install and run upstream MLflow.
     """
     execute_tasks(locals())
     return 0
@@ -75,18 +80,58 @@ def validate_parameters(args, ctx):
         )
     ):
         raise ValueError("Storage and bucket initialization images must be non-empty")
-    controller = get_mlflow_deployment(CONTROLLER)
-    ctx.applications = controller["metadata"]["namespace"]
-    ctx.mode = next(mode for mode, ns in APPLICATIONS.items() if ns == ctx.applications)
+    selected_mode = getattr(args, "mode", "auto")
+    if selected_mode not in ("auto", "upstream", *APPLICATIONS):
+        raise ValueError(f"Choose one of {', '.join((*APPLICATIONS, 'upstream', 'auto'))}")
+    if selected_mode == "upstream":
+        if args.upstream_ref != "master" and not re.fullmatch(r"[0-9a-f]{40}", args.upstream_ref):
+            raise ValueError(
+                "Upstream mode requires 'master' or a full 40-character MLflow Git SHA"
+            )
+        if not args.upstream_image.strip():
+            raise ValueError("Upstream mode requires a Python runtime image")
+        ctx.backend = backend_for_mode(
+            selected_mode,
+            args.namespace,
+            upstream_ref=args.upstream_ref,
+            upstream_image=args.upstream_image,
+        )
+        controller = None
+    else:
+        controller = get_mlflow_deployment(CONTROLLER)
+        controller_namespace = controller["metadata"]["namespace"]
+        detected_mode = next(
+            (mode for mode, namespace in APPLICATIONS.items() if namespace == controller_namespace),
+            None,
+        )
+        if detected_mode is None:
+            raise RuntimeError(f"Unsupported MLflow operator namespace {controller_namespace}")
+        if selected_mode not in ("auto", *APPLICATIONS):
+            raise ValueError(f"Choose one of {', '.join((*APPLICATIONS, 'upstream', 'auto'))}")
+        if selected_mode != "auto" and selected_mode != detected_mode:
+            raise RuntimeError(
+                f"Configured mode {selected_mode} does not match the installed {detected_mode} operator"
+            )
+        ctx.backend = backend_for_mode(
+            detected_mode,
+            args.namespace,
+            applications_namespace=controller_namespace,
+        )
+
+    ctx.mode = ctx.backend.mode
+    ctx.applications = ctx.backend.applications_namespace
     if ctx.mode == "rhoai" and args.mlflow_image:
         raise ValueError("RHOAI manages the server image")
     if ctx.mode == "standalone" and not args.mlflow_image.strip():
         raise ValueError("Standalone mode requires --mlflow-image")
     if ctx.mode == "standalone":
         check_operator_access(controller)
-    owned(CRD, "mlflow", args.namespace)
+    if ctx.backend.operator_managed:
+        owned(CRD, "mlflow", args.namespace)
     ctx.src_dir = args.artifact_dir / "src"
     ctx.src_dir.mkdir(parents=True, exist_ok=True)
+    if not ctx.backend.operator_managed:
+        return f"Using upstream MLflow ref {args.upstream_ref} in {ctx.applications}"
     return f"Using the {ctx.mode} operator in {ctx.applications}"
 
 
@@ -131,11 +176,7 @@ def ensure_namespace(args, ctx):
 @task
 def grant_mlflow_access(args, ctx):
     """Bind the default service account to MLflow's integration role."""
-    binding = mlflow_role_binding(
-        args.namespace, ctx.applications, "integration", f"{args.namespace}-access"
-    )
-    oc_apply(ctx.src_dir / "mlflow-access.yaml", binding)
-    return f"Granted {args.namespace}/default MLflow integration access"
+    return ctx.backend.grant_workspace_access(args.namespace, ctx.src_dir)
 
 
 def credentials(namespace, name, owner, data, claim=None):
@@ -271,6 +312,9 @@ def apply_collector(args, ctx):
             "applications": ctx.applications,
             "image": args.collector_image,
             "storage_host": ctx.storage_host,
+            "trace_endpoint": ctx.backend.trace_endpoint,
+            "auth_enabled": ctx.backend.auth_enabled,
+            "tls_enabled": ctx.backend.metrics_tls,
         },
     )
     for manifest in yaml.safe_load_all(rendered):
@@ -292,55 +336,15 @@ def wait_for_collector(args, ctx):
 
 @task
 def apply_mlflow(args, ctx):
-    """Apply the cluster-scoped MLflow instance."""
-    owned(CRD, "mlflow", args.namespace)
-    manifest = yaml.safe_load(
-        render_template(
-            "mlflow.yaml.j2",
-            context={
-                "namespace": args.namespace,
-                "image": args.mlflow_image,
-                "replicas": args.replicas,
-                "workers": args.workers,
-                "hosts": list(ctx.mlflow_workers),
-            },
-        )
-    )
-    oc_apply(ctx.src_dir / "mlflow.yaml", manifest)
-    return f"Applied MLflow with {args.mlflow_image or 'the RHOAI image'}"
+    """Apply either the upstream server Deployment or operator-managed instance."""
+    return ctx.backend.apply_server(args, ctx)
 
 
 @retry(attempts=120, delay=5, backoff=1.0)
 @task
 def wait_for_mlflow(args, ctx):
-    """Check the operator condition and the requested tracking server rollout."""
-    instance = oc_get_json(CRD, name="mlflow")
-    if condition_status(instance, "Available") != "True":
-        return False, "Waiting for the MLflow instance"
-    if not deployment_ready("mlflow", ctx.applications, "mlflow", args.mlflow_image):
-        return False, "Waiting for the MLflow tracking server"
-    pods = oc_get_json("pods", namespace=ctx.applications, selector="app=mlflow")["items"]
-    counts = Counter(
-        pod["spec"].get("nodeName")
-        for pod in pods
-        if not pod["metadata"].get("deletionTimestamp") and condition_status(pod, "Ready") == "True"
-    )
-    if sum(counts.values()) != args.replicas:
-        return False, f"Waiting for {args.replicas} ready MLflow replicas"
-    # The CR exposes affinity but no topologySpreadConstraints. Check even zero-pod workers.
-    distribution = [counts[name] for name in ctx.mlflow_workers.values()]
-    if sum(distribution) != args.replicas or max(distribution) - min(distribution) > 1:
-        raise RuntimeError(f"Uneven MLflow placement on {ctx.mlflow_workers}: {dict(counts)}")
-    distribution = {node: counts.get(node, 0) for node in ctx.mlflow_workers.values()}
-    pod_summary = ", ".join(
-        f"{pod['metadata']['name']}={condition_status(pod, 'Ready')}@{pod['spec'].get('nodeName', '?')}"
-        for pod in pods
-    )
-    return (
-        f"https://mlflow.{ctx.applications}.svc:8443/mlflow; "
-        f"ready replicas={sum(counts.values())}/{args.replicas}; "
-        f"readyByWorker={distribution}; pods=[{pod_summary}]"
-    )
+    """Check the tracking server rollout and its worker placement."""
+    return ctx.backend.wait_for_server(args, ctx)
 
 
 if __name__ == "__main__":

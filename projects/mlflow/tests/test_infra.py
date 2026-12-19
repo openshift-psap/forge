@@ -9,7 +9,7 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
-from projects.mlflow.toolbox import infra
+from projects.mlflow.toolbox import backends, infra
 from projects.mlflow.toolbox.apply_infra import main as apply
 from projects.mlflow.toolbox.cleanup_test_resources import main as cleanup
 from projects.mlflow.toolbox.install_platform import main as install
@@ -78,6 +78,8 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
     monkeypatch.setattr(apply, "oc_get_json", lambda *a, **kw: None)
     manifests = []
     monkeypatch.setattr(apply, "oc_apply", lambda path, manifest: manifests.append(manifest))
+    monkeypatch.setattr(backends, "oc_apply", lambda path, manifest: manifests.append(manifest))
+    monkeypatch.setattr(backends, "owned", lambda *args, **kwargs: None)
     monkeypatch.setattr(install, "oc", oc)
     monkeypatch.setattr(infra, "oc", oc)
     monkeypatch.setattr(install, "oc_get_json", lambda *a, **kw: None)
@@ -124,12 +126,15 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
     assert not any(
         c.args[:2] == ("create", "namespace") and c.args[2] == "bench" for c in oc.call_args_list
     )
+
     ctx = SimpleNamespace()
     monkeypatch.setattr(
         apply,
         "get_mlflow_deployment",
         lambda name: {"metadata": {"namespace": infra.APPLICATIONS[mode]}},
     )
+    monkeypatch.setattr(backends, "oc_get_json", lambda kind, **kwargs: {"items": []})
+    monkeypatch.setattr(backends, "deployment_ready", lambda *args, **kwargs: True)
     access = Mock()
     monkeypatch.setattr(apply, "check_operator_access", access)
     apply.validate_parameters(args, ctx)
@@ -216,6 +221,80 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
     assert cr["spec"].get("image", {}).get("image", "") == image
     assert ("image" in cr["spec"]) == bool(image)
     assert cr["metadata"]["labels"][infra.OWNER] == args.namespace
+
+
+def test_upstream_direct_deployment(tmp_path, monkeypatch):
+    commit = "a" * 40
+    args = SimpleNamespace(
+        namespace="bench",
+        mode="upstream",
+        upstream_ref=commit,
+        upstream_image="python:3.12-slim",
+        mlflow_image="",
+        postgresql_image="postgresql:test",
+        seaweedfs_image="seaweedfs:test",
+        aws_cli_image="aws-cli:test",
+        collector_image="collector:test",
+        artifact_dir=tmp_path,
+        replicas=1,
+        workers=4,
+    )
+    monkeypatch.setattr(apply, "oc_get_json", lambda *a, **kw: None)
+    ctx = SimpleNamespace()
+    apply.validate_parameters(args, ctx)
+    assert ctx.mode == "upstream" and ctx.applications == "bench"
+
+    ctx.mlflow_workers = {"worker-a": "node-a"}
+    ctx.storage_host = "node-a"
+    applied = []
+    monkeypatch.setattr(backends, "oc_apply", lambda path, manifest: applied.append(manifest))
+    monkeypatch.setattr(apply, "oc_apply", lambda path, manifest: applied.append(manifest))
+    apply.apply_mlflow(args, ctx)
+    deployment, service = applied
+    container = deployment["spec"]["template"]["spec"]["containers"][0]
+    assert deployment["kind"] == "Deployment"
+    assert service["kind"] == "Service"
+    assert container["image"] == args.upstream_image
+    assert "${MLFLOW_GIT_REF}" in container["args"][0]
+    assert f'--allowed-hosts "mlflow.{args.namespace}.svc:5000"' in container["args"][0]
+    assert commit in deployment["metadata"]["labels"]["forge.openshift.io/mlflow-ref"]
+    assert service["spec"]["ports"][0]["port"] == 5000
+    env_values = {item["name"]: item.get("value") for item in container["env"]}
+    assert env_values["MLFLOW_WORKERS"] == "4"
+    assert container["startupProbe"] == {
+        "httpGet": {"path": "/health", "port": "http"},
+        "periodSeconds": 5,
+        "timeoutSeconds": 3,
+        "failureThreshold": 120,
+    }
+    apply.apply_collector(args, ctx)
+    collector_config = yaml.safe_load(
+        next(
+            manifest
+            for manifest in applied
+            if manifest["kind"] == "ConfigMap" and manifest["metadata"]["name"] == "collector"
+        )["data"]["config.yaml"]
+    )
+    assert (
+        collector_config["exporters"]["otlphttp"]["traces_endpoint"]
+        == "http://mlflow.bench.svc:5000/v1/traces"
+    )
+
+    monkeypatch.setattr(backends, "deployment_ready", lambda *a, **kw: True)
+    monkeypatch.setattr(
+        backends,
+        "oc_get_json",
+        lambda *a, **kw: {
+            "items": [
+                {
+                    "metadata": {"name": "mlflow-0"},
+                    "spec": {"nodeName": "node-a"},
+                    "status": {"conditions": [{"type": "Ready", "status": "True"}]},
+                }
+            ]
+        },
+    )
+    assert apply.wait_for_mlflow(args, ctx).startswith("http://mlflow.bench.svc:5000")
 
 
 def test_retries_reuse_password_and_refuse_orphaned_volume(monkeypatch):
@@ -516,10 +595,14 @@ def test_verify_replica_spread(monkeypatch, nodes, valid):
         for index, n in enumerate(nodes)
     ]
     instance = {"status": {"conditions": [{"type": "Available", "status": "True"}]}}
-    monkeypatch.setattr(apply, "oc_get_json", Mock(side_effect=[instance, {"items": pods}]))
-    monkeypatch.setattr(apply, "deployment_ready", Mock(return_value=True))
-    ctx = SimpleNamespace(applications="opendatahub", mlflow_workers={"host-b": "b", "host-c": "c"})
-    args = SimpleNamespace(replicas=len(nodes), mlflow_image="")
+    monkeypatch.setattr(backends, "oc_get_json", Mock(side_effect=[instance, {"items": pods}]))
+    monkeypatch.setattr(backends, "deployment_ready", Mock(return_value=True))
+    ctx = SimpleNamespace(
+        applications="opendatahub",
+        mlflow_workers={"host-b": "b", "host-c": "c"},
+    )
+    ctx.backend = backends.backend_for_mode("standalone", "bench")
+    args = SimpleNamespace(replicas=len(nodes), mlflow_image="", upstream_image="")
     if valid:
         assert apply.wait_for_mlflow(args, ctx).startswith("https://")
     else:

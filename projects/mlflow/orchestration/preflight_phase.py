@@ -42,6 +42,7 @@ def run() -> int:
     replicas="platform.replicas",
     workers="platform.workers",
     replay="test.replay",
+    upstream_ref="platform.upstream_ref",
 )
 def run_smoke_test(_cfg) -> int:
     """Deploy a disposable stack and run the existing trace write/read smoke test."""
@@ -64,8 +65,16 @@ def run_smoke_test(_cfg) -> int:
             postgresql_image=_cfg.images["postgresql"],
             seaweedfs_image=_cfg.images["seaweedfs"],
             aws_cli_image=_cfg.images["aws_cli"],
+            mode=_cfg.mode,
+            upstream_ref=_cfg.upstream_ref,
+            upstream_image=_cfg.images["upstream_runtime"],
         )
-        smoke_test_command.run()
+        smoke_test_command.run(
+            mode=_cfg.mode,
+            namespace=_cfg.namespace,
+            upstream_ref=_cfg.upstream_ref,
+            upstream_image=_cfg.images["upstream_runtime"],
+        )
     finally:
         try:
             capture_test_logs.run(namespace=_cfg.namespace, mode=_cfg.mode, since_time=start)

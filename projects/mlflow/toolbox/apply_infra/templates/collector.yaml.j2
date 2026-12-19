@@ -3,12 +3,14 @@ kind: ConfigMap
 metadata: {name: collector, namespace: {{ namespace | tojson }}}
 data:
   config.yaml: |
+{% if auth_enabled %}
     extensions:
       headers_setter:
         headers:
 {% for header in ["authorization", "x-mlflow-workspace", "x-mlflow-experiment-id"] %}
           - {action: upsert, key: {{ header }}, from_context: {{ header }}}
 {% endfor %}
+{% endif %}
     receivers:
       otlp:
         protocols:
@@ -24,15 +26,21 @@ data:
         timeout: 1s
     exporters:
       otlphttp:
-        traces_endpoint: https://mlflow.{{ applications }}.svc:8443/mlflow/v1/traces
+        traces_endpoint: {{ trace_endpoint | tojson }}
+{% if auth_enabled %}
         auth: {authenticator: headers_setter}
+{% endif %}
+{% if tls_enabled %}
         tls: {ca_file: /service-ca/service-ca.crt, server_name_override: mlflow.{{ applications }}.svc}
+{% endif %}
         compression: none
         timeout: 60s
         sending_queue: {num_consumers: 8, queue_size: 200}
         retry_on_failure: {initial_interval: 1s, max_interval: 10s, max_elapsed_time: 120s}
     service:
+{% if auth_enabled %}
       extensions: [headers_setter]
+{% endif %}
       telemetry:
         metrics:
           readers:
@@ -41,6 +49,7 @@ data:
                   prometheus: {host: 0.0.0.0, port: 8888, without_type_suffix: true}
       pipelines:
         traces: {receivers: [otlp], processors: [batch], exporters: [otlphttp]}
+{% if tls_enabled %}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -49,6 +58,7 @@ metadata:
   namespace: {{ namespace | tojson }}
   annotations:
     service.beta.openshift.io/inject-cabundle: "true"
+{% endif %}
 ---
 apiVersion: v1
 kind: Service
@@ -91,14 +101,18 @@ spec:
           volumeMounts:
             - {name: config, mountPath: /config, readOnly: true}
             - {name: tls, mountPath: /tls, readOnly: true}
+{% if tls_enabled %}
             - {name: service-ca, mountPath: /service-ca, readOnly: true}
+{% endif %}
       volumes:
         - name: config
           configMap: {name: collector}
+{% if tls_enabled %}
         - name: service-ca
           configMap:
             name: collector-service-ca
             items:
               - {key: service-ca.crt, path: service-ca.crt}
+{% endif %}
         - name: tls
           secret: {secretName: collector-tls}

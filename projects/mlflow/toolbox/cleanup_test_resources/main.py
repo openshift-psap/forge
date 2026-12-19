@@ -2,6 +2,7 @@
 
 from projects.core.dsl import EarlyReturn, entrypoint, execute_tasks, retry, task
 from projects.core.dsl.utils.k8s import oc, oc_get_json
+from projects.mlflow.toolbox.backends import backend_for_mode
 from projects.mlflow.toolbox.infra import APPLICATIONS, CRD, OWNER, owned
 
 
@@ -24,11 +25,17 @@ def check_ownership(args, ctx):
     if project is None:
         return EarlyReturn(f"Namespace {ns} is already removed")
     mode = project["metadata"].get("labels", {}).get(OWNER)
-    if mode not in APPLICATIONS or ns in APPLICATIONS.values():
+    if ns in APPLICATIONS.values():
         raise RuntimeError(f"Refusing to delete unrelated namespace {ns}")
-    ctx.applications = APPLICATIONS[mode]
+    try:
+        ctx.backend = backend_for_mode(mode, ns)
+    except ValueError as error:
+        raise RuntimeError(f"Refusing to delete unrelated namespace {ns}") from error
+    ctx.applications = ctx.backend.applications_namespace
     ctx.has_instance = bool(
-        oc_get_json("crd", name=CRD, ignore_not_found=True) and owned(CRD, "mlflow", ns)
+        ctx.backend.operator_managed
+        and oc_get_json("crd", name=CRD, ignore_not_found=True)
+        and owned(CRD, "mlflow", ns)
     )
     ctx.secrets = [
         name

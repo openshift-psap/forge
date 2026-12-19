@@ -10,8 +10,12 @@ import { buildExport, buildSpan } from './otlp.js';
 // Access one span at a time. Copying entire sessions per VU costs megabytes per agent.
 const spans = new SharedArray('spans', () => JSON.parse(open('/replay/sessions.json')).flat());
 const lengths = JSON.parse(__ENV.SESSION_LENGTHS);
-const token = open('/var/run/secrets/kubernetes.io/serviceaccount/token').trim();
-const headers = { Authorization: 'Bearer ' + token, 'x-mlflow-workspace': __ENV.WORKSPACE };
+const tokenPath = __ENV.MLFLOW_AUTH_TOKEN_PATH;
+const headers = {};
+if (tokenPath) headers.Authorization = 'Bearer ' + open(tokenPath).trim();
+if (__ENV.MLFLOW_WORKSPACE_HEADER) {
+  headers['x-mlflow-workspace'] = __ENV.MLFLOW_WORKSPACE_HEADER;
+}
 const batches = new Counter('batches');
 const sent = new Counter('spans_sent');
 const errors = new Counter('span_errors');

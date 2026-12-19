@@ -56,7 +56,7 @@ export:
           mlflow_secret: mlflow-secret.yaml
       config:
         workspace: ashtarkb
-        experiment: forge-mlflow-trace-replay
+        experiment: forge-mlflow-trace-reply-midstream
         run_name:
         description: MLflow trace replay benchmark results from FORGE
         source_script: mlflow project

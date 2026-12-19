@@ -1,0 +1,110 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: {{ namespace | tojson }}
+  name: mlflow
+  labels:
+    app: mlflow
+    forge.openshift.io/mlflow-ref: {{ ref | tojson }}
+spec:
+  replicas: {{ replicas }}
+  selector:
+    matchLabels: {app: mlflow}
+  template:
+    metadata:
+      labels: {app: mlflow}
+    spec:
+      automountServiceAccountToken: false
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: {{ hosts | tojson }}
+{% if replicas > 1 and hosts | length > 1 %}
+        podAntiAffinity:
+{% if replicas <= hosts | length %}
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: {app: mlflow}
+{% else %}
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: {app: mlflow}
+{% endif %}
+{% endif %}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: mlflow
+          image: {{ image | tojson }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              export PYTHONPATH=/tmp/mlflow-site
+              python -m pip install --disable-pip-version-check --no-cache-dir --target "$PYTHONPATH" \
+                "mlflow[db] @ https://github.com/mlflow/mlflow/archive/${MLFLOW_GIT_REF}.tar.gz" \
+                boto3
+              exec python -m mlflow server \
+                --host 0.0.0.0 \
+                --port 5000 \
+                --allowed-hosts "mlflow.{{ namespace }}.svc:5000" \
+                --workers "$MLFLOW_WORKERS" \
+                --backend-store-uri "$MLFLOW_BACKEND_STORE_URI" \
+                --artifacts-destination s3://mlflow-benchmark/artifacts \
+                --serve-artifacts
+          env:
+            - name: PYTHONPATH
+              value: /tmp/mlflow-site
+            - name: MLFLOW_GIT_REF
+              value: {{ ref | tojson }}
+            - name: MLFLOW_WORKERS
+              value: {{ workers | string | tojson }}
+            - name: MLFLOW_BACKEND_STORE_URI
+              valueFrom:
+                secretKeyRef: {name: forge-mlflow-db, key: backend-store-uri}
+            - name: MLFLOW_DISABLE_TELEMETRY
+              value: "true"
+          envFrom:
+            - secretRef: {name: forge-mlflow-s3}
+          ports:
+            - {name: http, containerPort: 5000}
+          resources:
+            requests: {cpu: "1", memory: 2Gi}
+            limits: {cpu: "64", memory: 128Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          startupProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 120
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 120
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+---
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: {{ namespace | tojson }}
+  name: mlflow
+spec:
+  selector: {app: mlflow}
+  ports:
+    - {name: http, port: 5000, targetPort: http}

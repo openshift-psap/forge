@@ -5,15 +5,19 @@ from pathlib import Path
 
 from projects.core.dsl import always, entrypoint, execute_tasks, retry, task
 from projects.core.dsl.template import render_template
-from projects.core.dsl.utils.k8s import condition_status, oc, oc_apply, oc_get_json
-from projects.mlflow.toolbox.infra import (
-    get_mlflow_deployment,
-    mlflow_role_binding,
-)
+from projects.core.dsl.utils.k8s import condition_status, oc, oc_get_json
+from projects.mlflow.toolbox.backends import backend_for_mode
+from projects.mlflow.toolbox.infra import get_mlflow_deployment
 
 
 @entrypoint
-def run() -> int:
+def run(
+    *,
+    mode: str = "auto",
+    namespace: str = "mlflow-perf-testing",
+    upstream_ref: str = "master",
+    upstream_image: str = "python:3.12-slim",
+) -> int:
     """Write and read one trace, then remove the smoke workspace."""
     execute_tasks(locals())
     return 0
@@ -22,40 +26,56 @@ def run() -> int:
 @task
 def discover_mlflow(args, ctx):
     """Resolve the server and SDK image before creating any resources."""
-    deployment = get_mlflow_deployment()
-    namespace = deployment["metadata"]["namespace"]
-    ctx.applications = namespace
-    ctx.tracking_uri = f"https://mlflow.{namespace}.svc:8443/mlflow"
-    containers = deployment["spec"]["template"]["spec"]["containers"]
-    ctx.image = next(c["image"] for c in containers if c["name"] == "mlflow")
-    return f"Found MLflow in {namespace}"
+    deployment = None
+    if args.mode == "auto":
+        deployment = get_mlflow_deployment()
+    ctx.backend = backend_for_mode(
+        args.mode,
+        args.namespace,
+        upstream_ref=args.upstream_ref,
+        upstream_image=args.upstream_image,
+        deployment=deployment,
+    )
+    ctx.mode = ctx.backend.mode
+    ctx.applications = ctx.backend.applications_namespace
+    ctx.tracking_uri = ctx.backend.tracking_uri
+    ctx.image, ctx.ref = ctx.backend.smoke_server(args)
+    ctx.workspace = "smoke" if ctx.backend.workspace_header else ""
+    return f"Found {ctx.mode} MLflow in {ctx.applications}"
 
 
 @task
 def create_workspace(args, ctx):
     """Create a new smoke namespace and grant its service account MLflow access."""
     ctx.uid = oc("create", "namespace", "smoke", "-o", "jsonpath={.metadata.uid}").stdout.strip()
-    oc("label", "namespace", "smoke", "mlflow-enabled=true")
-    oc_apply(
-        args.artifact_dir / "mlflow-access.yaml",
-        mlflow_role_binding("smoke", ctx.applications, "integration", name="smoke-access"),
-    )
-    oc_apply(
-        args.artifact_dir / "mlflow-edit-access.yaml",
-        mlflow_role_binding("smoke", ctx.applications, "edit", name="smoke-edit-access"),
-    )
+    if ctx.backend.auth_enabled:
+        oc("label", "namespace", "smoke", "mlflow-enabled=true")
+        ctx.backend.grant_workspace_access(
+            "smoke", args.artifact_dir, role="integration", name="smoke-access"
+        )
+        ctx.backend.grant_workspace_access(
+            "smoke", args.artifact_dir, role="edit", name="smoke-edit-access"
+        )
     return "Created workspace smoke"
 
 
 @task
 def create_client(args, ctx):
     """Start the smoke client using the deployed MLflow image."""
-    manifest = render_template("client.yaml.j2", context={"image": ctx.image})
+    manifest = render_template(
+        "client.yaml.j2",
+        context={
+            "image": ctx.image,
+            "ref": ctx.ref,
+            "auth_enabled": ctx.backend.auth_enabled,
+            "workspace": ctx.workspace,
+        },
+    )
     oc("create", "-f", "-", input_text=manifest)
     return "Created smoke client pod"
 
 
-@retry(attempts=60, delay=3, backoff=1.0)
+@retry(attempts=120, delay=5, backoff=1.0)
 @task
 def wait_for_client(args, ctx):
     """Wait for the smoke client to be ready."""
@@ -78,6 +98,8 @@ def _client(ctx, action, *ids):
         "-",
         action,
         ctx.tracking_uri,
+        str(ctx.backend.auth_enabled).lower(),
+        ctx.workspace,
         *ids,
         input_text=Path(__file__).with_name("client.py").read_text(encoding="utf-8"),
         timeout_seconds=420,

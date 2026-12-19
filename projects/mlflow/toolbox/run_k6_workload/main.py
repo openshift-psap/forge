@@ -9,7 +9,8 @@ import yaml
 from projects.core.dsl import entrypoint, execute_tasks, retry, task
 from projects.core.dsl.template import render_template
 from projects.core.dsl.utils.k8s import condition_status, oc, oc_apply, oc_get_json
-from projects.mlflow.toolbox.infra import APPLICATIONS, OWNER
+from projects.mlflow.toolbox.backends import backend_for_mode
+from projects.mlflow.toolbox.infra import OWNER
 from projects.mlflow.toolbox.run_k6_workload import metrics, sources
 
 
@@ -44,9 +45,11 @@ def prepare_sessions(args, ctx):
         raise ValueError("agents must be positive")
     project = oc_get_json("namespace", name=args.namespace)
     mode = project["metadata"].get("labels", {}).get(OWNER)
-    if mode not in APPLICATIONS:
+    if not mode:
         raise ValueError("Use the benchmark namespace created by apply_infra")
-    ctx.applications = APPLICATIONS[mode]
+    ctx.backend = backend_for_mode(mode, args.namespace)
+    ctx.mode = ctx.backend.mode
+    ctx.applications = ctx.backend.applications_namespace
     prepared = sources.prepare(getattr(args, "source", "exgentic"), args.cache)
     sessions = prepared.sessions
     if not sessions or any(not session for session in sessions):
@@ -77,25 +80,35 @@ def prepare_sessions(args, ctx):
 def record_server(args, ctx):
     """Identify the running build, including the operator-selected RHOAI image."""
     pods = oc_get_json("pods", namespace=ctx.applications, selector="app=mlflow")["items"]
-    builds = sorted(
-        {
-            (container["image"], container["imageID"])
-            for pod in pods
-            if not pod["metadata"].get("deletionTimestamp")
-            for container in pod["status"]["containerStatuses"]
-            if container["name"] == "mlflow" and container["ready"]
-        }
-    )
+    builds = set()
+    for pod in pods:
+        if pod["metadata"].get("deletionTimestamp"):
+            continue
+        spec = next(
+            (
+                container
+                for container in pod.get("spec", {}).get("containers", [])
+                if container["name"] == "mlflow"
+            ),
+            {},
+        )
+        ref = next(
+            (item["value"] for item in spec.get("env", []) if item["name"] == "MLFLOW_GIT_REF"),
+            "",
+        )
+        for container in pod["status"]["containerStatuses"]:
+            if container["name"] == "mlflow" and container["ready"]:
+                builds.add((container["image"], container["imageID"], ref))
+    builds = sorted(builds)
     if not builds:
         raise RuntimeError("No ready MLflow container for replay")
-    (args.artifact_dir / "server.json").write_text(
-        json.dumps(
-            {
-                "image": ", ".join(image for image, _ in builds),
-                "image_id": ", ".join(digest for _, digest in builds),
-            }
-        )
-    )
+    server = {
+        "image": ", ".join(image for image, _, _ in builds),
+        "image_id": ", ".join(digest for _, digest, _ in builds),
+    }
+    if upstream_refs := sorted({ref for _, _, ref in builds if ref}):
+        server["upstream_ref"] = ", ".join(upstream_refs)
+    (args.artifact_dir / "server.json").write_text(json.dumps(server))
     if args.monitoring:
         deployment = oc_get_json("deployment", name="mlflow", namespace=ctx.applications)
         rendered = render_template(
@@ -104,6 +117,9 @@ def record_server(args, ctx):
                 "namespace": args.namespace,
                 "applications": ctx.applications,
                 "uid": deployment["metadata"]["uid"],
+                "metrics_port": ctx.backend.metrics_port,
+                "metrics_scheme": ctx.backend.metrics_scheme,
+                "metrics_tls": ctx.backend.metrics_tls,
             },
         )
         for monitor in yaml.safe_load_all(rendered):
@@ -116,7 +132,8 @@ def deploy_k6(args, ctx):
     """Start k6 with the namespace default service account's MLflow integration access."""
     ns = args.namespace
     pg = oc_get_json("deployment", namespace=ns, name="postgresql")
-    oc("label", "namespace", ns, "mlflow-enabled=true", "--overwrite")
+    if ctx.backend.auth_enabled:
+        oc("label", "namespace", ns, "mlflow-enabled=true", "--overwrite")
     oc("delete", "job/k6", "-n", ns, "--ignore-not-found")
     scripts = Path(__file__).with_name("scripts")
     oc_apply(
@@ -133,6 +150,9 @@ def deploy_k6(args, ctx):
         context={
             "namespace": ns,
             "applications": ctx.applications,
+            "tracking_uri": ctx.backend.tracking_uri,
+            "auth_enabled": ctx.backend.auth_enabled,
+            "workspace_header": ns if ctx.backend.workspace_header else "",
             "agents": args.agents,
             "selector": pg["spec"]["template"]["spec"]["nodeSelector"],
             "image": args.k6_image,

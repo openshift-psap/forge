@@ -1,9 +1,10 @@
 # MLflow benchmark infrastructure
 
 Run these commands from the Forge root with the Forge Python environment active
-and `oc` logged into a dedicated OpenShift test cluster. The cluster needs a
-default StorageClass, access to the images in the templates, and permissions
-to manage the operator and cluster-scoped MLflow resource.
+and `oc` logged into a dedicated OpenShift test cluster. RHOAI and standalone
+modes need permissions to manage the MLflow operator and custom resource.
+Upstream mode runs MLflow directly from its Git source archive and needs egress
+to GitHub and Python package indexes instead.
 
 Only one controller should manage the cluster's MLflow instance at a time.
 
@@ -40,17 +41,29 @@ cell fails, so its diagnostics and partial results are retained. Provision the
 `psap-forge-notifications` vaults for MLflow upload, S3 history/dashboard and
 export notifications.
 
-## Nightly MLflow release checks
+## Nightly MLflow checks and workload presets
 
-Run `./bin/run_ci mlflow ci nightly` to check upstream MLflow releases and
-launch a child job when a new image is available. The receiver checks recent
-stable releases in `mlflow/mlflow` against the public
-`ghcr.io/mlflow/mlflow:<release>-full` tags, then records the selected release
-in the `mlflow_version` parameter. Upstream publishes versioned images on
-stable releases; it does not publish commit-SHA nightly images.
+Run the `nightly` pipeline with `nightly-status-midstream` or
+`nightly-status-upstream` in `executionEngine.forge.args`. The selected preset
+chooses the source, status experiment, child workload preset and version
+parameter. The midstream receiver checks only the ODH MLflow stable image
+digest; the operator remains on its stable tag and does not trigger a run. The
+upstream receiver compares GitHub `master` commit SHAs.
 
-The child uses the `nightly` preset, which extends `standalone` and selects the
-1, 2, 4, 8, 16 agent matrix at one replica. It runs with the
+The `mlflow-benchmark` preset holds the shared replay settings. `midstream` and
+`upstream` extend it with their deployment source and results experiment.
+Workload presets extend one of those source presets:
+
+| Workload | Midstream preset | Upstream preset | Agent counts |
+| --- | --- | --- | --- |
+| One agent | `one-agent-midstream` | `one-agent-upstream` | `[1]` |
+| High load | `lot-agent-midstream` | `lot-agent-upstream` | `[128]` |
+| Full scale sweep | `full-matrix-midstream` | `full-matrix-upstream` | `[1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048]` |
+| Nightly sweep | `nightly-matrix-midstream` | `nightly-matrix-upstream` | `[1, 2, 4, 8, 16]` |
+
+Each workload uses one MLflow replica. Select the workload preset directly in
+`project.args`; it inherits the source configuration. The nightly child uses
+the corresponding `nightly-matrix-*` preset. It runs with the
 `forge-cloud-cluster` pipeline, which creates and destroys its IBM Cloud
 cluster through the shared `projects/ibmcloud_cluster` lifecycle, then runs
 the MLflow project's normal prepare, preflight and benchmark phases. Preflight
@@ -63,9 +76,29 @@ and cleans up before the benchmark. The MLflow export workspace is
 The project defaults already enable replay, select Exgentic and export to
 `ashtarkb`. The nightly preset does not use synthetic data.
 
-The scheduled status record uses the `nightly-status` experiment and preset.
-The child benchmark results remain in `forge-mlflow-trace-replay`, selected by
-the nightly verifier configuration.
+The scheduled status record and benchmark results use separate experiments for
+each source. Use `nightly-status-midstream` for ODH (the current default) or
+`nightly-status-upstream` for upstream MLflow. Their status experiments are
+`nightly-status-midstream` and `nightly-status-upstream`; their benchmark
+experiments are `forge-mlflow-trace-reply-midstream` and
+`forge-mlflow-trace-reply-upstream`. All experiments are in the `ashtarkb`
+workspace. The downstream result and status experiments have names and presets,
+but their nightly receiver is left for the follow-up design.
+
+The existing `nightly-status` preset remains an alias for midstream.
+
+The midstream nightly resolves `quay.io/opendatahub/mlflow:odh-stable` to its
+OCI SHA-256 manifest digest. It compares that digest with the latest recorded
+midstream result and pins the child MLflow image to it. The operator stays on
+`quay.io/opendatahub/mlflow-operator:odh-stable` and does not trigger nightlies.
+
+When the upstream status preset runs, it checks the MLflow `master` head and
+submits a direct-deployment benchmark when its commit has not been tested. The
+receiver pins the child to the resolved 40-character SHA; the child uses the
+`nightly-matrix-upstream` preset and records that SHA in its server metadata.
+This path installs MLflow from the upstream source archive when the server pod
+starts, without building or publishing a container image. It exports results
+to `forge-mlflow-trace-reply-upstream`, independently of midstream results.
 
 ```yaml
 nightly.forge.configOverrides:
@@ -179,6 +212,17 @@ testing an operator image with different CRDs.
 The optional Forge settings `operator.repo_url`, `operator.repo_ref` and
 `operator.overlay` map to `--operator-repo-url`, `--operator-repo-ref` and
 `--operator-overlay`. Defaults live in `toolbox/install_platform/operator.yaml`.
+
+## Upstream MLflow source on OpenShift
+
+Set `platform.mode: upstream` and select `platform.upstream_ref` as `master`
+or a full commit SHA. `ci prepare` skips operator installation in this mode.
+`ci preflight` and `ci test` deploy a Python runtime pod that installs MLflow
+from the selected GitHub archive, connects it to the disposable PostgreSQL and
+S3-compatible storage, and serves traces over an in-cluster HTTP Service. The
+existing smoke test, replay, metrics capture and cleanup use that endpoint.
+Use a SHA for repeatable manual runs; the upstream nightly receiver resolves
+and pins the current `master` SHA automatically.
 
 ## Trace replay and benchmark matrix
 

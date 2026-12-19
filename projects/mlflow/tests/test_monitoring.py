@@ -11,6 +11,7 @@ import yaml
 from projects.cluster.library.prom import metrics
 from projects.mlflow.orchestration import test_phase
 from projects.mlflow.postprocess.plugin import ReplayPlugin
+from projects.mlflow.toolbox.backends import backend_for_mode
 from projects.mlflow.toolbox.run_k6_workload import main
 
 
@@ -31,7 +32,10 @@ def test_server_and_monitors(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "oc_apply", apply)
     main.record_server(
         SimpleNamespace(namespace="bench", artifact_dir=tmp_path, monitoring=True),
-        SimpleNamespace(applications="opendatahub"),
+        SimpleNamespace(
+            applications="opendatahub",
+            backend=backend_for_mode("standalone", "bench"),
+        ),
     )
     assert json.loads((tmp_path / "server.json").read_text()) == {
         "image": "nightly",
@@ -107,8 +111,9 @@ def test_capture_and_report(tmp_path, monkeypatch):
     assert "pg_active_peak" not in result
     report = plugin.visualize(SimpleNamespace(unified_result_records=records), tmp_path)[0]
     path = tmp_path / report.path
-    html = path.read_text()
-    assert "Replay timeline" in html and "sha256:123" in html and "OTLP p95" in html
-    assert '<script src="https://cdn.plot.ly' not in html
+    html = path.with_name(f"{path.stem}_performance.html").read_text()
+    assert "Replay performance" in html and "sha256:123" in html
+    assert "OTLP request p95" in html and 'class="plot-card' in html
+    assert '<script src="https://cdn.plot.ly/plotly-latest.min.js"></script>' in html
     row = next(csv.DictReader(path.with_name("matrix.csv").read_text().splitlines()))
     assert "samples" not in row and float(row["pg_cpu_mean"]) == 3

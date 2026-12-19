@@ -10,26 +10,33 @@ from projects.mlflow.orchestration import ci, cleanup_phase, prepare_phase, test
 @pytest.fixture
 def commands(monkeypatch):
     commands = Mock()
-    monkeypatch.setattr(prepare_phase.install_platform_command, "run", commands.install)
+    prepare_backend = SimpleNamespace(prepare_platform=commands.install)
+    cleanup_backend = SimpleNamespace(cleanup_platform=commands.remove_platform)
+    monkeypatch.setattr(prepare_phase, "backend_for_mode", lambda *args: prepare_backend)
+    monkeypatch.setattr(cleanup_phase, "backend_for_mode", lambda *args: cleanup_backend)
     monkeypatch.setattr(test_phase.apply_infra_command, "run", commands.apply)
     monkeypatch.setattr(cleanup_phase.cleanup_test_command, "run", commands.cleanup)
-    monkeypatch.setattr(cleanup_phase.cleanup_platform_command, "run", commands.remove_platform)
     monkeypatch.setattr(test_phase, "oc_get_json", lambda *a, **kw: None)
     monkeypatch.setattr(test_phase.capture_test_logs, "run", commands.capture)
+    monkeypatch.setattr(test_phase, "capture_postgresql_stats", Mock())
     monkeypatch.setattr(test_phase.workload, "run", commands.replay)
     return commands
 
 
 def test_prepare_only_installs_platform(commands):
     cfg = SimpleNamespace(
-        platform={"mode": "standalone", "datasciencecluster_name": "default-dsc"},
+        platform={
+            "namespace": "bench",
+            "mode": "standalone",
+            "datasciencecluster_name": "default-dsc",
+        },
         images={"operator": "operator:1"},
         operator={"repo_url": "upstream", "repo_ref": "main", "overlay": "openshift"},
         rhoai={"channel": "stable-3.x", "source": "redhat-operators"},
     )
     unwrap(ci.prepare.callback)(cfg)
     assert [c[0] for c in commands.mock_calls] == ["install"]
-    assert commands.install.call_args.kwargs["operator_image"] == "operator:1"
+    commands.install.assert_called_once_with(cfg)
 
 
 @pytest.mark.parametrize("failure", [None, "apply", "replay", "prom"])
@@ -66,7 +73,12 @@ def test_per_test_lifecycle(commands, failure, monkeypatch):
         expected[1:1] = ["replay", "prom"]
         commands.prom.assert_called_once_with(cfg, allow_missing=failure == "replay")
         commands.replay.assert_called_once_with(
-            namespace="bench", agents=28, k6_image="k6", cache="/tmp/data", monitoring=True
+            namespace="bench",
+            agents=28,
+            source="exgentic",
+            k6_image="k6",
+            cache="/tmp/data",
+            monitoring=True,
         )
     assert [c[0] for c in commands.mock_calls] == expected
     assert commands.apply.call_args.kwargs["replicas"] == 3
@@ -94,7 +106,7 @@ def test_cleanup_phases(commands):
     unwrap(ci.post_cleanup.callback)(cfg)
     assert commands.mock_calls == [
         call.cleanup(namespace="bench"),
-        call.remove_platform(mode="standalone", dsc="mine"),
+        call.remove_platform(cfg.platform),
     ]
     commands.reset_mock()
     commands.cleanup.side_effect = RuntimeError("instance still terminating")

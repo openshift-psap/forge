@@ -13,13 +13,15 @@ from mlflow.environment_variables import (
 )
 
 
-def run(action, uri, experiment=None, trace_id=None, span_id=None):
-    account = Path("/var/run/secrets/kubernetes.io/serviceaccount")
-    MLFLOW_TRACKING_SERVER_CERT_PATH.set(str(account / "service-ca.crt"))
-    MLFLOW_TRACKING_TOKEN.set((account / "token").read_text().strip())
+def run(action, uri, auth_enabled, workspace, experiment=None, trace_id=None, span_id=None):
+    if auth_enabled == "true":
+        account = Path("/var/run/secrets/kubernetes.io/serviceaccount")
+        MLFLOW_TRACKING_SERVER_CERT_PATH.set(str(account / "service-ca.crt"))
+        MLFLOW_TRACKING_TOKEN.set((account / "token").read_text().strip())
     MLFLOW_ENABLE_ASYNC_TRACE_LOGGING.set(False)
     mlflow.set_tracking_uri(uri)
-    mlflow.set_workspace("smoke")
+    if workspace:
+        mlflow.set_workspace(workspace)
     client = mlflow.MlflowClient()
 
     if action == "create_experiment":

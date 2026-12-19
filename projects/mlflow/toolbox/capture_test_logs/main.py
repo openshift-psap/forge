@@ -7,7 +7,8 @@ from pathlib import Path
 
 from projects.core.dsl import entrypoint, execute_tasks, task
 from projects.core.dsl.utils.k8s import oc, oc_get_json
-from projects.mlflow.toolbox.infra import APPLICATIONS, CONTROLLER, OWNER, get_mlflow_deployment
+from projects.mlflow.toolbox.backends import backend_for_mode
+from projects.mlflow.toolbox.infra import CONTROLLER, OWNER, get_mlflow_deployment
 
 logger = logging.getLogger(__name__)
 SENSITIVE = re.compile(
@@ -24,7 +25,7 @@ def run(
 
     Args:
         namespace: Namespace containing PostgreSQL and SeaweedFS.
-        mode: auto, rhoai or standalone. Auto detects the installed platform.
+        mode: auto, rhoai, standalone or upstream. Auto detects the installed platform.
         since_time: Optional ISO 8601 log start time with timezone.
     """
     return execute_tasks(locals()).artifact_dir
@@ -33,16 +34,14 @@ def run(
 @task
 def prepare_capture(args, ctx):
     """Resolve namespaces even if the tracking server failed to start."""
-    if args.mode not in ("auto", *APPLICATIONS):
-        raise ValueError("Choose auto, rhoai or standalone")
     project = oc_get_json("namespace", name=args.namespace, ignore_not_found=True)
     detected = project["metadata"].get("labels", {}).get(OWNER) if project else None
     if detected and args.mode not in ("auto", detected):
         raise ValueError(f"Namespace {args.namespace} belongs to {detected}")
-    mode = detected if args.mode == "auto" else args.mode
-    ctx.applications = (
-        APPLICATIONS[mode] if mode else get_mlflow_deployment(CONTROLLER)["metadata"]["namespace"]
-    )
+    mode = detected if args.mode == "auto" and detected else args.mode
+    deployment = get_mlflow_deployment(CONTROLLER) if mode == "auto" else None
+    ctx.backend = backend_for_mode(mode, args.namespace, deployment=deployment)
+    ctx.applications = ctx.backend.applications_namespace
     ctx.window = ["--tail=50000"]
     if args.since_time:
         start = datetime.fromisoformat(args.since_time.replace("Z", "+00:00"))
@@ -87,11 +86,13 @@ def _capture_pods(args, ctx, namespace, selector):
 @task
 def capture_workloads(args, ctx):
     """Collect storage, bucket initialization, tracking server, proxy and operator logs."""
-    for namespace, selector in (
+    workloads = [
         (args.namespace, "app in (postgresql,seaweedfs,seaweedfs-init,collector,k6)"),
         (ctx.applications, "app=mlflow"),
-        (ctx.applications, "app.kubernetes.io/name=mlflow-operator"),
-    ):
+    ]
+    if ctx.backend.operator_managed:
+        workloads.append((ctx.applications, "app.kubernetes.io/name=mlflow-operator"))
+    for namespace, selector in workloads:
         _capture_pods(args, ctx, namespace, selector)
         output = args.artifact_dir / "kubernetes_diagnostics" / namespace
         prefix = selector.split("=")[-1] if "=" in selector else "storage"
@@ -148,7 +149,7 @@ def capture_diagnostics(args, ctx):
 @task
 def capture_gateway_logs(args, ctx):
     """Keep only MLflow-related gateway and authentication lines on RHOAI."""
-    if ctx.applications != APPLICATIONS["rhoai"]:
+    if not ctx.backend.gateway_managed:
         return "Standalone deployment has no RHOAI gateway dependency"
     for name in ("data-science-gateway-data-science-gateway-class", "kube-auth-proxy"):
         _save(

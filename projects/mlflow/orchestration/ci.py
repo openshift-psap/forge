@@ -30,11 +30,20 @@ def _validate_pipeline_spec(spec: dict) -> None:
         execution_engine = spec.get("executionEngine") or {}
         forge_config = execution_engine.get("forge") or {}
         args = forge_config.get("args")
-        # The MLflow nightly preset extends standalone, so either preset selects
-        # the required platform mode for this cloud pipeline.
-        if not isinstance(args, list) or not any(arg in ("standalone", "nightly") for arg in args):
+        project_config = config.project
+        has_deployment_preset = False
+        if isinstance(args, list) and project_config is not None:
+            for preset_name in args:
+                try:
+                    preset = project_config.resolve_preset(preset_name)
+                except (TypeError, ValueError):
+                    continue
+                if preset.get("platform.mode") in ("standalone", "upstream"):
+                    has_deployment_preset = True
+                    break
+        if not has_deployment_preset:
             raise ValueError(
-                "The MLflow IBM Cloud pipeline requires the standalone or nightly preset"
+                "The MLflow IBM Cloud pipeline requires a preset that selects an MLflow backend"
             )
 
 
@@ -91,7 +100,7 @@ def main(ctx):
 @ci.safe_ci_entrypoint
 @config.requires(platform="platform", images="images", operator="operator", rhoai="rhoai")
 def prepare(_cfg):
-    """Install the reusable RHOAI or standalone MLflow operator."""
+    """Prepare RHOAI or standalone operators; upstream runs without one."""
     return prepare_phase.run(_cfg)
 
 
@@ -143,7 +152,7 @@ for _command_name in sorted(IBM_CLOUD_LIFECYCLE_PHASES):
 @main.command()
 @ci.safe_ci_entrypoint
 def nightly():
-    """Check for a new upstream MLflow image and run the standalone benchmark."""
+    """Check the source selected by the applied nightly status preset."""
     from projects.core.nightly.handler import run as run_nightly
 
     return run_nightly()
