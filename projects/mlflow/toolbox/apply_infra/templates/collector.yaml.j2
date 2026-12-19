@@ -3,14 +3,15 @@ kind: ConfigMap
 metadata: {name: collector, namespace: {{ namespace | tojson }}}
 data:
   config.yaml: |
-{% if auth_enabled %}
     extensions:
       headers_setter:
         headers:
-{% for header in ["authorization", "x-mlflow-workspace", "x-mlflow-experiment-id"] %}
+{% if auth_enabled %}
+{% for header in ["authorization", "x-mlflow-workspace"] %}
           - {action: upsert, key: {{ header }}, from_context: {{ header }}}
 {% endfor %}
 {% endif %}
+          - {action: upsert, key: x-mlflow-experiment-id, from_context: x-mlflow-experiment-id}
     receivers:
       otlp:
         protocols:
@@ -27,9 +28,7 @@ data:
     exporters:
       otlphttp:
         traces_endpoint: {{ trace_endpoint | tojson }}
-{% if auth_enabled %}
         auth: {authenticator: headers_setter}
-{% endif %}
 {% if tls_enabled %}
         tls: {ca_file: /service-ca/service-ca.crt, server_name_override: mlflow.{{ applications }}.svc}
 {% endif %}
@@ -38,9 +37,7 @@ data:
         sending_queue: {num_consumers: 8, queue_size: 200}
         retry_on_failure: {initial_interval: 1s, max_interval: 10s, max_elapsed_time: 120s}
     service:
-{% if auth_enabled %}
       extensions: [headers_setter]
-{% endif %}
       telemetry:
         metrics:
           readers:

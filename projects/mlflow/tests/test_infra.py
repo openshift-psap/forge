@@ -164,6 +164,23 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
     apply.apply_postgresql(args, ctx)
     apply.apply_seaweedfs(args, ctx)
     apply.apply_collector(args, ctx)
+    collector_config = yaml.safe_load(
+        next(
+            manifest
+            for manifest in manifests
+            if manifest["kind"] == "ConfigMap" and manifest["metadata"]["name"] == "collector"
+        )["data"]["config.yaml"]
+    )
+    forwarded_headers = {
+        header["key"] for header in collector_config["extensions"]["headers_setter"]["headers"]
+    }
+    assert forwarded_headers == {
+        "authorization",
+        "x-mlflow-workspace",
+        "x-mlflow-experiment-id",
+    }
+    assert collector_config["exporters"]["otlphttp"]["auth"] == {"authenticator": "headers_setter"}
+    assert collector_config["service"]["extensions"] == ["headers_setter"]
     apply.create_bucket(args, ctx)
     apply.apply_mlflow(args, ctx)
     assert ctx.src_dir == tmp_path / "src"
@@ -279,6 +296,15 @@ def test_upstream_direct_deployment(tmp_path, monkeypatch):
         collector_config["exporters"]["otlphttp"]["traces_endpoint"]
         == "http://mlflow.bench.svc:5000/v1/traces"
     )
+    assert collector_config["extensions"]["headers_setter"]["headers"] == [
+        {
+            "action": "upsert",
+            "key": "x-mlflow-experiment-id",
+            "from_context": "x-mlflow-experiment-id",
+        }
+    ]
+    assert collector_config["exporters"]["otlphttp"]["auth"] == {"authenticator": "headers_setter"}
+    assert collector_config["service"]["extensions"] == ["headers_setter"]
 
     monkeypatch.setattr(backends, "deployment_ready", lambda *a, **kw: True)
     monkeypatch.setattr(
