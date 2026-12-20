@@ -21,7 +21,7 @@ def _make_context(tmp_path):
 
 
 def _mock_pod(monkeypatch, dumped):
-    """Mock oc_exec (dump, gzip -t, stat) and oc_cp_from_pod."""
+    """Mock the dump, chunk staging, validation and copy pod commands."""
 
     def fake_oc_exec(*command, **kwargs):
         if command[:2] == ("gzip", "-t"):
@@ -29,7 +29,7 @@ def _mock_pod(monkeypatch, dumped):
         if command[:2] == ("stat", "-c"):
             return SimpleNamespace(returncode=0, stdout=f"{len(dumped)}\n")
         assert command[:2] == ("sh", "-c"), command
-        assert "| gzip >" in command[2], command
+        assert any(marker in command[2] for marker in ("| gzip >", "dd if=", "rm -f ")), command
         return SimpleNamespace(returncode=0, stdout="")
 
     def fake_oc_cp_from_pod(remote_path, local_path, **kwargs):
