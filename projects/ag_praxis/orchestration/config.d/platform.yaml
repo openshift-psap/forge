@@ -55,6 +55,10 @@ maas:
   repo_ref: 7a652d9aa3b7320f3b0e81ad49e3190a713cc9b1
   operator_type: rhoai
   tenant_namespace: models-as-a-service
+  # Namespace where maas-api and postgres run (rhoai installs separate the
+  # infra namespace: odh -> odh-ai-gateway-infra, rhoai ->
+  # redhat-ai-gateway-infra).
+  infra_namespace: redhat-ai-gateway-infra
   # Namespace of the ext_proc operator chain (ai-gateway-operator,
   # ai-gateway-controller). enable_maas_praxis restores it on every run and
   # scales it to zero for extproc_max_requests above the controller ceiling
@@ -75,6 +79,14 @@ maas:
   gateway:
     name: maas-default-gateway
     namespace: openshift-ingress
+  # Go sql.DB connection pool of maas-api (DB_MAX_OPEN_CONNS /
+  # DB_MAX_IDLE_CONNS env vars; product defaults 25 open / 5 idle conns). No
+  # CR exposes them: the Deployment is rendered by maas-controller with a
+  # fixed env list, so these are applied as a live patch by
+  # ensure_maas_api_db_pool right before each benchmark endpoint (a change
+  # rolls maas-api). null keeps/restores the platform default.
+  api_db_max_open_conns: null
+  api_db_max_idle_conns: null
 
 default_gateway:
   namespace: openshift-ingress

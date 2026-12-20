@@ -567,6 +567,26 @@ def _reensure_auth_caching(maas_cfg):
     )
 
 
+def _reensure_maas_api_db_pool(maas_cfg):
+    """Reconcile the maas-api DB pool settings right before the test.
+
+    Like the identity-metrics and auth-caching knobs, this is a live patch on
+    a maas-controller-rendered resource (no CR exposes the pool sizes), so it
+    is re-enforced per endpoint. Unlike them it runs for every maas endpoint
+    and in both directions: None values remove forge's env entries, restoring
+    the platform baseline -- a maas/default or null-configured endpoint must
+    not silently benchmark with a leftover pool override from a previous
+    endpoint.
+    """
+    from projects.ag_praxis.toolbox.ensure_maas_api_db_pool import main as ensure_command
+
+    ensure_command.run(
+        infra_namespace=maas_cfg["infra_namespace"],
+        max_open_conns=maas_cfg.get("api_db_max_open_conns"),
+        max_idle_conns=maas_cfg.get("api_db_max_idle_conns"),
+    )
+
+
 def _prepare_endpoint_state(ep_name, test_namespace, maas_cfg, model_name):
     """Toggle praxis and (re-)register the model for an endpoint.
 
@@ -586,6 +606,7 @@ def _prepare_endpoint_state(ep_name, test_namespace, maas_cfg, model_name):
         return
 
     _register_maas_model(test_namespace, maas_cfg, model_name)
+    _reensure_maas_api_db_pool(maas_cfg)
     if ep_name == "maas/praxis":
         _reensure_identity_metrics(maas_cfg)
         _reensure_auth_caching(maas_cfg)

@@ -32,6 +32,18 @@ no_optim:
   platform.praxis.auth_evaluator_cache_size: null
   platform.praxis.identity_metrics: true
 
+# 5k-user campaign: the ExtProc budget above the controller ceiling (5120 --
+# hard path: the operator chain is scaled down and the EnvoyFilter is
+# hand-patched) with the maas-api DB pool widened from the Go defaults
+# (25 open / 5 idle conns) so the apiKeyValidation / subscription-info hops
+# are not the next wall at ~5000 concurrent users.
+5k:
+  test.endpoints: [maas/praxis]
+  test.sweep: limit
+  platform.praxis.extproc_max_requests: 5120
+  platform.maas.api_db_max_open_conns: 100
+  platform.maas.api_db_max_idle_conns: 25
+
 large_sweep:
   test.sweep: large
 
