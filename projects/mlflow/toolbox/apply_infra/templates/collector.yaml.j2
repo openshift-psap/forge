@@ -22,8 +22,8 @@ data:
     processors:
       batch:
         metadata_keys: [authorization, x-mlflow-workspace, x-mlflow-experiment-id]
-        send_batch_size: 50
-        send_batch_max_size: 50
+        send_batch_size: 10
+        send_batch_max_size: 10
         timeout: 1s
     exporters:
       otlphttp:
