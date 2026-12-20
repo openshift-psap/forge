@@ -296,7 +296,7 @@ class EppNightlyPlugin(LlmDGuideLLMPlugin):
 
             for kpi in kpis:
                 kpi.labels = labels
-                kpi.run_id = labels[RUN_LABEL]
+                kpi.run_id = str(node.test_path)
                 kpi.timestamp = node.test_labels["timing"]["benchmark"]["start"]
             records.extend(kpis)
             processed += 1
