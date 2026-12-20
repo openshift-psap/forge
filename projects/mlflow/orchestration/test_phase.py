@@ -1,7 +1,7 @@
 """Run a fresh MLflow stack and agent replay per matrix cell."""
 
 import json
-import sys
+import logging
 from datetime import UTC, datetime, timedelta
 
 from projects.cluster.library.prom.collection import (
@@ -17,6 +17,8 @@ from projects.mlflow.toolbox.backends import backend_for_mode
 from projects.mlflow.toolbox.capture_postgresql_stats import run as capture_postgresql_stats
 from projects.mlflow.toolbox.capture_test_logs import main as capture_test_logs
 from projects.mlflow.toolbox.run_k6_workload import main as workload
+
+logger = logging.getLogger(__name__)
 
 
 @config.requires(
@@ -142,27 +144,33 @@ def run_replay(cfg, monitoring):
             monitoring=monitoring,
         )
         completed = True
+    except BaseException:
+        pending_failure = True
+        raise
     finally:
-        try:
-            if monitoring:
+        if monitoring:
+            try:
                 capture_replay(cfg, allow_missing=not completed)
+            except Exception as error:
+                logger.exception(
+                    "Prometheus capture failed for agents=%s; continuing the matrix",
+                    cfg.agents,
+                )
+                ci.add_notification_file(
+                    "mlflow-prometheus",
+                    f"Prometheus capture failed for agents={cfg.agents}: "
+                    f"{type(error).__name__}. See the cell's prometheus_metrics task log. "
+                    "The replay result is retained and the matrix will continue.",
+                )
+        try:
+            capture_postgresql_stats(namespace=cfg.namespace, action="capture")
         except Exception as error:
             ci.add_notification_file(
-                "mlflow-prometheus", f"Prometheus capture failed: {type(error).__name__}"
+                "mlflow-postgresql-stats",
+                f"PostgreSQL diagnostic capture failed: {type(error).__name__}",
             )
-            pending_failure = True
-            raise
-        finally:
-            pending_failure = pending_failure or sys.exc_info()[0] is not None
-            try:
-                capture_postgresql_stats(namespace=cfg.namespace, action="capture")
-            except Exception as error:
-                ci.add_notification_file(
-                    "mlflow-postgresql-stats",
-                    f"PostgreSQL diagnostic capture failed: {type(error).__name__}",
-                )
-                if not pending_failure:
-                    raise
+            if not pending_failure:
+                raise
 
 
 def capture_replay(cfg, *, allow_missing=False):

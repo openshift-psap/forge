@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import gzip
 import logging
+import shlex
+import shutil
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,6 +36,7 @@ PROMETHEUS_NAMESPACE = "openshift-monitoring"
 PROMETHEUS_POD = "prometheus-k8s-0"
 PROMETHEUS_CONTAINER = "prometheus"
 TSDB_PATH = "/prometheus"
+COPY_CHUNK_BYTES = 16 * 1024 * 1024
 
 
 @entrypoint
@@ -180,23 +183,103 @@ def create_temp_tsdb_dir(args, ctx):
 def _copy_raw_from_pod(
     local_path: Path, remote_path: str, expected_size: int, *, attempts: int = 3, **pod_kwargs
 ) -> None:
-    """Copy the raw dump from the pod, retrying while the transfer comes up short.
+    """Copy the Prometheus dump in bounded chunks so failed transfers can resume."""
+    local_path = Path(local_path)
+    chunk_count = (expected_size + COPY_CHUNK_BYTES - 1) // COPY_CHUNK_BYTES
+    logger.info(
+        "Copying Prometheus dump in %d chunks of up to %d bytes",
+        chunk_count,
+        COPY_CHUNK_BYTES,
+    )
 
-    `oc cp` streams through the same exec channel as `oc exec`, which can drop
-    the tail of large transfers while still reporting success; the size check
-    makes that detectable and retryable.
-    """
+    with tempfile.TemporaryDirectory(dir=local_path.parent) as transfer_dir:
+        transfer_dir = Path(transfer_dir)
+        assembled_path = transfer_dir / local_path.name
+        with assembled_path.open("wb") as assembled:
+            for chunk_index in range(chunk_count):
+                chunk_offset = chunk_index * COPY_CHUNK_BYTES
+                expected_chunk_size = min(COPY_CHUNK_BYTES, expected_size - chunk_offset)
+                remote_chunk = f"{remote_path}.chunk-{chunk_index:05d}"
+                local_chunk = transfer_dir / f"chunk-{chunk_index:05d}"
+                stage_command = (
+                    f"dd if={shlex.quote(remote_path)} of={shlex.quote(remote_chunk)} "
+                    f"bs={COPY_CHUNK_BYTES} skip={chunk_index} count=1"
+                )
+                staged = oc_exec("sh", "-c", stage_command, check=False, **pod_kwargs)
+                if staged.returncode != 0:
+                    raise RuntimeError(
+                        f"Could not stage Prometheus dump chunk {chunk_index + 1}/"
+                        f"{chunk_count} from {remote_path}: {staged.stderr or ''}"
+                    )
+
+                _copy_chunk_from_pod(
+                    local_chunk,
+                    remote_chunk,
+                    expected_chunk_size,
+                    attempts=attempts,
+                    chunk_label=f"{chunk_index + 1}/{chunk_count}",
+                    **pod_kwargs,
+                )
+                oc_exec(
+                    "sh",
+                    "-c",
+                    f"rm -f {shlex.quote(remote_chunk)}",
+                    check=False,
+                    **pod_kwargs,
+                )
+                with local_chunk.open("rb") as chunk:
+                    shutil.copyfileobj(chunk, assembled)
+
+        transferred = assembled_path.stat().st_size
+        if transferred != expected_size:
+            raise RuntimeError(
+                f"Prometheus dump assembled to {transferred} bytes; expected "
+                f"{expected_size} bytes from {remote_path}."
+            )
+        assembled_path.replace(local_path)
+
+
+def _copy_chunk_from_pod(
+    local_path: Path,
+    remote_path: str,
+    expected_size: int,
+    *,
+    attempts: int,
+    chunk_label: str,
+    **pod_kwargs,
+) -> None:
+    """Retry one bounded-size pod-to-runner transfer independently."""
     for attempt in range(1, attempts + 1):
-        result = oc_cp_from_pod(
-            remote_path, local_path, check=False, timeout_seconds=1800, **pod_kwargs
-        )
+        local_path.unlink(missing_ok=True)
+        try:
+            result = oc_cp_from_pod(
+                remote_path, local_path, check=False, timeout_seconds=1800, **pod_kwargs
+            )
+        except Exception as error:
+            transferred = local_path.stat().st_size if local_path.exists() else 0
+            logger.warning(
+                "Prometheus dump chunk %s attempt %d/%d raised %s after %d bytes",
+                chunk_label,
+                attempt,
+                attempts,
+                type(error).__name__,
+                transferred,
+            )
+            if attempt == attempts:
+                raise RuntimeError(
+                    f"Could not copy Prometheus dump chunk {chunk_label} from the pod "
+                    f"after {attempts} attempts."
+                ) from error
+            continue
+
         transferred = local_path.stat().st_size if local_path.exists() else 0
         if result.returncode == 0 and transferred == expected_size:
             return
 
         logger.warning(
-            "Raw dump transfer attempt %d/%d failed "
+            "Prometheus dump chunk %s attempt %d/%d failed "
             "(returncode=%d, transferred=%d bytes, expected=%d)",
+            chunk_label,
             attempt,
             attempts,
             result.returncode,
@@ -205,8 +288,8 @@ def _copy_raw_from_pod(
         )
 
     raise RuntimeError(
-        f"Could not copy the Prometheus dump from the pod after {attempts} attempts: "
-        f"expected {expected_size} bytes from {remote_path}."
+        f"Could not copy Prometheus dump chunk {chunk_label} from the pod after "
+        f"{attempts} attempts: expected {expected_size} bytes from {remote_path}."
     )
 
 
