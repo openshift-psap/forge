@@ -188,7 +188,28 @@ praxis:
   # Verified against the authorino Deployment rolled by the authorino-operator
   # (the --evaluator-cache-size container arg). null keeps the default (1).
   auth_evaluator_cache_size: 3
+  # Replica count of the authorino Deployment (spec.replicas on the Authorino
+  # CR, kuadrant default 1). The gateway's wasm shim sends one Check per
+  # request, so authorino is a hot-path service: a single pod is the auth
+  # bottleneck at high concurrency (the auth_timeout 500s come from Checks
+  # queued behind it). CAVEAT: the evaluator cache is per-pod (an in-process
+  # freecache, NOT shared), so N replicas mean N independent caches -- the
+  # first Check routed to each pod is a full-pipeline miss regardless of
+  # auth_cache_ttl, which is why the warmup benchmark
+  # (workloads.warmup_benchmark_key) must run before a cached measurement.
+  # Enforced and verified together with auth_evaluator_cache_size (one CR
+  # patch, one authorino roll). Campaign-scoped, not a global default: raised
+  # by the 5k preset, restored to the platform baseline by no_optim (the CR
+  # has no self-revert, unlike the AuthPolicy TTLs). null leaves the replica
+  # count alone (a leftover from a previous run persists until a run with a
+  # value or a maas/default endpoint resets it).
+  auth_replicas: null
   payload_processing:
+    # Scale of the payload-processing / payload-pre-processing deployments
+    # (spec.payloadProcessing / spec.payloadPreProcessing on the
+    # MaasTenantConfig, applied by enable_maas_praxis on every praxis
+    # activation -- self-correcting across runs, unlike the Authorino CR).
+    # Raised by the 5k preset.
     replicas: 1
     cpu_request: 100m
     cpu_limit: 8

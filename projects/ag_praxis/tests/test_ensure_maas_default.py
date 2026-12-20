@@ -15,6 +15,7 @@ def _args():
         ingress_namespace="openshift-ingress",
         kuadrant_namespace="kuadrant-system",
         gateway_name="maas-default-gateway",
+        authorino_replicas=1,
     )
 
 
@@ -32,7 +33,7 @@ def _subscription(env=None):
     }
 
 
-def _patch_module(monkeypatch, *, tenant, subscription=None):
+def _patch_module(monkeypatch, *, tenant, subscription=None, authorino_cr=None):
     """Wire the toolbox to a fake cluster; return the recorded oc mutations."""
     from projects.ag_praxis.toolbox.ensure_maas_default import main as ensure_main
 
@@ -57,6 +58,7 @@ def _patch_module(monkeypatch, *, tenant, subscription=None):
         "find_operator_subscription",
         lambda deployment: subscription or _subscription(),
     )
+    monkeypatch.setattr(ensure_main, "find_authorino_cr", lambda namespace: authorino_cr)
     return calls
 
 
@@ -203,3 +205,87 @@ def test_verify_default_state_auth_timeout_fails(monkeypatch):
 
     with pytest.raises(RuntimeError, match="AUTH_SERVICE_TIMEOUT"):
         ensure_main.verify_default_state.__wrapped__(_args(), None)
+
+
+def _authorino_cr(replicas=None):
+    spec = {} if replicas is None else {"replicas": replicas}
+    return {"metadata": {"name": "authorino"}, "spec": spec}
+
+
+def test_verify_default_state_authorino_still_scaled_up_fails(monkeypatch):
+    _patch_module(
+        monkeypatch,
+        tenant=_tenant(),
+        subscription=_subscription(),
+        authorino_cr=_authorino_cr(replicas=2),
+    )
+
+    from projects.ag_praxis.toolbox.ensure_maas_default import main as ensure_main
+
+    with pytest.raises(RuntimeError, match="still carries replicas=2"):
+        ensure_main.verify_default_state.__wrapped__(_args(), None)
+
+
+def test_verify_default_state_accepts_authorino_at_the_baseline(monkeypatch):
+    _patch_module(
+        monkeypatch,
+        tenant=_tenant(),
+        subscription=_subscription(),
+        authorino_cr=_authorino_cr(replicas=1),
+    )
+
+    from projects.ag_praxis.toolbox.ensure_maas_default import main as ensure_main
+
+    result = ensure_main.verify_default_state.__wrapped__(_args(), None)
+    assert "authorino at 1 replica(s)" in result
+
+
+def test_verify_default_state_ignores_an_authorino_cr_without_replicas(monkeypatch):
+    # spec.replicas unset means the operator default: forge never set it
+    _patch_module(
+        monkeypatch, tenant=_tenant(), subscription=_subscription(), authorino_cr=_authorino_cr()
+    )
+
+    from projects.ag_praxis.toolbox.ensure_maas_default import main as ensure_main
+
+    assert "default configuration" in ensure_main.verify_default_state.__wrapped__(_args(), None)
+
+
+def test_reset_authorino_replicas_delegates_to_the_shared_enforcement(monkeypatch):
+    from projects.ag_praxis.toolbox.ensure_maas_default import main as ensure_main
+
+    captured = {}
+
+    def fake_enforce_once(*args):
+        captured["args"] = args
+        return True, "replicas 1 in effect (CR and Deployment)"
+
+    monkeypatch.setattr(ensure_main, "enforce_once", fake_enforce_once)
+
+    result = ensure_main.reset_authorino_replicas.__wrapped__(_args(), None)
+
+    assert result == "replicas 1 in effect (CR and Deployment)"
+    # no TTL, no cache size: the baseline only reverts the replica count
+    assert captured["args"] == (
+        "maas-default-gateway",
+        "openshift-ingress",
+        "kuadrant-system",
+        None,
+        None,
+        1,
+    )
+
+
+def test_reset_authorino_replicas_keeps_polling_until_scaled_down(monkeypatch):
+    from projects.ag_praxis.toolbox.ensure_maas_default import main as ensure_main
+
+    monkeypatch.setattr(
+        ensure_main,
+        "enforce_once",
+        lambda *a: (False, "authorino Deployment not ready yet (2/1 replicas)"),
+    )
+
+    result = ensure_main.reset_authorino_replicas.__wrapped__(_args(), None)
+
+    assert result[0] is False
+    assert "not ready yet" in result[1]

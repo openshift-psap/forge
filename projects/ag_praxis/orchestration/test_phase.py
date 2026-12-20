@@ -58,6 +58,16 @@ def _resolve_benchmark_config(benchmark_key: str) -> dict:
         merged.update(benchmark_args)
         benchmark["args"] = merged
 
+    # Same model default as the main sweep benchmarks (_build_benchmark_config):
+    # with workloads.validate_backend off, guidellm cannot auto-discover the
+    # model from the backend and requires an explicit --model. The warmup hit
+    # exactly this on the first 5k run (MLflow 06ccccd8): the named benchmark
+    # carried profile/data/constraint but no model, and the job creation
+    # failed before any warmup traffic ran.
+    benchmark.setdefault("args", {}).setdefault(
+        "model", config.project.get_config("platform.sim.model_name")
+    )
+
     return benchmark
 
 
@@ -69,8 +79,14 @@ def _execute_benchmark(
     api_key_file_path=None,
     ep_name=None,
     iteration=None,
+    skip_from_postprocessing=False,
 ):
-    """Run a resolved benchmark config."""
+    """Run a resolved benchmark config.
+
+    skip_from_postprocessing marks the results so GuideLLM post-processing
+    ignores them while they stay in the artifacts -- set for the warmup,
+    whose whole point is to be the run that pays the cold-cache cost.
+    """
     from projects.guidellm.library import benchconf as benchconf_lib
     from projects.guidellm.toolbox.run_guidellm_benchmark import build_guidellm_args
     from projects.guidellm.toolbox.run_guidellm_benchmark import (
@@ -106,6 +122,7 @@ def _execute_benchmark(
         artifact_dirname_suffix=artifact_suffix,
         api_key_file_path=api_key_file_path,
         iteration=iteration,
+        skip_from_postprocessing=skip_from_postprocessing,
         validate_backend=config.project.get_config("workloads.validate_backend"),
         keep_full_benchmark_file=config.project.get_config("workloads.keep_full_benchmark_file"),
         drop_request_details=config.project.get_config("workloads.drop_request_details"),
@@ -115,7 +132,13 @@ def _execute_benchmark(
 def _run_guidellm_warmup(
     test_namespace, endpoint_url, benchmark_key, ep_name=None, api_key_file_path=None
 ):
-    """Resolve a named warmup benchmark and run it."""
+    """Resolve a named warmup benchmark and run it.
+
+    The results are kept as artifacts but marked skip_from_postprocessing:
+    the warmup is deliberately the run that pays the cold-cache and
+    cold-connection cost, so counting it as a data point would drag the
+    reported numbers of whatever rate level it happens to resemble.
+    """
 
     with env.NextArtifactDir("benchmark"):
         benchmark = _resolve_benchmark_config(benchmark_key)
@@ -126,6 +149,7 @@ def _run_guidellm_warmup(
             benchmark_key,
             api_key_file_path=api_key_file_path,
             ep_name=ep_name,
+            skip_from_postprocessing=True,
         )
 
 
@@ -554,7 +578,8 @@ def _reensure_auth_caching(maas_cfg):
     praxis_cfg = config.project.get_config("platform.praxis")
     auth_cache_ttl = praxis_cfg.get("auth_cache_ttl")
     evaluator_cache_size = praxis_cfg.get("auth_evaluator_cache_size")
-    if auth_cache_ttl is None and evaluator_cache_size is None:
+    authorino_replicas = praxis_cfg.get("auth_replicas")
+    if auth_cache_ttl is None and evaluator_cache_size is None and authorino_replicas is None:
         return
 
     from projects.ag_praxis.toolbox.ensure_auth_caching import main as ensure_command
@@ -564,6 +589,7 @@ def _reensure_auth_caching(maas_cfg):
         ingress_namespace=maas_cfg["gateway"]["namespace"],
         auth_cache_ttl=auth_cache_ttl,
         evaluator_cache_size=evaluator_cache_size,
+        authorino_replicas=authorino_replicas,
     )
 
 

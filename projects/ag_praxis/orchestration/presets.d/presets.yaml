@@ -31,18 +31,34 @@ no_optim:
   platform.praxis.auth_cache_ttl: null
   platform.praxis.auth_evaluator_cache_size: null
   platform.praxis.identity_metrics: true
+  # Active baseline restore: unlike the AuthPolicy TTLs (rewritten from the
+  # maas-controller template on model registration), the Authorino CR keeps
+  # whatever replica count a campaign preset left on it.
+  platform.praxis.auth_replicas: 1
 
 # 5k-user campaign: the ExtProc budget above the controller ceiling (5120 --
 # hard path: the operator chain is scaled down and the EnvoyFilter is
 # hand-patched) with the maas-api DB pool widened from the Go defaults
 # (25 open / 5 idle conns) so the apiKeyValidation / subscription-info hops
 # are not the next wall at ~5000 concurrent users.
+# Campaign-specific scale-ups (not global defaults, so other campaigns keep
+# their baselines): authorino at 2 pods (the auth bottleneck at this
+# concurrency; per-pod caches, hence the warmup) and the payload-processing
+# pair at 2 replicas each.
+# The warmup benchmark is enabled here and nowhere else: this is where the
+# auth path is cache-bound (auth_cache_ttl 3600 over per-pod caches on
+# auth_replicas pods), so the first measured level -- 1000 concurrent users
+# straight into a cold cache -- would otherwise measure the miss, not the
+# platform. Its results are excluded from post-processing.
 5k:
   test.endpoints: [maas/praxis]
   test.sweep: limit
   platform.praxis.extproc_max_requests: 5120
   platform.maas.api_db_max_open_conns: 100
   platform.maas.api_db_max_idle_conns: 25
+  platform.praxis.auth_replicas: 2
+  platform.praxis.payload_processing.replicas: 2
+  workloads.warmup_benchmark_key: warmup
 
 large_sweep:
   test.sweep: large

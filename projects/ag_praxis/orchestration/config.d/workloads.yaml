@@ -27,6 +27,16 @@ smoke_request:
   max_tokens: 50
   temperature: 0.7
 
+# Benchmark (from `benchmarks` below) run once per endpoint before the sweep,
+# with test.run_warmup. It is real auth'd traffic through the full pipeline,
+# so it is also what pre-warms authorino's evaluation caches: those are
+# per-pod (freecache, not shared between replicas), so with
+# platform.praxis.auth_replicas > 1 the first measured rate level would
+# otherwise pay a full-pipeline auth miss on every pod. Its results carry the
+# skip_from_postprocessing marker, so they never become a data point.
+# null (the default) disables it: it costs ~60s per endpoint and only pays
+# off where the cold-cache miss would distort the first level. Enabled by the
+# 5k preset.
 warmup_benchmark_key: null
 
 # Number of requests each stream issues per rate level (max_requests constraint,
