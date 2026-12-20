@@ -9,6 +9,11 @@ vaults:
   - psap-forge-hf
   - psap-forge-dashboard-s3
 
+notifications:
+  slack:
+    channel_id: null
+    notify_always: false
+
 caliper:
   export:
     from: null

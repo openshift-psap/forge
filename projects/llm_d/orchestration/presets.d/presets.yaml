@@ -56,6 +56,13 @@ gemma-nightly:
   runtime.benchmark_key: nightly-llm-d
   deployments.defaults.router_image: ghcr.io/llm-d/llm-d-router-endpoint-picker-dev:main
   deployments.defaults.router_image_pull_policy: Always
+  caliper.postprocess.plugin_module: projects.llm_d.postprocess.llm_d.nightly_kpis
+  caliper.postprocess.s3.instance: llm_d
+  caliper.postprocess.s3.directory: epp-nightly
+  caliper.postprocess.s3.import.max_downloads: 1
+  caliper.postprocess.s3.export.enabled: true
+  notifications.slack.channel_id: C0B9T6JUW74
+  notifications.slack.notify_always: true
 
 benchmark-short:
   extends:

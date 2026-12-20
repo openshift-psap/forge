@@ -112,6 +112,10 @@ def main(ctx, preset):
 
     if ctx.invoked_subcommand == "export-artifacts":
         _record_successful_epp_digest()
+        if config.project.get_config("notifications.slack.channel_id", print=False):
+            from projects.llm_d.orchestration.nightly_slack import EppNightlySlackProvider
+
+            ctx.obj.notification_provider = EppNightlySlackProvider()
 
     if ctx.invoked_subcommand not in ("export-artifacts", "replot", "nightly"):
         ensure_kubeconfig_works()
@@ -181,6 +185,14 @@ def test(ctx) -> int:
             outcome = TestPhaseOutcome("SUCCESS")
         else:
             outcome = TestPhaseOutcome("FAILED", f"exit_code={max_exit_code}")
+
+        if (
+            test_failed
+            and config.project.get_config("caliper.postprocess.plugin_module", print=False)
+            == "projects.llm_d.postprocess.llm_d.nightly_kpis"
+        ):
+            config.project.set_config("caliper.postprocess.s3.export.enabled", False)
+            config.project.set_config("caliper.postprocess.analyze.enabled", False)
 
         status = run_postprocess_after_test(env.BASE_ARTIFACT_DIR, test_outcome=outcome)
 
