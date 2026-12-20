@@ -263,7 +263,7 @@ def _nightly_catalog_vaults() -> list[str]:
 
 
 def _record_successful_epp_digest() -> None:
-    digest = config.project.get_config("nightly.requested_epp_digest")
+    digest = config.project.get_config("runtime.requested_epp_digest")
     if not digest:
         return
 

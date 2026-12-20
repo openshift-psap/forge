@@ -476,3 +476,27 @@ The skeleton is designed for easy CI integration:
 - Review other projects in `projects/` for more examples
 - Check the main FORGE documentation
 - Study the run_ci entrypoint code in `projects/core/ci_entrypoint/`
+
+## Clusterless RHOAI nightly smoke test
+
+Submit this FournosJob using a Forge revision that includes the skeleton nightly command.
+
+```yaml
+apiVersion: fournos.dev/v1
+kind: FournosJob
+metadata:
+  generateName: skeleton-rhoai-nightly-
+spec:
+  pipeline: nightly
+  clusterless: true
+  ttl: 12h
+  executionEngine:
+    forge:
+      project: skeleton
+      args: [nightly-status]
+```
+
+The parent checks Quay for a new RHOAI catalog digest. When the digest changes,
+a clusterless skeleton child logs `RHOAI catalog image: quay.io/rhoai/rhoai-fbc-fragment@sha256:…`
+and records the digest in the `nightly-rhoai-skeleton` MLflow experiment in
+`forge-sandbox`. An unchanged digest produces a no-op. Neither job installs RHOAI.

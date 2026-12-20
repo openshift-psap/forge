@@ -1,13 +1,17 @@
+# Nightly pipeline configuration. Defaults come from the core handler's base
+# config (`__defaults` below); define here only what this project overrides.
+__defaults: projects/core/nightly/base_config.yaml
+
 source: quay
 sources:
   quay:
     receiver:
-      class: projects.llm_d.nightly_resolvers.quay_receiver.QuayCatalogReceiver
+      class: projects.core.nightly.resolvers.quay_receiver.QuayCatalogReceiver
       repository: rhoai/rhoai-fbc-fragment
       tag: rhoai-3.7-nightly
       product_version_prefix: RHOAI-3.7.0-nightly
     verifier:
-      class: projects.caliper.orchestration.mlflow_verifier.CaliperMLflowVerifier
+      class: projects.core.nightly.verifiers.mlflow_verifier.CaliperMLflowVerifier
       experiment: nightly-rhoai-simulator
       version_parameter: rhoai_catalog_digest
       missing_experiment_is_empty: true
@@ -17,20 +21,17 @@ sources:
       repository: llm-d/llm-d-router-endpoint-picker-dev
       tag: main
     verifier:
-      class: projects.caliper.orchestration.mlflow_verifier.CaliperMLflowVerifier
+      class: projects.core.nightly.verifiers.mlflow_verifier.CaliperMLflowVerifier
       experiment: llm-d-nightly-upstream
       version_parameter: epp_image_digest
       missing_experiment_is_empty: true
 
-cluster: kpouget-llmd
-pipeline: forge-full
-preset: smoke-sim
-owner: ashtarkb
-version_key: caliper.export.backend.mlflow.config.parameters.rhoai_catalog_digest
-child_overrides:
-  platform.rhoai.custom_catalog.enabled: true
-  platform.operators.rhods-operator.channel: stable-3.x
-  caliper.export.backend.mlflow.config.workspace: forge-sandbox
-forge_pull_sha: null
-forge_pull_number: null
-requested_epp_digest: null
+fjob:
+  cluster: kpouget-llmd
+forge:
+  args: [smoke-sim]
+  version_key: caliper.export.backend.mlflow.config.parameters.rhoai_catalog_digest
+  configOverrides:
+    platform.rhoai.custom_catalog.enabled: true
+    platform.operators.rhods-operator.channel: stable-3.x
+    caliper.export.backend.mlflow.config.workspace: forge-sandbox

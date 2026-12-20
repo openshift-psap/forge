@@ -7,6 +7,7 @@ smoke_request_key: default
 benchmark_key: short
 job_name: null
 run_uuid: null # shared by all the tests of the job, generated when not set
+requested_epp_digest: null # Set by the EPP nightly checker for its benchmark job.
 namespace: forge-llm-d
 kserve:
   dry_run: false

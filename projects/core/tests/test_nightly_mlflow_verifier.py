@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import mlflow
 import pytest
 
-import projects.caliper.orchestration.mlflow_verifier as mlflow_verifier
-from projects.caliper.orchestration.mlflow_verifier import CaliperMLflowVerifier
+import projects.core.nightly.verifiers.mlflow_verifier as mlflow_verifier
+from projects.core.nightly.verifiers.mlflow_verifier import CaliperMLflowVerifier
 
 
 def _verifier(*, strip_prefix="sha-", missing_experiment_is_empty=False):
@@ -70,6 +70,38 @@ def test_mlflow_connection_errors_remain_fatal(monkeypatch):
 
     with pytest.raises(ConnectionError, match="unreachable"):
         _verifier(missing_experiment_is_empty=True)._query_latest_run()
+
+
+def test_exhausted_retries_raise_without_the_raw_exception_chained(monkeypatch):
+    """The final RuntimeError must not chain the raw MLflow exception.
+
+    Callers log the failure with logger.exception, which prints the chained
+    traceback; the raw exception may embed the vault-provided connection
+    details. Only the exception class may travel to the final error.
+    """
+
+    raw_secret = "https://user:sekret-token@mlflow.internal"
+
+    def fail_to_connect(_name):
+        raise ConnectionError(f"cannot reach {raw_secret}")
+
+    client = SimpleNamespace(get_experiment_by_name=fail_to_connect)
+    _patch_client(monkeypatch, client)
+    monkeypatch.setattr(mlflow_verifier.time, "sleep", lambda _s: None)
+
+    verifier = _verifier(missing_experiment_is_empty=True)
+    verifier._load_connection = lambda: {}
+    monkeypatch.setattr(
+        mlflow_verifier, "mlflow_tracking_context", lambda *_a, **_kw: nullcontext()
+    )
+
+    with pytest.raises(RuntimeError, match="failed after 3 attempts") as exc_info:
+        verifier.get_last_tested_version()
+
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__suppress_context__
+    assert "sekret-token" not in str(exc_info.value)
+    assert "ConnectionError" in str(exc_info.value)
 
 
 def test_get_job_run_metadata_returns_parent_for_nested_runs(monkeypatch):

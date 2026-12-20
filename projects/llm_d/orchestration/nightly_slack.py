@@ -63,7 +63,7 @@ class EppNightlySlackProvider(CaliperSlackProvider):
         results = report.get("results") or []
         keys = results[0]["current_value"]["comparison_keys"] if results else {}
         digest = keys.get("epp_image_digest") or config.project.get_config(
-            "nightly.requested_epp_digest", None, warn=False, print=False
+            "runtime.requested_epp_digest", None, warn=False, print=False
         )
         if digest:
             lines.append(f"*EPP digest:* `{digest}`")

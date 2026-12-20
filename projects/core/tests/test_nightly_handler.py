@@ -1,48 +1,111 @@
 """Tests for nightly Fournos job setup."""
 
 import json
+import pathlib
+
+import pytest
+import yaml
 
 import projects.core.nightly.handler as nightly_handler
-from projects.core.nightly.handler import _get_forge_job_env
+from projects.core.nightly.handler import _get_fjob_env
+
+BASE_CONFIG = pathlib.Path(nightly_handler.__file__).parent / "base_config.yaml"
 
 
-def test_explicit_sha_takes_precedence(monkeypatch):
+def _job_env(env_cfg):
+    return _get_fjob_env(env_cfg)
+
+
+def test_first_configured_value_wins(monkeypatch):
     monkeypatch.setenv("PULL_PULL_SHA", "parent-sha")
     monkeypatch.setenv("PULL_NUMBER", "123")
 
-    assert _get_forge_job_env("configured-sha", 456) == {"PULL_PULL_SHA": "configured-sha"}
+    assert _job_env({"PULL_PULL_SHA": "configured-sha", "PULL_NUMBER": 456}) == {
+        "PULL_PULL_SHA": "configured-sha"
+    }
 
 
-def test_explicit_pr_number_takes_precedence_over_parent_sha(monkeypatch):
+def test_configured_value_beats_inherited_earlier_key(monkeypatch):
+    """A configured value wins even when an earlier-listed key is inherited."""
     monkeypatch.setenv("PULL_PULL_SHA", "parent-sha")
 
-    assert _get_forge_job_env(None, 456) == {"PULL_NUMBER": "456"}
+    assert _job_env({"PULL_PULL_SHA": None, "PULL_NUMBER": 456}) == {"PULL_NUMBER": "456"}
 
 
-def test_inherits_parent_resolved_sha(monkeypatch):
+def test_inherits_parent_value_of_the_first_listed_key(monkeypatch):
     monkeypatch.setenv("PULL_PULL_SHA", "parent-sha")
     monkeypatch.setenv("PULL_NUMBER", "123")
 
-    assert _get_forge_job_env(None, None) == {"PULL_PULL_SHA": "parent-sha"}
+    assert _job_env({"PULL_PULL_SHA": None, "PULL_NUMBER": None}) == {"PULL_PULL_SHA": "parent-sha"}
 
 
-def test_inherits_parent_pr_number_if_sha_is_unavailable(monkeypatch):
+def test_inherits_parent_value_of_a_later_key(monkeypatch):
     monkeypatch.delenv("PULL_PULL_SHA", raising=False)
     monkeypatch.setenv("PULL_NUMBER", "123")
 
-    assert _get_forge_job_env(None, None) == {"PULL_NUMBER": "123"}
+    assert _job_env({"PULL_PULL_SHA": None, "PULL_NUMBER": None}) == {"PULL_NUMBER": "123"}
 
 
-def test_uses_image_commit_when_no_ref_is_configured_or_inherited(monkeypatch):
+def test_no_env_when_nothing_is_configured_or_inherited(monkeypatch):
     monkeypatch.delenv("PULL_PULL_SHA", raising=False)
     monkeypatch.delenv("PULL_NUMBER", raising=False)
 
-    assert _get_forge_job_env(None, None) == {}
+    assert _job_env({"PULL_PULL_SHA": None, "PULL_NUMBER": None}) == {}
+
+
+def test_env_keys_are_generic(monkeypatch):
+    """Any env key works: the list carries no sha/number semantics."""
+    monkeypatch.setenv("CUSTOM_SHA", "parent-sha")
+    monkeypatch.delenv("CUSTOM_NUMBER", raising=False)
+
+    assert _job_env({"CUSTOM_NUMBER": 456, "CUSTOM_SHA": None}) == {"CUSTOM_NUMBER": "456"}
+    assert _job_env({"CUSTOM_NUMBER": None, "CUSTOM_SHA": None}) == {"CUSTOM_SHA": "parent-sha"}
+
+
+@pytest.mark.parametrize(
+    "env_cfg",
+    [
+        {},
+        None,
+        "PULL_PULL_SHA",
+        {"": None},
+        {"  ": None},
+        {"PULL_PULL_SHA": True},
+        {"PULL_PULL_SHA": {"value": "abc"}},
+        {"PULL_PULL_SHA": ["abc"]},
+    ],
+)
+def test_invalid_fjob_env_is_rejected(env_cfg):
+    with pytest.raises(ValueError, match="nightly.fjob.env"):
+        _job_env(env_cfg)
+
+
+def test_base_config_defines_the_nightly_schema():
+    """The handler fetches these keys: the defaults file must always provide them,
+    and the section schema must stay closed."""
+    from projects.core.library.config import EXTRA_KEYS_ALLOWED_KEY
+
+    base = yaml.safe_load(BASE_CONFIG.read_text())
+
+    assert base.pop(EXTRA_KEYS_ALLOWED_KEY) is False, "the nightly section schema must be closed"
+    # every key the project chunks may set must be declared here — exactly these
+    assert set(base) == {"source", "sources", "forge", "fjob"}
+    assert set(base["forge"]) == {"args", "configOverrides", "version_key"}
+    assert set(base["fjob"]) == {"cluster", "pipeline", "owner", "env"}
+    for key in ("source", "sources"):
+        assert base[key] is None, key
+    for key in ("args", "configOverrides", "version_key"):
+        assert base["forge"][key] is None, key
+    assert base["fjob"]["cluster"] is None
+    assert base["fjob"]["env"] == {"PULL_PULL_SHA": None, "PULL_NUMBER": None}
+    # non-null defaults: any non-empty string is a valid value
+    assert isinstance(base["fjob"]["pipeline"], str) and base["fjob"]["pipeline"]
+    assert isinstance(base["fjob"]["owner"], str) and base["fjob"]["owner"]
 
 
 def test_nightly_status_parameters_include_child_mlflow_parent_url(monkeypatch, tmp_path):
     monkeypatch.setattr(nightly_handler.env, "ARTIFACT_DIR", tmp_path)
-    (tmp_path / "result.txt").write_text("SUCCESS")
+    (tmp_path / "nightly_outcome.txt").write_text("success")
 
     nightly_handler._create_test_metadata(
         "0123456789abcdef",
@@ -53,8 +116,15 @@ def test_nightly_status_parameters_include_child_mlflow_parent_url(monkeypatch, 
         },
     )
 
-    parameters = json.loads((tmp_path / "parameters.json").read_text())
+    metadata_dirs = list(tmp_path.glob("*__nightly_metadata"))
+    assert len(metadata_dirs) == 1
+    parameters = json.loads((metadata_dirs[0] / "parameters.json").read_text())
+    metadata = yaml.safe_load((metadata_dirs[0] / "__caliper_test_metadata__.yaml").read_text())
     assert parameters["outcome"] == "success"
+    assert metadata["completion"] == {
+        "success": True,
+        "message": "The nightly child job completed successfully.",
+    }
     assert parameters["mcp_gateway_version"] == "0123456789abcdef"
     assert (
         parameters["child_mlflow_run_url"]

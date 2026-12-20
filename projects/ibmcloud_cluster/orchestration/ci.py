@@ -2,7 +2,6 @@
 """Ephemeral IBM Cloud cluster lifecycle, without a workload test phase."""
 
 import json
-import logging
 import os
 import shutil
 from pathlib import Path
@@ -24,8 +23,6 @@ from projects.core.library.export import (
 from projects.ibmcloud_cluster.toolbox.create.main import run as create_ibmcloud
 from projects.ibmcloud_cluster.toolbox.destroy.main import run as destroy_ibmcloud
 from projects.ibmcloud_cluster.toolbox.public import ClusterConfig, validate_vault_directory
-
-logger = logging.getLogger(__name__)
 
 IBM_CLOUD_VAULT = "ibmcloud-ipi"
 PIPELINE = "forge-cloud-cluster"
@@ -107,17 +104,12 @@ def destroy_cloud_cluster(state: Path) -> dict:
             validate_vault_directory(vault_dir, for_create=False)
         return destroy_ibmcloud(state_dir=str(state), vault_dir=vault_dir)
     except Exception:
-        try:
-            ci_lib.add_notification_file(
-                "ibmcloud-cleanup-failed",
-                "IBM Cloud cleanup failed. Retain the job, PipelineRun, and private PVC "
-                "state until cleanup is completed. The create toolbox saves the "
-                "resource-group name when installer metadata is available.",
-            )
-        except OSError:
-            logger.warning(
-                "Unable to write cleanup notification; preserving the original teardown error"
-            )
+        ci_lib.add_notification_file(
+            "ibmcloud-cleanup-failed",
+            "IBM Cloud cleanup failed. Retain the job, PipelineRun, and private PVC "
+            "state until cleanup is completed. The create toolbox saves the "
+            "resource-group name when installer metadata is available.",
+        )
         raise
 
 

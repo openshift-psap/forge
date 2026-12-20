@@ -10,12 +10,12 @@
 
 Provides two subcommands:
 
-``extract``
+``download``
     Read vault-entry-labelled Secrets from the cluster and write them
     as a plain-text YAML file (suitable for importing into a vault
     manager).
 
-``sync``
+``upload``
     Read a YAML file and create/update Kubernetes Opaque Secrets,
     deleting any managed secrets not present in the file.
 
@@ -37,17 +37,17 @@ Optional environment variables
 
 Examples
 --------
-Extract current cluster secrets to a file::
+Download current cluster secrets to a file::
 
-    python hacks/sync_yaml_secrets.py extract -o secrets.yaml
+    python hacks/sync_yaml_secrets.py download -o secrets.yaml
 
-Sync a YAML file to the cluster::
+Upload a YAML file to the cluster::
 
-    python hacks/sync_yaml_secrets.py sync secrets.yaml
+    python hacks/sync_yaml_secrets.py upload secrets.yaml
 
 Preview without touching the cluster::
 
-    python hacks/sync_yaml_secrets.py sync secrets.yaml --dry-run
+    python hacks/sync_yaml_secrets.py upload secrets.yaml --dry-run
 """
 
 from __future__ import annotations
@@ -181,11 +181,11 @@ def _entry_name_from_secret(secret_name: str) -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# extract subcommand
+# download subcommand
 # ---------------------------------------------------------------------------
 
 
-def extract(
+def download(
     *,
     namespace: str,
     output: str | None,
@@ -353,11 +353,11 @@ def diff(
 
 
 # ---------------------------------------------------------------------------
-# sync subcommand
+# upload subcommand
 # ---------------------------------------------------------------------------
 
 
-def sync(
+def upload(
     *,
     yaml_file: str,
     namespace: str,
@@ -504,12 +504,12 @@ def main(argv: list[str] | None = None) -> int:
 
     sub = parser.add_subparsers(dest="command", required=True)
 
-    # -- extract --
-    p_extract = sub.add_parser(
-        "extract",
-        help="Extract cluster secrets to a YAML file.",
+    # -- download --
+    p_download = sub.add_parser(
+        "download",
+        help="Download cluster secrets to a YAML file.",
     )
-    p_extract.add_argument(
+    p_download.add_argument(
         "-o",
         "--output",
         default=DEFAULT_YAML_FILE,
@@ -528,23 +528,23 @@ def main(argv: list[str] | None = None) -> int:
         help=f"Path to the YAML secrets file (default: {DEFAULT_YAML_FILE}).",
     )
 
-    # -- sync --
-    p_sync = sub.add_parser(
-        "sync",
-        help="Sync a YAML file to the cluster.",
+    # -- upload --
+    p_upload = sub.add_parser(
+        "upload",
+        help="Upload a YAML file to the cluster.",
     )
-    p_sync.add_argument(
+    p_upload.add_argument(
         "yaml_file",
         nargs="?",
         default=DEFAULT_YAML_FILE,
         help=f"Path to the YAML secrets file (default: {DEFAULT_YAML_FILE}).",
     )
-    p_sync.add_argument(
+    p_upload.add_argument(
         "--dry-run",
         action="store_true",
         help="Show what would be created/updated/deleted without touching the cluster.",
     )
-    p_sync.add_argument(
+    p_upload.add_argument(
         "--allow-delete",
         action="store_true",
         help="Delete managed secrets not present in the YAML file without prompting.",
@@ -559,8 +559,8 @@ def main(argv: list[str] | None = None) -> int:
     logging.getLogger("kubernetes").setLevel(logging.WARNING)
     logging.getLogger("urllib3").setLevel(logging.WARNING)
 
-    if args.command == "extract":
-        return extract(
+    if args.command == "download":
+        return download(
             namespace=args.namespace,
             output=args.output,
         )
@@ -571,8 +571,8 @@ def main(argv: list[str] | None = None) -> int:
             namespace=args.namespace,
         )
 
-    if args.command == "sync":
-        return sync(
+    if args.command == "upload":
+        return upload(
             yaml_file=args.yaml_file,
             namespace=args.namespace,
             dry_run=args.dry_run,

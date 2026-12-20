@@ -436,7 +436,7 @@ def capture_pod_information(args, ctx):
     # Get pod status and save to status destination
     shell.run(
         f"oc get pods -l {label_selector} -n {args.namespace}",
-        stdout_dest=args.status_dest / "tasks.status",
+        stdout_dest=args.status_dest / "tasks.status.txt",
         check=False,
     )
 

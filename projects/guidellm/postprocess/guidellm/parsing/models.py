@@ -17,6 +17,12 @@ class GuideLLMBenchmark:
 
     # Request metrics
     request_rate: float = 0.0
+    request_rate_max: float = 0.0  # Per-update rate peak (see GuideLLM tps semantics)
+    request_rate_p10: float = 0.0
+    request_rate_p25: float = 0.0
+    request_rate_p50: float = 0.0
+    request_rate_p75: float = 0.0
+    request_rate_p90: float = 0.0
     request_concurrency: float = 0.0  # Effective concurrency achieved
     intended_concurrency: int = 0  # Input/target concurrency
     successful_requests: int = 0  # Exact count from the report request totals
@@ -29,6 +35,7 @@ class GuideLLMBenchmark:
 
     # Latency metrics (in seconds)
     request_latency_median: float = 0.0
+    request_latency_max: float = 0.0
     request_latency_p95: float = 0.0
     request_latency_p10: float = 0.0
     request_latency_p25: float = 0.0
@@ -36,6 +43,7 @@ class GuideLLMBenchmark:
     request_latency_p75: float = 0.0
     request_latency_p90: float = 0.0
     ttft_median: float = 0.0  # Time to First Token
+    ttft_max: float = 0.0
     ttft_p95: float = 0.0
     itl_median: float = 0.0  # Inter Token Latency
     itl_p95: float = 0.0
@@ -65,6 +73,7 @@ class GuideLLMBenchmark:
     output_tokens_per_second: float = 0.0
 
     # Output token percentiles
+    output_tokens_per_second_max: float = 0.0
     output_tokens_per_second_p10: float = 0.0
     output_tokens_per_second_p25: float = 0.0
     output_tokens_per_second_p50: float = 0.0
