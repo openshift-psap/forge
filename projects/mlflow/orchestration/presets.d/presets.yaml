@@ -23,8 +23,8 @@ upstream:
   caliper.export.backend.mlflow.config.experiment: forge-mlflow-trace-reply-upstream
   caliper.export.backend.mlflow.config.run_naming.prefix: forge-mlflow-upstream
 
-# Nightly keeps the existing 1–16 agent coverage, independent of the larger
-# workload presets below.
+# Midstream nightly keeps the 1–16 agent coverage. Upstream nightly uses the
+# higher-load sweep selected by its source-specific preset below.
 nightly-matrix:
   test.matrix_benchmarking.dimensions:
     test.agents: [1, 2, 4, 8, 16]
@@ -35,6 +35,9 @@ nightly-matrix-midstream:
 
 nightly-matrix-upstream:
   extends: [upstream, nightly-matrix]
+  test.matrix_benchmarking.dimensions:
+    test.agents: [64, 128, 256, 512, 1024, 2048]
+    platform.replicas: [1]
 
 # A single-agent smoke-sized workload for either source.
 one-agent-midstream:

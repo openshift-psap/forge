@@ -133,4 +133,15 @@ def test_workload_presets_extend_each_source_with_requested_agent_counts():
     assert nightly["test.matrix_benchmarking.dimensions"]["test.agents"] == [1, 2, 4, 8, 16]
     assert presets["nightly-matrix-midstream"]["extends"] == ["midstream", "nightly-matrix"]
     assert presets["nightly-matrix-upstream"]["extends"] == ["upstream", "nightly-matrix"]
+    resolved = Config(ORCHESTRATION / "config.yaml")
+    resolved.config["presets"] = presets
+    assert resolved.resolve_preset("nightly-matrix-midstream")[
+        "test.matrix_benchmarking.dimensions"
+    ]["test.agents"] == [1, 2, 4, 8, 16]
+    assert resolved.resolve_preset("nightly-matrix-upstream")[
+        "test.matrix_benchmarking.dimensions"
+    ] == {
+        "test.agents": [64, 128, 256, 512, 1024, 2048],
+        "platform.replicas": [1],
+    }
     assert not {"standalone", "nightly", "midstream-nightly", "upstream-nightly"} & set(presets)
