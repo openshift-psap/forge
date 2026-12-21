@@ -1,0 +1,22 @@
+# Default `agentic_review` configuration section, owned by the agentic review
+# module (projects/core/agentic_review).
+#
+# Projects load it with a `config.d/agentic_review.yaml` chunk that only holds
+# `__defaults: projects/core/agentic_review/defaults.yaml` plus their own
+# overrides — typically just the `enabled` flag. The agent review is opt-in
+# per project: nothing runs while `enabled` is false.
+__extra_keys_allowed: false
+
+enabled: false
+model:
+  model_key: default
+  vault:
+    name: psap-models-corp-rh
+    content: agent-models.yaml
+  # The token budget of the analysis responses. The gateway accepts up to
+  # 1048576: this is a cost guard, not a model limit.
+  max_tokens: 16384
+failure_review:
+  enabled: true
+config_review:
+  enabled: true

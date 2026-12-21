@@ -54,6 +54,7 @@ def resolve_hardware_request(hardware_spec: dict) -> dict:
 @click.group()
 @click.pass_context
 @ci_lib.safe_ci_function
+@agent_review_on_failure
 def main(ctx):
     """RHAIIS Project CI Operations for FORGE."""
     ctx.ensure_object(types.SimpleNamespace)

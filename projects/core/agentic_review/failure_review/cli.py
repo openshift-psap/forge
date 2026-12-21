@@ -31,17 +31,11 @@ def _resolve_vault_settings(model_key, vault_name, vault_content):
 
     if config.project is not None:
         if model_key is None:
-            model_key = config.project.get_config(
-                "agentic_review.model_key", None, print=False, warn=False
-            )
+            model_key = config.project.get_config("agentic_review.model.model_key", None)
         if vault_name is None:
-            vault_name = config.project.get_config(
-                "agentic_review.vault_name", None, print=False, warn=False
-            )
+            vault_name = config.project.get_config("agentic_review.model.vault.name", None)
         if vault_content is None:
-            vault_content = config.project.get_config(
-                "agentic_review.vault_content", None, print=False, warn=False
-            )
+            vault_content = config.project.get_config("agentic_review.model.vault.content", None)
 
     return (
         model_key or DEFAULT_MODEL_KEY,

@@ -79,6 +79,7 @@ def _signal_callback(sig, frame, log_file):
 @click.option("--preset", multiple=True, help="Set preset configuration before starting")
 @click.pass_context
 @ci_lib.safe_ci_function
+@agent_review_on_failure
 def main(ctx, preset):
     """AG Praxis testing project CI operations for FORGE."""
     ctx.ensure_object(types.SimpleNamespace)
@@ -133,6 +134,7 @@ def preflight(ctx) -> int:
 @main.command()
 @click.pass_context
 @ci_lib.safe_ci_entrypoint
+@agent_review_on_failure
 def test(ctx):
     """Test phase - Execute the main testing logic."""
 
