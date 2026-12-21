@@ -292,3 +292,122 @@ def test_child_job_notification_reports_name_and_mlflow_link(monkeypatch, tmp_pa
     # the plain-text notification is still written first, with its own summary
     plain = [n for n in notifications if not n[2].get("markdown")]
     assert [n[0] for n in plain] == ["nightly-triggered"]
+
+
+def _fake_notifications(monkeypatch):
+    notifications = []
+
+    def fake_add_notification_file(name, message, **kwargs):
+        notifications.append((name, message, kwargs))
+
+    monkeypatch.setattr(nightly_handler.ci_lib, "add_notification_file", fake_add_notification_file)
+    return notifications
+
+
+class _LinkVerifier:
+    """Verifier stub resolving a fixed child run URL."""
+
+    def get_job_run_metadata(self, job_name):
+        return {"run_url": f"https://mlflow.example/#/experiments/17/runs/{job_name}"}
+
+
+def test_child_pipeline_failure_reports_test_failure(monkeypatch):
+    """A child pipeline failure is the test verdict: the exit category is
+    test_failure, not the generic internal_error. The reported error stays
+    short — the FournosJob-level details are not carried in the message."""
+    from projects.core.library.ci import ExitCategory
+    from projects.fournos_launcher.toolbox.submit_and_wait.main import FournosJobFailureError
+
+    _fake_notifications(monkeypatch)
+
+    job_error = FournosJobFailureError(
+        "forge-ag-praxis-20261221-191919", "Tasks Completed: 6 (Failed: 1)", "psap-automation"
+    )
+    error = nightly_handler._child_job_failed(_LinkVerifier(), job_error)
+
+    assert error.category == ExitCategory.TEST_FAILURE
+    assert str(error) == (
+        "The nightly child job failed "
+        "(child run: https://mlflow.example/#/experiments/17/runs/forge-ag-praxis-20261221-191919)"
+    )
+    assert "Tasks Completed" not in str(error)
+
+
+def test_child_failure_notification_links_child_run(monkeypatch):
+    """The failure notification is markdown and carries the child MLflow link."""
+    from projects.fournos_launcher.toolbox.submit_and_wait.main import FournosJobFailureError
+
+    notifications = _fake_notifications(monkeypatch)
+
+    job_error = FournosJobFailureError(
+        "forge-ag-praxis-20261221-191919", "Tasks Completed: 6 (Failed: 1)", "psap-automation"
+    )
+    error = nightly_handler._child_job_failed(_LinkVerifier(), job_error)
+
+    name, message, kwargs = notifications[-1]
+    assert name == "nightly-child-failed"
+    assert kwargs.get("markdown")
+    assert "forge-ag-praxis-20261221-191919" in message
+    assert "https://mlflow.example/#/experiments/17/runs/forge-ag-praxis-20261221-191919" in message
+    # the exit reason also carries the link, so it reaches exit_status.yaml
+    assert "https://mlflow.example/#/experiments/17/runs/forge-ag-praxis-20261221-191919" in str(
+        error
+    )
+
+
+def test_child_failure_notification_without_run_url(monkeypatch):
+    """When the child MLflow run cannot be resolved, a plain-text notification
+    still reports the failure, and the job name is the only pointer left."""
+    from projects.fournos_launcher.toolbox.submit_and_wait.main import FournosJobFailureError
+
+    notifications = _fake_notifications(monkeypatch)
+
+    class _NoLinkVerifier:
+        pass
+
+    job_error = FournosJobFailureError(
+        "forge-ag-praxis-20261221-191919", "Tasks Completed: 6 (Failed: 1)", "psap-automation"
+    )
+    error = nightly_handler._child_job_failed(_NoLinkVerifier(), job_error)
+
+    name, message, kwargs = notifications[-1]
+    assert name == "nightly-child-failed"
+    assert not kwargs.get("markdown")
+    assert message == "The child job `forge-ag-praxis-20261221-191919` failed."
+    assert str(error) == "The nightly child job `forge-ag-praxis-20261221-191919` failed."
+
+
+@pytest.mark.parametrize("error_type", ["resolve", "not_found", "shutdown"])
+def test_child_early_failures_report_infra_failure(monkeypatch, error_type):
+    """Failures before the child produced a test verdict (resolver, missing
+    job, shutdown) are infra failures."""
+    from projects.core.library.ci import ExitCategory
+    from projects.fournos_launcher.toolbox.submit_and_wait.main import FournosJobFailureError
+
+    _fake_notifications(monkeypatch)
+
+    job_error = FournosJobFailureError(
+        "forge-ag-praxis-20261221-191919", "early failure", "psap-automation", error_type
+    )
+    error = nightly_handler._child_job_failed(_LinkVerifier(), job_error)
+
+    assert error.category == ExitCategory.INFRA_FAILURE
+
+
+def test_child_run_url_resolution_failure_stays_visible(monkeypatch):
+    """A broken verifier does not mask the job failure: the URL resolution
+    error is swallowed but the failure is still reported."""
+    from projects.fournos_launcher.toolbox.submit_and_wait.main import FournosJobFailureError
+
+    notifications = _fake_notifications(monkeypatch)
+
+    class _BrokenVerifier:
+        def get_job_run_metadata(self, job_name):
+            raise RuntimeError("mlflow down")
+
+    job_error = FournosJobFailureError("job", "Tasks Completed: 6 (Failed: 1)", "ns")
+    error = nightly_handler._child_job_failed(_BrokenVerifier(), job_error)
+
+    assert str(error) == "The nightly child job `job` failed."
+    name, message, kwargs = notifications[-1]
+    assert not kwargs.get("markdown")

@@ -15,6 +15,7 @@ import logging
 import os
 
 from projects.caliper.engine.kpi.dataclasses import CompletionData
+from projects.core.dsl.runtime import TaskExecutionError
 from projects.core.library import ci as ci_lib
 from projects.core.library import config, env
 from projects.core.library.config import requires
@@ -173,6 +174,72 @@ def _notify_child_job(child_run_metadata: dict[str, str]) -> None:
     ci_lib.add_notification_file("nightly-triggered", message, markdown=True)
 
 
+def _child_job_failed(verifier, job_error) -> ci_lib.CIError:
+    """Build the CIError reporting a failed child FournosJob.
+
+    A failed child job is the test verdict, not a nightly-internal error:
+    the exit category distinguishes a pipeline failure (``test_failure``)
+    from the child never producing a verdict (``infra_failure``), instead of
+    the generic ``internal_error`` the uncaught error would get.
+
+    The reported error stays short — the child job failed, with a link to its
+    MLflow run when one can be resolved. The FournosJob-level details (task
+    counts, shutdown message) stay in the task logs and FAILURE.txt through
+    the exception chain; the child run itself holds the failure cause.
+    """
+    category = (
+        ci_lib.ExitCategory.TEST_FAILURE
+        if job_error.error_type == "failure"
+        else ci_lib.ExitCategory.INFRA_FAILURE
+    )
+
+    logger.warning(
+        "Child FournosJob %s failed (%s): %s",
+        job_error.job_name,
+        job_error.error_type,
+        job_error.failure_message,
+    )
+
+    run_url = _child_run_url(verifier, job_error.job_name)
+
+    if run_url:
+        ci_lib.add_notification_file(
+            "nightly-child-failed",
+            f"The child job [`{job_error.job_name}`]({run_url}) failed.",
+            markdown=True,
+        )
+        message = f"The nightly child job failed (child run: {run_url})"
+    else:
+        ci_lib.add_notification_file(
+            "nightly-child-failed",
+            f"The child job `{job_error.job_name}` failed.",
+        )
+        message = f"The nightly child job `{job_error.job_name}` failed."
+
+    return ci_lib.CIError(message, category)
+
+
+def _child_run_url(verifier, job_name: str) -> str | None:
+    """Resolve the MLflow run URL of a child job, best-effort.
+
+    The URL enriches the failure notification; a resolution failure must not
+    mask the job failure itself, but is logged to stay visible.
+    """
+    get_job_run_metadata = getattr(verifier, "get_job_run_metadata", None)
+    if not callable(get_job_run_metadata):
+        return None
+
+    try:
+        return (get_job_run_metadata(job_name) or {}).get("run_url")
+    except Exception:
+        logger.warning(
+            "Could not resolve the MLflow run of the failed child job %s",
+            job_name,
+            exc_info=True,
+        )
+        return None
+
+
 @requires(
     cluster="nightly.fjob.cluster",
     pipeline="nightly.fjob.pipeline",
@@ -183,7 +250,12 @@ def _create_fournos_job(
     project: str, image: ResolvedImage, verifier_cfg: dict, verifier, _cfg
 ) -> dict[str, str] | None:
     """Create a FournosJob for the full test run using the fournos_launcher toolbox."""
-    from projects.fournos_launcher.toolbox.submit_and_wait.main import run as submit_and_wait
+    from projects.fournos_launcher.toolbox.submit_and_wait.main import (
+        FournosJobFailureError,
+    )
+    from projects.fournos_launcher.toolbox.submit_and_wait.main import (
+        run as submit_and_wait,
+    )
 
     namespace = os.environ.get("FOURNOS_WORKLOAD_NAMESPACE", "fournos-workloads")
 
@@ -222,21 +294,38 @@ def _create_fournos_job(
         _cfg.pipeline,
     )
 
-    job_context = submit_and_wait(
-        project,
-        cluster_name=_cfg.cluster,
-        clusterless=_cfg.cluster is None,
-        args=args_list,
-        variables_overrides=overrides,
-        namespace=namespace,
-        owner=_cfg.owner,
-        display_name=f"nightly {project} {version}",
-        pipeline_name=_cfg.pipeline,
-        env=job_env,
-        exclusive=_cfg.cluster is not None,
-        capture_pod_logs=_cfg.capture_pod_logs,
-        wait=True,
-    )
+    try:
+        job_context = submit_and_wait(
+            project,
+            cluster_name=_cfg.cluster,
+            clusterless=_cfg.cluster is None,
+            args=args_list,
+            variables_overrides=overrides,
+            namespace=namespace,
+            owner=_cfg.owner,
+            display_name=f"nightly {project} {version}",
+            pipeline_name=_cfg.pipeline,
+            env=job_env,
+            exclusive=_cfg.cluster is not None,
+            capture_pod_logs=_cfg.capture_pod_logs,
+            wait=True,
+        )
+    except (TaskExecutionError, ExceptionGroup) as exc:
+        # submit_and_wait raises a single TaskExecutionError, or an
+        # ExceptionGroup of them when @always tasks also failed.
+        errors = exc.exceptions if isinstance(exc, ExceptionGroup) else [exc]
+        job_error = next(
+            (
+                error.__cause__
+                for error in errors
+                if isinstance(error, TaskExecutionError)
+                and isinstance(error.__cause__, FournosJobFailureError)
+            ),
+            None,
+        )
+        if job_error is None:
+            raise
+        raise _child_job_failed(verifier, job_error) from exc
 
     job_name = getattr(job_context, "final_job_name", None)
     get_job_run_metadata = getattr(verifier, "get_job_run_metadata", None)
@@ -335,6 +424,11 @@ def run() -> str:
 
         try:
             child_mlflow_run_metadata = _confirm_nightly(project, image, source_name, verifier_cfg)
+        except ci_lib.CIError:
+            # Already reported with a dedicated notification file and exit
+            # category (e.g. the child job failed).
+            (env.ARTIFACT_DIR / NIGHTLY_OUTCOME_FILE).write_text("error")
+            raise
         except Exception as exc:
             logger.exception("confirm-nightly failed")
             (env.ARTIFACT_DIR / NIGHTLY_OUTCOME_FILE).write_text("error")
