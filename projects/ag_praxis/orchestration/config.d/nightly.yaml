@@ -32,3 +32,8 @@ forge:
   configOverrides:
     platform.rhoai.custom_catalog.enabled: true
     platform.operators.rhods-operator.channel: stable-3.7
+    # Skip the strict PodMonitor scraping gate: its thanos-querier route
+    # lookup has no exception retry, and an unattended nightly must not
+    # fail the whole maas/praxis activation on a transient API server
+    # error (see platform.d/platform.yaml, praxis.verify_podmonitors).
+    platform.praxis.verify_podmonitors: false

@@ -472,6 +472,7 @@ def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
             payload_processing_config=praxis_cfg.get("payload_processing"),
             extproc_max_requests=praxis_cfg.get("extproc_max_requests"),
             auth_timeout=praxis_cfg.get("auth_timeout"),
+            verify_podmonitors=praxis_cfg.get("verify_podmonitors", True),
         )
     elif ep_name == "maas/ipp":
         logger.info("Deactivating praxis for endpoint %s", ep_name)
