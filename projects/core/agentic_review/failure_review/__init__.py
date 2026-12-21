@@ -111,10 +111,10 @@ def _is_agentic_dependencies_available():
 @config.requires(
     agentic_enabled="agentic_review.enabled",
     failure_review_enabled="agentic_review.failure_review.enabled",
-    model_key="agentic_review.model_key",
-    vault_name="agentic_review.vault_name",
-    vault_content="agentic_review.vault_content",
-    max_tokens="agentic_review.max_tokens",
+    model_key="agentic_review.model.model_key",
+    vault_name="agentic_review.model.vault.name",
+    vault_content="agentic_review.model.vault.content",
+    max_tokens="agentic_review.model.max_tokens",
 )
 def _get_agentic_config(_cfg):
     """Get agentic configuration using @config.requires decorator"""

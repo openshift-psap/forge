@@ -8,12 +8,14 @@
 __extra_keys_allowed: false
 
 enabled: false
-model_key: default
-vault_name: psap-models-corp-rh
-vault_content: agent-models.yaml
-# The token budget of the analysis responses. The gateway accepts up to
-# 1048576: this is a cost guard, not a model limit.
-max_tokens: 16384
+model:
+  model_key: default
+  vault:
+    name: psap-models-corp-rh
+    content: agent-models.yaml
+  # The token budget of the analysis responses. The gateway accepts up to
+  # 1048576: this is a cost guard, not a model limit.
+  max_tokens: 16384
 failure_review:
   enabled: true
 config_review:

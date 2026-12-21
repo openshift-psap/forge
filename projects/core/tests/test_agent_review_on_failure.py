@@ -366,7 +366,7 @@ def test_prepare_agent_llm_initializes_vault_on_demand(monkeypatch):
 
 def test_create_llm_client_max_tokens():
     """The max_tokens budget takes, in order: the explicit argument (the
-    project's agentic_review.max_tokens), the vault model config, then a
+    project's agentic_review.model.max_tokens), the vault model config, then a
     conservative default — 4096 silently truncated model outputs to nothing
     on large prompts."""
     pytest.importorskip("langchain_openai")
@@ -382,7 +382,7 @@ def test_create_llm_client_max_tokens():
 
 
 def test_prepare_agent_llm_threads_max_tokens(monkeypatch):
-    """The project's agentic_review.max_tokens reaches the LLM client."""
+    """The project's agentic_review.model.max_tokens reaches the LLM client."""
     monkeypatch.setattr(failure_review, "AGENTS_HARD_DISABLED", False)
     monkeypatch.setattr(failure_review, "_is_agentic_dependencies_available", lambda: True)
     monkeypatch.setattr(failure_review, "config", SimpleNamespace(project="not-none"))

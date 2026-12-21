@@ -436,10 +436,10 @@ def process_test_review(
             try:
                 from projects.core.library import config as config_lib
 
-                vault_name = config_lib.project.get_config("agentic_review.vault_name")
-                vault_content = config_lib.project.get_config("agentic_review.vault_content")
-                model_key = config_lib.project.get_config("agentic_review.model_key")
-                max_tokens = config_lib.project.get_config("agentic_review.max_tokens")
+                vault_name = config_lib.project.get_config("agentic_review.model.vault.name")
+                vault_content = config_lib.project.get_config("agentic_review.model.vault.content")
+                model_key = config_lib.project.get_config("agentic_review.model.model_key")
+                max_tokens = config_lib.project.get_config("agentic_review.model.max_tokens")
 
                 # Ensure vault is initialized before trying to load model config
                 _ensure_vault_initialized(vault_name, vault_content)

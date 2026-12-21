@@ -39,6 +39,12 @@ Addresses the code review findings on the prognosis change (PR #579).
   applying presets (raised by the config for an unknown preset), restoring the
   logged failure path instead of a raw traceback.
 
+### Configuration
+- The model settings moved under `agentic_review.model`: `model.model_key`,
+  `model.vault.name`, `model.vault.content`, and `model.max_tokens`
+  (previously the flat `agentic_review.model_key`, `vault_name`,
+  `vault_content`, and `max_tokens`).
+
 ## 2026-12-18 - Failure Prognosis: Permanent vs Flake Classification
 
 ### New Features
