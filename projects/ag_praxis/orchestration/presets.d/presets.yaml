@@ -49,15 +49,8 @@ no_prom:
 # Parent run of the `nightly` pipeline: resolves the latest RHOAI 3.7 nightly
 # catalog digest and conditionally triggers the full-pipeline child job. The
 # status run exports to its own MLflow experiment so it does not pollute the
-# child test results in nightly-rhoai-ag-praxis.
+# child test results in nightly-rhoai-ag-praxis. The `nightly-force` preset
+# (shipped by the core module, projects/core/nightly/presets.yaml) stacks on
+# it for forced reruns.
 nightly-status:
   caliper.export.backend.mlflow.config.experiment: nightly-ag-praxis-status
-
-# Ignore the verifier verdict and (re)trigger the nightly child job even when
-# the resolved version was already tested. Stack it on nightly-status
-# (args: [nightly-status, nightly-force]) on the recurring FournosJob
-# template for the nights that need a forced rerun; the forced run is
-# recorded like a normal one, so the following nights resume the regular
-# version-gated behavior.
-nightly-force:
-  nightly.force: true
