@@ -150,8 +150,22 @@ def _confirm_nightly(
 
     result_msg = f"FournosJob completed for {project} version {image_version}"
     ci_lib.add_notification_file("nightly-triggered", result_msg)
+    if child_mlflow_run_metadata and child_mlflow_run_metadata.get("run_url"):
+        _notify_child_job(child_mlflow_run_metadata)
     (env.ARTIFACT_DIR / NIGHTLY_OUTCOME_FILE).write_text("success")
     return child_mlflow_run_metadata
+
+
+def _notify_child_job(child_run_metadata: dict[str, str]) -> None:
+    """Report the spawned child job (name + MLflow link) as a markdown notification.
+
+    The markdown twin overrides the plain-text ``nightly-triggered``
+    notification in the rendered GitHub notification.
+    """
+    job_name = child_run_metadata.get("fjob_name", "<unknown>")
+    run_url = child_run_metadata["run_url"]
+    message = f"Spawned the child job [`{job_name}`]({run_url})."
+    ci_lib.add_notification_file("nightly-triggered", message, markdown=True)
 
 
 @requires(
@@ -233,6 +247,7 @@ def _create_fournos_job(
 
     if run_metadata:
         logger.info("Resolved child MLflow parent run URL for Fournos job %s", job_name)
+        run_metadata["fjob_name"] = job_name
     return run_metadata
 
 

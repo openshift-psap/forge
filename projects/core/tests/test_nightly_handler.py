@@ -232,3 +232,57 @@ def test_new_version_triggers_without_force(monkeypatch, tmp_path):
 
     assert submitted
     assert (tmp_path / "nightly_outcome.txt").read_text() == "success"
+
+
+def test_child_job_notification_reports_name_and_mlflow_link(monkeypatch, tmp_path):
+    """The spawned child job is reported as a markdown notification carrying
+    its name and MLflow link, overriding the plain-text nightly-triggered one."""
+    from projects.core.nightly.base_receiver import ResolvedImage
+
+    class _FakeVerifier:
+        def __init__(self, cfg):
+            pass
+
+        def get_last_tested_version(self):
+            return "digest-old"
+
+    notifications = []
+
+    def fake_add_notification_file(name, message, **kwargs):
+        notifications.append((name, message, kwargs))
+
+    monkeypatch.setattr(nightly_handler, "_resolve_class", lambda path: _FakeVerifier)
+    monkeypatch.setattr(
+        nightly_handler,
+        "_create_fournos_job",
+        lambda *a, **k: {
+            "run_url": "https://mlflow.example/#/experiments/17/runs/child",
+            "test_experiment": "nightly-rhoai-ag-praxis",
+            "fjob_name": "forge-ag-praxis-20261221-000000",
+        },
+    )
+    monkeypatch.setattr(nightly_handler.env, "ARTIFACT_DIR", tmp_path)
+    monkeypatch.setattr(nightly_handler.ci_lib, "add_notification_file", fake_add_notification_file)
+
+    class _Cfg:
+        def get_config(self, key, *args, **kwargs):
+            assert key == "nightly.force", f"unexpected config fetch: {key}"
+            return False
+
+    monkeypatch.setattr(nightly_handler.config, "project", _Cfg())
+
+    nightly_handler._confirm_nightly(
+        "proj", ResolvedImage(version="digest-abc", overrides={}), "src", {"class": "fake"}
+    )
+
+    markdown_notifications = [n for n in notifications if n[2].get("markdown")]
+    assert len(markdown_notifications) == 1
+    name, message, _kwargs = markdown_notifications[0]
+
+    assert name == "nightly-triggered"
+    assert "forge-ag-praxis-20261221-000000" in message
+    assert "https://mlflow.example/#/experiments/17/runs/child" in message
+
+    # the plain-text notification is still written first, with its own summary
+    plain = [n for n in notifications if not n[2].get("markdown")]
+    assert [n[0] for n in plain] == ["nightly-triggered"]
