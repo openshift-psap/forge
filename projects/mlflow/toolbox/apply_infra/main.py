@@ -311,7 +311,7 @@ def apply_collector(args, ctx):
             "namespace": args.namespace,
             "applications": ctx.applications,
             "image": args.collector_image,
-            "storage_host": ctx.storage_host,
+            "hosts": sorted({ctx.storage_host, *ctx.mlflow_workers}),
             "trace_endpoint": ctx.backend.trace_endpoint,
             "auth_enabled": ctx.backend.auth_enabled,
             "tls_enabled": ctx.backend.metrics_tls,

@@ -40,19 +40,36 @@ def test_recorded_root_and_parent_order():
 
 
 def test_collector_counter_deltas():
-    first = metrics.parse_metrics(
-        "otelcol_exporter_sent_spans 3\notelcol_receiver_accepted_spans 3"
-    )
-    last = metrics.parse_metrics(
-        'otelcol_receiver_accepted_spans_total{receiver="otlp"} 13\n'
-        'otelcol_exporter_sent_spans{exporter="otlphttp"} 11\notelcol_exporter_queue_size 1'
-    )
-    first.update(time=1, pod="one", restarts=0)
-    last.update(time=6, pod="one", restarts=0)
+    def collector(accepted, sent, queue=0, restarts=0):
+        raw = (
+            f"otelcol_receiver_accepted_spans {accepted}\n"
+            f"otelcol_exporter_sent_spans {sent}\n"
+            f"otelcol_exporter_queue_size {queue}"
+        )
+        return {"metrics": metrics.parse_metrics(raw), "restarts": restarts}
+
+    first = {
+        "time": 1,
+        "collectors": {"one": collector(3, 3), "two": collector(5, 5)},
+    }
+    last = {
+        "time": 6,
+        "collectors": {"one": collector(13, 11, queue=1), "two": collector(9, 8)},
+    }
     point = metrics.delta(first, last)
-    assert (point["accepted"], point["sent"], point["queue"], point["seconds"]) == (10, 8, 1, 5)
+    assert (point["accepted"], point["sent"], point["queue"], point["seconds"]) == (14, 11, 1, 5)
+    assert point["collectors"] == 2
     with pytest.raises(RuntimeError, match="restarted"):
-        metrics.delta(first, dict(last, restarts=1))
+        metrics.delta(
+            first,
+            {
+                "time": 6,
+                "collectors": {
+                    "one": collector(13, 11, queue=1, restarts=1),
+                    "two": collector(9, 8),
+                },
+            },
+        )
     with pytest.raises(RuntimeError, match="reset"):
         metrics.delta(last, first)
 
@@ -74,16 +91,35 @@ def test_delivery_and_caliper(monkeypatch, tmp_path):
         }.items()
     }
     ctx = SimpleNamespace(k6=k6, expected=10, peak_queue=1)
-    point = dict(seconds=5, queue=1, accepted=10, sent=8, failed=0, refused=0, enqueue_failed=0)
+    point = dict(
+        seconds=5,
+        queue=1,
+        accepted=10,
+        sent=8,
+        failed=0,
+        refused=0,
+        enqueue_failed=0,
+        collectors=2,
+    )
     monkeypatch.setattr(main, "sample", lambda *_: point)
     assert main.finalize_metrics(args, ctx)[0] is False
     point.update(queue=0, failed=2)
-    with pytest.raises(RuntimeError, match="mismatch"):
-        main.finalize_metrics(args, ctx)
+    ctx.finalize_attempts = main.DRAIN_ATTEMPTS - 1
+    warnings = []
+    monkeypatch.setattr(
+        main.user_notification,
+        "warning",
+        lambda name, message: warnings.append((name, message)),
+    )
+    assert "Delivery warning" in main.finalize_metrics(args, ctx)
     path = directory / "metrics.json"
-    assert json.loads(path.read_text())["delivery_percent"] == 80
+    result = json.loads(path.read_text())
+    assert result["delivery_percent"] == 80
+    assert result["otel_undelivered_spans"] == 2
+    assert result["delivery_warning"] is True
+    assert warnings and warnings[0][0] == "replay-delivery"
     point.update(sent=10, failed=0)
-    main.finalize_metrics(args, ctx)
+    assert "Exported 10 spans" in main.finalize_metrics(args, ctx)
     plugin = ReplayPlugin()
     node = SimpleNamespace(
         artifact_paths=[path],
@@ -96,7 +132,9 @@ def test_delivery_and_caliper(monkeypatch, tmp_path):
     model = SimpleNamespace(unified_result_records=records)
     assert records[0].metrics["otel_exported_spans_per_second"] == 2
     assert records[0].metrics["k6_spans_per_second"] == 3
-    assert plugin.compute_kpis(model)[0]
+    kpis = plugin.compute_kpis(model)
+    assert kpis[0]
+    assert any(kpi.kpi_id == "otel_undelivered_spans" and kpi.value == 0 for kpi in kpis)
     report = plugin.visualize(model, tmp_path)[0]
     assert (tmp_path / report.path).is_file()
     assert (tmp_path / report.path).with_name("matrix.csv").is_file()

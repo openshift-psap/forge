@@ -13,6 +13,7 @@ COUNTERS = {
     "exporter_enqueue_failed_spans": "enqueue_failed",
     "exporter_queue_size": "queue",
 }
+COLLECTOR_REPLICAS = 2
 
 
 def parse_metrics(text):
@@ -27,32 +28,66 @@ def parse_metrics(text):
 
 def snapshot(namespace):
     pods = oc_get_json("pods", namespace=namespace, selector="app=collector")["items"]
-    if len(pods) != 1:
-        raise RuntimeError("Expected one Collector pod for this test")
-    pod = pods[0]
-    name = pod["metadata"]["name"]
-    text = oc(
-        "get",
-        "--raw",
-        f"/api/v1/namespaces/{namespace}/pods/{name}:8888/proxy/metrics",
-        log_stdout=False,
-        timeout_seconds=15,
-    ).stdout
-    return dict(
-        parse_metrics(text),
-        pod=name,
-        restarts=pod["status"]["containerStatuses"][0]["restartCount"],
-        time=monotonic(),
-    )
+    pods = [pod for pod in pods if not pod["metadata"].get("deletionTimestamp")]
+    if len(pods) != COLLECTOR_REPLICAS:
+        raise RuntimeError(
+            f"Expected {COLLECTOR_REPLICAS} Collector pods, found {len(pods)}"
+        )
+
+    collectors = {}
+    for pod in pods:
+        name = pod["metadata"]["name"]
+        status = next(
+            (
+                container
+                for container in pod.get("status", {}).get("containerStatuses", [])
+                if container["name"] == "collector"
+            ),
+            None,
+        )
+        if not status or not status.get("ready"):
+            raise RuntimeError(f"Collector pod {name} is not ready")
+        text = oc(
+            "get",
+            "--raw",
+            f"/api/v1/namespaces/{namespace}/pods/{name}:8888/proxy/metrics",
+            log_stdout=False,
+            timeout_seconds=15,
+        ).stdout
+        collectors[name] = {
+            "metrics": parse_metrics(text),
+            "restarts": status["restartCount"],
+        }
+    return {"collectors": collectors, "time": monotonic()}
 
 
 def delta(first, last):
-    if any(first[key] != last[key] for key in ("pod", "restarts")):
-        raise RuntimeError("Collector restarted during replay, counters are invalid")
-    result = {key: last[key] - first[key] for key in COUNTERS.values() if key != "queue"}
-    if min(result.values()) < 0:
-        raise RuntimeError("Collector counter reset during replay")
-    return dict(result, queue=last["queue"], seconds=last["time"] - first["time"])
+    first_collectors = first["collectors"]
+    last_collectors = last["collectors"]
+    if first_collectors.keys() != last_collectors.keys():
+        raise RuntimeError("Collector pod set changed during replay, counters are invalid")
+
+    result = dict.fromkeys(COUNTERS.values(), 0)
+    for name, first_collector in first_collectors.items():
+        last_collector = last_collectors[name]
+        if first_collector["restarts"] != last_collector["restarts"]:
+            raise RuntimeError(f"Collector pod {name} restarted during replay, counters are invalid")
+        first_metrics = first_collector["metrics"]
+        last_metrics = last_collector["metrics"]
+        for field in result:
+            if field == "queue":
+                result[field] += last_metrics[field]
+                continue
+            difference = last_metrics[field] - first_metrics[field]
+            if difference < 0:
+                raise RuntimeError(f"Collector counter {field} reset during replay")
+            result[field] += difference
+
+    return dict(
+        result,
+        collectors=len(last_collectors),
+        seconds=last["time"] - first["time"],
+    )
 
 
 def summarize(otel, k6, expected):
@@ -70,6 +105,11 @@ def summarize(otel, k6, expected):
         "otel_failed_spans": otel["failed"],
         "otel_enqueue_failures": otel["enqueue_failed"],
         "otel_queue_remaining": otel["queue"],
+        "otel_unaccounted_spans": max(
+            otel["accepted"] - otel["sent"] - otel["failed"] - otel["enqueue_failed"], 0
+        ),
+        "otel_undelivered_spans": max(expected - delivered, 0),
+        "otel_collector_replicas": otel["collectors"],
         "elapsed_seconds": otel["seconds"],
         "expected_spans": expected,
         "delivery_percent": 100 * delivered / expected,

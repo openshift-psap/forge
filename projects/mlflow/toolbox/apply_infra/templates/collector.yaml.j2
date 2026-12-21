@@ -22,8 +22,8 @@ data:
     processors:
       batch:
         metadata_keys: [authorization, x-mlflow-workspace, x-mlflow-experiment-id]
-        send_batch_size: 10
-        send_batch_max_size: 10
+        send_batch_size: 5
+        send_batch_max_size: 5
         timeout: 1s
     exporters:
       otlphttp:
@@ -72,7 +72,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata: {name: collector, namespace: {{ namespace | tojson }}}
 spec:
-  replicas: 1
+  replicas: 2
   selector:
     matchLabels: {app: collector}
   template:
@@ -80,8 +80,20 @@ spec:
       labels: {app: collector}
     spec:
       automountServiceAccountToken: false
-      nodeSelector:
-        kubernetes.io/hostname: {{ storage_host | tojson }}
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: {{ hosts | tojson }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app: collector}
       securityContext:
         runAsNonRoot: true
         seccompProfile: {type: RuntimeDefault}

@@ -174,6 +174,8 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
     forwarded_headers = {
         header["key"] for header in collector_config["extensions"]["headers_setter"]["headers"]
     }
+    assert collector_config["processors"]["batch"]["send_batch_size"] == 5
+    assert collector_config["processors"]["batch"]["send_batch_max_size"] == 5
     assert forwarded_headers == {
         "authorization",
         "x-mlflow-workspace",
@@ -200,6 +202,7 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
     collector = next(
         m for m in manifests if m["kind"] == "Deployment" and m["metadata"]["name"] == "collector"
     )
+    assert collector["spec"]["replicas"] == 2
     assert collector["spec"]["template"]["spec"]["containers"][0]["readinessProbe"] == {
         "httpGet": {"path": "/metrics", "port": "metrics"}
     }
@@ -208,9 +211,26 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
     assert cr["kind"] == "MLflow" and "namespace" not in cr["metadata"]
     for manifest in manifests:
         if manifest["kind"] == "Deployment":
-            assert manifest["spec"]["template"]["spec"]["nodeSelector"] == {
-                "kubernetes.io/hostname": "worker-a"
-            }
+            pod_spec = manifest["spec"]["template"]["spec"]
+            if manifest["metadata"]["name"] == "collector":
+                assert pod_spec["affinity"]["nodeAffinity"] == {
+                    "requiredDuringSchedulingIgnoredDuringExecution": {
+                        "nodeSelectorTerms": [
+                            {
+                                "matchExpressions": [
+                                    {
+                                        "key": "kubernetes.io/hostname",
+                                        "operator": "In",
+                                        "values": ["worker-a", "worker-b", "worker-c"],
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                }
+                assert pod_spec["topologySpreadConstraints"][0]["maxSkew"] == 1
+            else:
+                assert pod_spec["nodeSelector"] == {"kubernetes.io/hostname": "worker-a"}
     assert cr["spec"]["workers"] == 4
     config = yaml.safe_load(
         next(
@@ -274,10 +294,14 @@ def test_upstream_direct_deployment(tmp_path, monkeypatch):
     assert container["image"] == args.upstream_image
     assert "${MLFLOW_GIT_REF}" in container["args"][0]
     assert f'--allowed-hosts "mlflow.{args.namespace}.svc:5000"' in container["args"][0]
+    assert ',$POD_IP:5000"' in container["args"][0]
+    assert "--expose-prometheus /tmp/mlflow-prometheus" in container["args"][0]
     assert commit in deployment["metadata"]["labels"]["forge.openshift.io/mlflow-ref"]
     assert service["spec"]["ports"][0]["port"] == 5000
     env_values = {item["name"]: item.get("value") for item in container["env"]}
     assert env_values["MLFLOW_WORKERS"] == "4"
+    pod_ip_env = next(item for item in container["env"] if item["name"] == "POD_IP")
+    assert pod_ip_env["valueFrom"]["fieldRef"]["fieldPath"] == "status.podIP"
     assert container["startupProbe"] == {
         "httpGet": {"path": "/health", "port": "http"},
         "periodSeconds": 5,

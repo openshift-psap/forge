@@ -38,6 +38,7 @@ KPIS = {
     "mlflow_memory_peak": ("MLflow peak working set", "GiB", False),
     "spans_per_cpu_second": ("MLflow CPU efficiency", "spans/CPU-s", True),
     "delivery_percent": ("Spans delivered", "%", True),
+    "otel_undelivered_spans": ("Undelivered spans", "spans", False),
     "otel_failed_spans": ("Failed exports", "spans", False),
     "k6_batch_p95_ms": ("Agent to Collector p95", "ms", False),
     "k6_lag_p95_ms": ("Agent scheduling lag p95", "ms", False),
@@ -78,6 +79,14 @@ class ReplayPlugin(PostProcessingPlugin):
             if server.exists():
                 labels.update(json.loads(server.read_text()))
             metrics = json.loads(files[0].read_text())
+            metrics.setdefault(
+                "otel_undelivered_spans",
+                max(
+                    int(metrics.get("expected_spans", 0))
+                    - int(metrics.get("otel_exported_spans", 0)),
+                    0,
+                ),
+            )
             metrics["samples"] = read_samples(directory, node.artifact_paths, metrics)
             metrics["postgresql_diagnostics"] = read_postgresql_diagnostics(node.artifact_paths)
             records.append(

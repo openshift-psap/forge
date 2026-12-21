@@ -6,12 +6,14 @@ from pathlib import Path
 
 import yaml
 
-from projects.core.dsl import entrypoint, execute_tasks, retry, task
+from projects.core.dsl import entrypoint, execute_tasks, retry, task, user_notification
 from projects.core.dsl.template import render_template
 from projects.core.dsl.utils.k8s import condition_status, oc, oc_apply, oc_get_json
 from projects.mlflow.toolbox.backends import backend_for_mode
 from projects.mlflow.toolbox.infra import OWNER
 from projects.mlflow.toolbox.run_k6_workload import metrics, sources
+
+DRAIN_ATTEMPTS = 46
 
 
 @entrypoint
@@ -244,35 +246,62 @@ def measure_replay(args, ctx):
     if not summary:
         raise RuntimeError("Missing k6 end-of-test summary")
     ctx.k6 = json.loads(summary)
+    ctx.finalize_attempts = 0
     (args.artifact_dir / "k6-summary.json").write_text(json.dumps(ctx.k6, indent=2))
     return "Agents finished"
 
 
-@retry(attempts=46, delay=5, backoff=1.0)
+@retry(attempts=DRAIN_ATTEMPTS, delay=5, backoff=1.0)
 @task
 def finalize_metrics(args, ctx):
-    """Wait for MLflow delivery and publish counters even on delivery loss."""
+    """Drain Collector exports, then record delivery results without failing the matrix."""
+    ctx.finalize_attempts = getattr(ctx, "finalize_attempts", 0) + 1
     point = sample(args, ctx)
     result = metrics.summarize(point, ctx.k6, ctx.expected)
     result["otel_peak_queue"] = ctx.peak_queue
-    (args.artifact_dir / "metrics.json").write_text(json.dumps(result, indent=2))
-    if point["queue"] or point["sent"] + point["failed"] < point["accepted"]:
-        return False, "Waiting for queued exports to finish"
-    if (
-        not ctx.expected == result["k6_spans"] == point["accepted"] == point["sent"]
-        or result["k6_sessions"] != args.agents
-        or any(
-            result[k]
-            for k in (
-                "k6_span_errors",
-                "k6_dropped_spans",
-                "otel_failed_spans",
-                "otel_refused_spans",
-                "otel_enqueue_failures",
+    unaccounted = result["otel_unaccounted_spans"]
+    if point["queue"] or unaccounted:
+        if ctx.finalize_attempts < DRAIN_ATTEMPTS:
+            (args.artifact_dir / "metrics.json").write_text(json.dumps(result, indent=2))
+            return False, (
+                f"Waiting for Collector drain: queue={point['queue']}, "
+                f"unaccounted_spans={unaccounted}"
             )
+    issues = []
+    if point["queue"]:
+        issues.append(f"{point['queue']} spans remain queued after the drain period")
+    if unaccounted:
+        issues.append(f"{unaccounted} accepted spans remain unaccounted for")
+    if not ctx.expected == result["k6_spans"] == point["accepted"] == point["sent"]:
+        issues.append(
+            "expected/k6/collector accepted/exported counts differ "
+            f"({ctx.expected}/{result['k6_spans']}/{point['accepted']}/{point['sent']})"
         )
+    if result["k6_sessions"] != args.agents:
+        issues.append(f"completed sessions {result['k6_sessions']} != requested agents {args.agents}")
+    for key in (
+        "k6_span_errors",
+        "k6_dropped_spans",
+        "otel_failed_spans",
+        "otel_refused_spans",
+        "otel_enqueue_failures",
     ):
-        raise RuntimeError("Replay delivery mismatch, see metrics.json")
+        if result[key]:
+            issues.append(f"{key}={result[key]}")
+
+    result["delivery_warning"] = bool(issues)
+    result["delivery_warning_reasons"] = issues
+    (args.artifact_dir / "metrics.json").write_text(json.dumps(result, indent=2))
+    if issues:
+        message = (
+            f"Replay delivery was incomplete: exported {point['sent']}/{ctx.expected} spans "
+            f"({result['delivery_percent']:.2f}%). "
+            + "; ".join(issues)
+            + ". See metrics.json for counts. Continuing to the next matrix cell."
+        )
+        user_notification.warning("replay-delivery", message)
+        return f"Delivery warning: {message}"
+
     return f"Exported {point['sent']} spans to MLflow at {result['otel_exported_spans_per_second']:.2f} spans/s"
 
 
