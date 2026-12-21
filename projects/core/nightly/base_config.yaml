@@ -43,10 +43,13 @@ fjob:
   # may contain secret information: pod stdout is not reviewed before being
   # persisted to the public artifact directory.
   capture_pod_logs: true
-  # Env keys passed to the child FournosJob, in precedence order — the first
-  # key with a value wins, and a configured value (set here or by a project
-  # chunk) beats the value inherited from the parent job's environment.
-  # null marks a key to inherit.
+  # Env keys passed to the child FournosJob, mapped to their configured
+  # values (null = inherit from the parent job's environment).
+  # A configured value is an explicit selection: the first key with a value
+  # is forwarded alone, beating the parent job's environment. When no key is
+  # configured, every key set in the parent job's environment is forwarded —
+  # the child then keeps the parent's resolved commit (PULL_PULL_SHA) and its
+  # PR identity (PULL_NUMBER), so its result is reported on the parent's PR.
   env:
     PULL_PULL_SHA: null
     PULL_NUMBER: null

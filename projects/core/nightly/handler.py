@@ -62,10 +62,17 @@ def _resolve_class(dotted_path: str):
 def _get_fjob_env(fjob_env: dict) -> dict[str, str]:
     """Build the env passed to the child FournosJob.
 
-    ``fjob_env`` (``nightly.fjob.env``) lists the env keys to pass, in
-    precedence order, mapped to their configured values (null = inherit from
-    the parent job). The first key with a value wins; a configured value beats
-    the value inherited from the parent job's environment.
+    ``fjob_env`` (``nightly.fjob.env``) maps env keys to their configured
+    values (null = inherit from the parent job).
+
+    A configured value is an explicit selection: the first key with a value is
+    forwarded alone, beating the parent job's environment.
+
+    When no key is configured, every key set in the parent job's environment
+    is forwarded. The child then keeps the parent's resolved commit
+    (``PULL_PULL_SHA``) *and* its PR identity (``PULL_NUMBER``): the Fournos
+    bootstrap pins the child checkout on the SHA, while the PR number makes
+    the child run report its result on the parent's PR.
     """
     if not isinstance(fjob_env, dict) or not fjob_env:
         raise ValueError("nightly.fjob.env must be a non-empty mapping of env keys")
@@ -85,10 +92,8 @@ def _get_fjob_env(fjob_env: dict) -> dict[str, str]:
     for env_key, configured in fjob_env.items():
         if configured:
             return {env_key: str(configured)}
-    for env_key in fjob_env:
-        if inherited := os.environ.get(env_key):
-            return {env_key: inherited}
-    return {}
+
+    return {env_key: inherited for env_key in fjob_env if (inherited := os.environ.get(env_key))}
 
 
 def _receive_image(receiver_name: str, receiver_cfg: dict) -> ResolvedImage:
@@ -194,7 +199,10 @@ def _create_fournos_job(
 
     fjob_env = config.project.get_config("nightly.fjob.env")
 
-    # Fournos resolves PULL_NUMBER to its latest commit before this phase.
+    # Fournos resolves PULL_NUMBER to its latest commit before this phase, so
+    # a PR-launched parent carries a PULL_PULL_SHA consistent with its
+    # PULL_NUMBER: forwarding both pins the child checkout on the same commit
+    # while keeping the PR identity.
     job_env = _get_fjob_env(fjob_env)
 
     version = image.version

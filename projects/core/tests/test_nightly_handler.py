@@ -32,11 +32,17 @@ def test_configured_value_beats_inherited_earlier_key(monkeypatch):
     assert _job_env({"PULL_PULL_SHA": None, "PULL_NUMBER": 456}) == {"PULL_NUMBER": "456"}
 
 
-def test_inherits_parent_value_of_the_first_listed_key(monkeypatch):
+def test_forwards_every_key_set_in_the_parent(monkeypatch):
+    """With nothing configured, the child keeps the parent's resolved commit
+    AND its PR identity: the Fournos bootstrap pins the checkout on the SHA,
+    while PULL_NUMBER makes the child report its result on the PR."""
     monkeypatch.setenv("PULL_PULL_SHA", "parent-sha")
     monkeypatch.setenv("PULL_NUMBER", "123")
 
-    assert _job_env({"PULL_PULL_SHA": None, "PULL_NUMBER": None}) == {"PULL_PULL_SHA": "parent-sha"}
+    assert _job_env({"PULL_PULL_SHA": None, "PULL_NUMBER": None}) == {
+        "PULL_PULL_SHA": "parent-sha",
+        "PULL_NUMBER": "123",
+    }
 
 
 def test_inherits_parent_value_of_a_later_key(monkeypatch):
