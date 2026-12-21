@@ -4,6 +4,9 @@ metadata:
   namespace: {{ namespace | tojson }}
   name: seaweedfs
 spec:
+{% if storage_class %}
+  storageClassName: {{ storage_class | tojson }}
+{% endif %}
   accessModes: [ReadWriteOnce]
   resources:
     requests:

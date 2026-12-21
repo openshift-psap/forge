@@ -65,6 +65,7 @@ def run_cells(combinations):
     replay="test.replay",
     cache="test.cache",
     upstream_ref="platform.upstream_ref",
+    storage_class="platform.storage_class",
 )
 def run_current(_cfg):
     if not _cfg.replay:
@@ -128,6 +129,7 @@ def _apply_infra(cfg, *, monitoring: bool) -> None:
         mode=cfg.mode,
         upstream_ref=getattr(cfg, "upstream_ref", "master"),
         upstream_image=cfg.images.get("upstream_runtime", "python:3.12-slim"),
+        storage_class=cfg.storage_class,
     )
 
 

@@ -41,6 +41,7 @@ def run(
     mode: str = "auto",
     upstream_ref: str = "",
     upstream_image: str = IMAGES["upstream_runtime"],
+    storage_class: str = "",
 ) -> int:
     """Deploy PostgreSQL, SeaweedFS and MLflow.
 
@@ -57,6 +58,7 @@ def run(
         mode: rhoai, standalone, upstream, or auto-detect an operator installation.
         upstream_ref: MLflow Git branch or full commit SHA to install for upstream mode.
         upstream_image: Python runtime image used to install and run upstream MLflow.
+        storage_class: Optional Kubernetes StorageClass for the PostgreSQL and SeaweedFS PVCs.
     """
     execute_tasks(locals())
     return 0
@@ -239,6 +241,7 @@ def apply_postgresql(args, ctx):
             "image": args.postgresql_image,
             "exporter": args.postgres_exporter_image,
             "storage_host": ctx.storage_host,
+            "storage_class": args.storage_class,
         },
     )
     for manifest in yaml.safe_load_all(rendered):
@@ -256,6 +259,7 @@ def apply_seaweedfs(args, ctx):
             "applications": ctx.applications,
             "image": args.seaweedfs_image,
             "storage_host": ctx.storage_host,
+            "storage_class": args.storage_class,
         },
     )
     for manifest in yaml.safe_load_all(rendered):

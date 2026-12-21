@@ -43,6 +43,7 @@ def run() -> int:
     workers="platform.workers",
     replay="test.replay",
     upstream_ref="platform.upstream_ref",
+    storage_class="platform.storage_class",
 )
 def run_smoke_test(_cfg) -> int:
     """Deploy a disposable stack and run the existing trace write/read smoke test."""
@@ -68,6 +69,7 @@ def run_smoke_test(_cfg) -> int:
             mode=_cfg.mode,
             upstream_ref=_cfg.upstream_ref,
             upstream_image=_cfg.images["upstream_runtime"],
+            storage_class=_cfg.storage_class,
         )
         smoke_test_command.run(
             mode=_cfg.mode,

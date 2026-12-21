@@ -56,7 +56,10 @@ def snapshot(namespace):
             "metrics": parse_metrics(text),
             "restarts": status["restartCount"],
         }
-    return {"collectors": collectors, "time": monotonic()}
+    snapshot = {"collectors": collectors, "time": monotonic()}
+    for field in COUNTERS.values():
+        snapshot[field] = sum(collector["metrics"][field] for collector in collectors.values())
+    return snapshot
 
 
 def delta(first, last):

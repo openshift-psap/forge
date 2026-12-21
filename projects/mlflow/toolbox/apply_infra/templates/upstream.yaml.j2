@@ -52,6 +52,7 @@ spec:
               export PYTHONPATH=/tmp/mlflow-site
               python -m pip install --disable-pip-version-check --no-cache-dir --target "$PYTHONPATH" \
                 "mlflow[db] @ https://github.com/mlflow/mlflow/archive/${MLFLOW_GIT_REF}.tar.gz" \
+                prometheus-flask-exporter \
                 boto3
               exec python -m mlflow server \
                 --host 0.0.0.0 \

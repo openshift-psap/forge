@@ -74,6 +74,34 @@ def test_collector_counter_deltas():
         metrics.delta(last, first)
 
 
+def test_collector_snapshot_aggregates_counters(monkeypatch):
+    pods = [
+        {
+            "metadata": {"name": name},
+            "status": {
+                "containerStatuses": [{"name": "collector", "ready": True, "restartCount": 0}]
+            },
+        }
+        for name in ("one", "two")
+    ]
+    responses = iter(
+        (
+            "otelcol_receiver_accepted_spans 5\notelcol_exporter_sent_spans 5\notelcol_exporter_queue_size 0",
+            "otelcol_receiver_accepted_spans 7\notelcol_exporter_sent_spans 6\notelcol_exporter_queue_size 1",
+        )
+    )
+    monkeypatch.setattr(metrics, "oc_get_json", lambda *args, **kwargs: {"items": pods})
+    monkeypatch.setattr(
+        metrics,
+        "oc",
+        Mock(side_effect=lambda *args, **kwargs: SimpleNamespace(stdout=next(responses))),
+    )
+
+    snapshot = metrics.snapshot("bench")
+
+    assert (snapshot["accepted"], snapshot["sent"], snapshot["queue"]) == (12, 11, 1)
+
+
 def test_delivery_and_caliper(monkeypatch, tmp_path):
     directory = tmp_path / "001__run_k6_workload"
     directory.mkdir()

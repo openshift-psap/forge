@@ -386,7 +386,9 @@ Set `platform.replicas` in CI or pass `--replicas` to `apply_infra` (default 1).
 Forge requires at least two ready, schedulable workers. PostgreSQL and SeaweedFS
 share the first eligible hostname in sorted order. The Collector and k6 use the same
 worker, leaving the other workers for MLflow. PVCs still use the
-default StorageClass.
+default StorageClass unless `platform.storage_class` is set. Set it when the
+cluster default cannot provision benchmark volumes; the selected StorageClass
+is applied to both PostgreSQL and SeaweedFS claims.
 
 MLflow runs on the remaining workers. For example, with three workers and five
 replicas, the two MLflow workers should run three and two pods. When replicas

@@ -67,6 +67,7 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
         operator_image="example/operator:test" if mode == "standalone" else "",
         postgresql_image="example/pg:test",
         postgres_exporter_image="example/exporter:test",
+        storage_class="fast-ssd",
         seaweedfs_image="example/s3:test",
         aws_cli_image="example/aws:test",
         artifact_dir=tmp_path,
@@ -163,6 +164,9 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
     assert all(c.args == ("create", "-f", "-") for c in secrets)
     apply.apply_postgresql(args, ctx)
     apply.apply_seaweedfs(args, ctx)
+    claims = [manifest for manifest in manifests if manifest["kind"] == "PersistentVolumeClaim"]
+    assert len(claims) == 2
+    assert all(claim["spec"]["storageClassName"] == "fast-ssd" for claim in claims)
     apply.apply_collector(args, ctx)
     collector_config = yaml.safe_load(
         next(
