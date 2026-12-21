@@ -68,6 +68,7 @@ def run(
     clusterless: bool = False,
     wait: bool = True,
     ttl: str = "12h",
+    capture_pod_logs: bool = True,
 ):
     """
     Submit a FOURNOS job and wait for completion
@@ -89,6 +90,11 @@ def run(
         gpu_count: Number of GPUs required for the job (default: None)
         gpu_type: Type of GPU required for the job (default: None)
         clusterless: Whether to enable clusterless mode (makes cluster_name optional, forces exclusive=False) (default: False)
+        capture_pod_logs: Capture the stdout of every job pod into
+            {status_dest}/task_logs/. On by default; set to False for
+            workloads whose logs may contain secret information — the
+            artifact directory is public and pod stdout is not reviewed
+            before being persisted (default: True)
 
     Examples:
         # Called by entrypoint with config values:
@@ -147,6 +153,9 @@ def validate_inputs(args, ctx):
 
     if not isinstance(args.env, dict):
         raise ValueError("env should be a dict")
+
+    if not isinstance(args.capture_pod_logs, bool):
+        raise ValueError("capture_pod_logs should be a boolean")
 
     if not validate_ttl(args.ttl):
         raise ValueError(
@@ -260,7 +269,7 @@ def wait_for_job_to_resolve(args, ctx):
     if status == "Stopping":
         logger.warning(f"Job {ctx.final_job_name} status: {status}.")
         raise FournosJobFailureError(
-            ctx.final_job_name, "Job stopped in its early stages", args.namespace
+            ctx.final_job_name, "Job stopped in its early stages", args.namespace, "resolve"
         )
 
     if status == "Failed":
@@ -275,7 +284,10 @@ def wait_for_job_to_resolve(args, ctx):
             else "Unknown failure during resolve"
         )
         raise FournosJobFailureError(
-            ctx.final_job_name, f"Job failed in its early stages: {failure_msg}", args.namespace
+            ctx.final_job_name,
+            f"Job failed in its early stages: {failure_msg}",
+            args.namespace,
+            "resolve",
         )
 
     if status in ["Admitted", "Running", "Succeeded"]:
@@ -419,11 +431,13 @@ def capture_final_job_status(args, ctx):
 @always
 @task
 def capture_pod_information(args, ctx):
-    """Capture pod status for the FOURNOS job.
+    """Capture pod status, and pod logs, for the FOURNOS job.
 
-    Pod stdout logs are deliberately NOT captured: the artifact directory is
-    public, and pod stdout could contain secret information leaked by the
-    workload. Pod logs remain available on the cluster via `oc logs`.
+    Pod stdout is captured by default: it makes job failures debuggable from
+    the artifacts. Set ``capture_pod_logs=False`` for workloads whose logs
+    may contain secret information — the artifact directory is public and
+    pod stdout is not reviewed before being persisted. Pod logs always
+    remain available on the cluster via `oc logs`.
     """
 
     # Guard: Check if job name was generated (might not exist if early validation failed)
@@ -440,7 +454,32 @@ def capture_pod_information(args, ctx):
         check=False,
     )
 
-    return f"Captured pod status for job {ctx.final_job_name} in {args.status_dest}"
+    if not args.capture_pod_logs:
+        return f"Captured pod status for job {ctx.final_job_name} in {args.status_dest}"
+
+    # Capture pod stdout (opt-in, see the docstring)
+    pod_list_result = shell.run(
+        f'oc get pods -l {label_selector} -n {args.namespace} -o jsonpath="{{.items[*].metadata.name}}"',
+        check=False,
+    )
+
+    if not (pod_list_result.success and pod_list_result.stdout.strip()):
+        return "No pods found for the job or failed to get the pod list"
+
+    pod_names = pod_list_result.stdout.strip().split()
+
+    # Create logs directory in status destination
+    logs_dir = args.status_dest / "task_logs"
+    shell.mkdir(logs_dir)
+
+    for pod_name in pod_names:
+        # Get logs for each pod (default container only)
+        shell.run(
+            f"oc logs {pod_name} -n {args.namespace}",
+            stdout_dest=logs_dir / f"{pod_name}.log",
+            check=False,
+        )
+    return f"Captured logs for {len(pod_names)} pods in {logs_dir}"
 
 
 @always
