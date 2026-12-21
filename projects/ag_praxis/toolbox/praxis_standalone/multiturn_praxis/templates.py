@@ -59,7 +59,7 @@ def render_group(group, namespace, connection, stack):
             namespace=namespace, model_name=connection["model"], **stack["simulator"]
         )
     if group == "praxis":
-        from projects.ag_praxis.toolbox.prepare_praxis import render
+        from projects.ag_praxis.toolbox.praxis_standalone.prepare_praxis import render
 
         return render(
             namespace=namespace,

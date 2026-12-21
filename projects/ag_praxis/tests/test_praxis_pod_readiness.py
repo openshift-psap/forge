@@ -10,9 +10,9 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
-from projects.ag_praxis.toolbox.multiturn_stack.settings import OWNER
-from projects.ag_praxis.toolbox.prepare_praxis import main as gateway
-from projects.ag_praxis.toolbox.prepare_praxis import pod_readiness as readiness
+from projects.ag_praxis.toolbox.praxis_standalone.multiturn_praxis.settings import OWNER
+from projects.ag_praxis.toolbox.praxis_standalone.prepare_praxis import main as gateway
+from projects.ag_praxis.toolbox.praxis_standalone.prepare_praxis import pod_readiness as readiness
 from projects.cluster.toolbox import workloads as diagnostics
 from projects.core.dsl.runtime import TaskExecutionError
 from projects.core.library import env

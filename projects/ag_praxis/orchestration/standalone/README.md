@@ -77,10 +77,10 @@ less public-manifests.yaml
 
 Pass the same option to `prepare` when ready. For repeated runs, keep the full image reference in `multiturn.stack.praxis.image`. The simulator and PostgreSQL images use `platform.sim.image` and `multiturn.stack.postgres.image`. PostgreSQL 18, the expected container entry points, and the existing Service and mount contracts are prerequisites. Reuse verifies the requested tag against the Pod specification or a selected digest against the image reference/runtime identity. A tag can move in a registry. Use a digest to reproduce a benchmark.
 
-The [gateway manifest](../../toolbox/prepare_praxis/templates/praxis.yaml.j2) defines the Praxis Service and Deployment. Offline preview and the prepare command use the same renderer. Two separate configuration files supply the Praxis ConfigMaps:
+The [gateway manifest](../../toolbox/praxis_standalone/prepare_praxis/templates/praxis.yaml.j2) defines the Praxis Service and Deployment. Offline preview and the prepare command use the same renderer. Two separate configuration files supply the Praxis ConfigMaps:
 
-- [api-key-policy.yaml](../../toolbox/multiturn_stack/config/api-key-policy.yaml) is the static policy. Praxis mounts it from `praxis-file-policy` at `/etc/praxis/api-key-policy.yaml`. It reads the credential hashes from the separately mounted `praxis-file-directory` Secret.
-- [praxis.yaml.j2](../../toolbox/multiturn_stack/config/praxis.yaml.j2) renders the gateway configuration with the namespace and listener port. Praxis loads it from `praxis-file-config` at `/etc/praxis/config/praxis.yaml`. Its policy filter points to the mounted policy file via `config_path`.
+- [api-key-policy.yaml](../../toolbox/praxis_standalone/multiturn_praxis/config/api-key-policy.yaml) is the static policy. Praxis mounts it from `praxis-file-policy` at `/etc/praxis/api-key-policy.yaml`. It reads the credential hashes from the separately mounted `praxis-file-directory` Secret.
+- [praxis.yaml.j2](../../toolbox/praxis_standalone/multiturn_praxis/config/praxis.yaml.j2) renders the gateway configuration with the namespace and listener port. Praxis loads it from `praxis-file-config` at `/etc/praxis/config/praxis.yaml`. Its policy filter points to the mounted policy file via `config_path`.
 
 Offline `render` shows both payloads. Provision feeds the same contents to `oc create configmap --from-file` with a client-side dry run, then creates each missing ConfigMap with its Forge ownership label. Reuse checks the mounted files. Generated credentials are submitted separately. To upgrade a retained gateway, roll it out through its owner, then use `prepare` in reuse mode with the new image.
 
@@ -107,6 +107,12 @@ retention and checks simulator readiness in \`prepare-praxis\`.
 Set `platform.sim.inter_token_latency: "15ms"` to render `--inter-token-latency=15ms` on a new simulator. Standalone and one-turn use the same simulator image and ITL settings. The default ITL is `30ms`. Reuse checks the live container argument and reports a mismatch. To change a retained deployment, update that single argument via its owner, wait for the simulator rollout and then run prepare with the matching override. The requested simulator delay and the client's observed streaming interval are separate measurements.
 
 ## Prepare and verify the gateway
+
+[standalone_cli.py](../standalone_cli.py) owns the lifecycle and execution order.
+The [standalone toolboxes](../../toolbox/praxis_standalone/) contain the tasks for
+stack prerequisites, gateway preparation and verification. Forge discovers commands
+one directory below `toolbox/`, so the top-level `multiturn-stack`, `prepare-praxis`
+and `verify-praxis` command files only export the corresponding `run` functions.
 
 In `reuse`, the standalone CLI calls `verify-praxis` directly. In `provision`, it prepares the namespace, credentials, claims and configuration, calls the shared PostgreSQL and simulator toolboxes, then runs `prepare-praxis` followed by `verify-praxis`.
 

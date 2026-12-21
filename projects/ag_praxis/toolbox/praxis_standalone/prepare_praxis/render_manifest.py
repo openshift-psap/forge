@@ -4,7 +4,7 @@ from pathlib import Path
 
 import yaml
 
-from projects.ag_praxis.toolbox.multiturn_stack.settings import (
+from projects.ag_praxis.toolbox.praxis_standalone.multiturn_praxis.settings import (
     OWNER,
     PRAXIS_PORT,
     PRAXIS_SERVICE,

@@ -6,7 +6,11 @@ from pathlib import Path
 import click
 import yaml
 
-from projects.ag_praxis.toolbox import multiturn_stack, prepare_praxis, verify_praxis
+from projects.ag_praxis.toolbox.praxis_standalone import (
+    multiturn_praxis,
+    prepare_praxis,
+    verify_praxis,
+)
 from projects.cluster.toolbox import deploy_postgres
 from projects.core.library import ci, config, env, run
 from projects.kserve.toolbox.deploy_k8s_vllm_sim import main as deploy_sim_command
@@ -68,16 +72,22 @@ def prepare(praxis_image, praxis_version):
     """Verify the existing stack, or provision missing application resources."""
     inputs = selected_inputs(praxis_image, praxis_version)
     lifecycle = config.project.get_config("multiturn.lifecycle")
+    prepare_stack(**inputs, lifecycle=lifecycle)
+
+
+def prepare_stack(*, namespace, connection, stack, lifecycle):
+    """Coordinate standalone toolboxes, leaving reuse entirely read-only."""
+    inputs = dict(namespace=namespace, connection=connection, stack=stack)
     if lifecycle == "provision":
-        multiturn_stack.prepare_dependencies(**inputs)
-        deploy_postgres.run(**multiturn_stack.postgres_settings(**inputs))
+        multiturn_praxis.run(**inputs)
+        deploy_postgres.run(**multiturn_praxis.postgres_settings(**inputs))
         deploy_sim_command.run(
-            namespace=inputs["namespace"],
-            model_name=inputs["connection"]["model"],
-            **inputs["stack"]["simulator"],
+            namespace=namespace,
+            model_name=connection["model"],
+            **stack["simulator"],
             existing_policy="retain",
             wait_for_ready=False,
-            resource_labels=multiturn_stack.OWNER,
+            resource_labels=multiturn_praxis.OWNER,
         )
         prepare_praxis.run(**inputs)
     elif lifecycle != "reuse":
@@ -89,7 +99,7 @@ def prepare(praxis_image, praxis_version):
 @deployment_options
 def render(praxis_image, praxis_version):
     """Print public manifests, including the file-backed ConfigMaps, without cluster access."""
-    objects = multiturn_stack.render_stack(**selected_inputs(praxis_image, praxis_version))
+    objects = multiturn_praxis.render_stack(**selected_inputs(praxis_image, praxis_version))
     click.echo(yaml.safe_dump_all(objects, sort_keys=False), nl=False)
 
 

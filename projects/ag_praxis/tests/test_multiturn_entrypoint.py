@@ -137,3 +137,23 @@ def test_render_uses_registry_port_literal_tag_and_packaged_templates(tmp_path):
         stale.returncode != 0
         and "Unknown multiturn.stack settings: simulator_itl_ms" in stale.stderr
     )
+
+
+def test_standalone_toolbox_commands_are_discoverable():
+    root = Path(__file__).resolve().parents[3]
+    for command in ("multiturn-stack", "prepare-praxis", "verify-praxis"):
+        result = subprocess.run(
+            [sys.executable, "bin/run_toolbox", "ag_praxis", command, "--help"],
+            cwd=root,
+            env={
+                "HOME": os.environ["HOME"],
+                "PATH": os.defpath,
+                "PYTHONPATH": str(root),
+                "KUBECONFIG": os.devnull,
+            },
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        for flag in ("--namespace", "--connection", "--stack"):
+            assert flag in result.stdout

@@ -12,8 +12,8 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from projects.ag_praxis.toolbox.multiturn_stack.templates import render_group
-from projects.ag_praxis.toolbox.verify_praxis import main as readiness
+from projects.ag_praxis.toolbox.praxis_standalone.multiturn_praxis.templates import render_group
+from projects.ag_praxis.toolbox.praxis_standalone.verify_praxis import main as readiness
 from projects.cluster.toolbox.deploy_postgres import POSTGRES_PORT
 
 

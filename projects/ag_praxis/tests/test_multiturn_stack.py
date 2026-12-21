@@ -11,9 +11,10 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
-from projects.ag_praxis.toolbox import verify_praxis
-from projects.ag_praxis.toolbox.multiturn_stack import main, resources
-from projects.ag_praxis.toolbox.prepare_praxis import main as gateway
+from projects.ag_praxis.orchestration import standalone_cli as cli
+from projects.ag_praxis.toolbox.praxis_standalone import verify_praxis
+from projects.ag_praxis.toolbox.praxis_standalone.multiturn_praxis import main, resources
+from projects.ag_praxis.toolbox.praxis_standalone.prepare_praxis import main as gateway
 from projects.cluster.toolbox.deploy_postgres import main as pg
 from projects.core.library import env
 from projects.kserve.toolbox.deploy_k8s_vllm_sim import main as sim
@@ -180,7 +181,7 @@ def phase(monkeypatch, tmp_path):
 
 
 def provision(**settings):
-    main.prepare(**settings, lifecycle="provision")
+    cli.prepare_stack(**settings, lifecycle="provision")
 
 
 def test_reuse_only_invokes_readiness(phase, monkeypatch):
@@ -189,7 +190,7 @@ def test_reuse_only_invokes_readiness(phase, monkeypatch):
     verify = Mock()
     monkeypatch.setattr(verify_praxis, "run", verify)
     args.namespace = "another-benchmark"
-    main.prepare(**vars(args))
+    cli.prepare_stack(**vars(args))
     verify.assert_called_once_with(
         namespace=args.namespace, connection=args.connection, stack=args.stack
     )
@@ -281,7 +282,7 @@ def test_invalid_latency_fails_before_writes(phase, latency):
     phase.args.lifecycle = "provision"
     phase.args.stack["simulator"]["inter_token_latency"] = latency
     with pytest.raises(ValueError, match="nonnegative duration"):
-        main.prepare(**vars(phase.args))
+        cli.prepare_stack(**vars(phase.args))
     assert not phase.writes
 
 
@@ -394,8 +395,6 @@ def test_invalid_simulator_name_precedes_writes(phase, name):
 
 
 def test_cli_provisions_via_shared_command_and_second_prepare_creates_nothing(phase, monkeypatch):
-    from projects.ag_praxis.orchestration import standalone_cli as cli
-
     args = vars(phase.args)
     args["stack"]["simulator"]["name"] = "alt-sim"
     monkeypatch.setattr(cli, "selected_inputs", lambda *_: args)

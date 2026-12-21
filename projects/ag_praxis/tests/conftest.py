@@ -8,8 +8,8 @@ from projects.core.dsl import script_manager
 @pytest.fixture
 def praxis_tasks(monkeypatch):
     # Other suites reset the global registry after pytest imports our toolboxes.
-    from projects.ag_praxis.toolbox.multiturn_stack import main as dependencies
-    from projects.ag_praxis.toolbox.prepare_praxis import main as gateway
+    from projects.ag_praxis.toolbox.praxis_standalone.multiturn_praxis import main as dependencies
+    from projects.ag_praxis.toolbox.praxis_standalone.prepare_praxis import main as gateway
 
     manager = script_manager.ScriptManager()
     monkeypatch.setattr(script_manager, "_script_manager", manager)
