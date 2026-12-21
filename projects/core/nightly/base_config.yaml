@@ -15,6 +15,13 @@ __extra_keys_allowed: false
 source: null
 sources: null
 
+# Ignore the verifier verdict and (re)trigger the child FournosJob even when
+# the resolved version was already tested. Set it for a single night (e.g.
+# via a configOverride on the recurring FournosJob template) to force a
+# rerun; the forced run is recorded like a normal one, so the following
+# nights resume the regular version-gated behavior.
+force: false
+
 # Configuration of the child Forge test run.
 forge:
   # Arguments passed to the child run (typically the preset name). null = none.

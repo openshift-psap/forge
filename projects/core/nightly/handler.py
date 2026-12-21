@@ -122,15 +122,30 @@ def _confirm_nightly(
     logger.info("Last tested version: '%s'", last_version or "<none>")
 
     image_version = image.version
-    if image_version == last_version:
+
+    if config.project.get_config("nightly.force"):
+        logger.info(
+            "nightly.force is set: ignoring the verifier verdict "
+            "(resolved version %s, last tested %s) and retriggering the child job.",
+            image_version,
+            last_version or "<none>",
+        )
+        ci_lib.add_notification_file(
+            "nightly-forced",
+            f"nightly.force is set: retriggering the child job for version {image_version} "
+            f"despite the verifier verdict (last tested: {last_version or '<none>'}).",
+        )
+    elif image_version == last_version:
         logger.info("Version %s already tested. No new run needed.", image_version)
         ci_lib.add_notification_file(
             "nightly-noop", f"Version {image_version} already tested — no-op."
         )
         (env.ARTIFACT_DIR / NIGHTLY_OUTCOME_FILE).write_text("no-op")
         return None
-
-    logger.info("New version detected: %s (previous: %s)", image_version, last_version or "<none>")
+    else:
+        logger.info(
+            "New version detected: %s (previous: %s)", image_version, last_version or "<none>"
+        )
     child_mlflow_run_metadata = _create_fournos_job(project, image, verifier_cfg, verifier)
 
     result_msg = f"FournosJob completed for {project} version {image_version}"

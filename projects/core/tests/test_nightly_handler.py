@@ -89,7 +89,7 @@ def test_base_config_defines_the_nightly_schema():
 
     assert base.pop(EXTRA_KEYS_ALLOWED_KEY) is False, "the nightly section schema must be closed"
     # every key the project chunks may set must be declared here — exactly these
-    assert set(base) == {"source", "sources", "forge", "fjob"}
+    assert set(base) == {"source", "sources", "forge", "fjob", "force"}
     assert set(base["forge"]) == {"args", "configOverrides", "version_key"}
     assert set(base["fjob"]) == {"cluster", "pipeline", "owner", "env", "capture_pod_logs"}
     for key in ("source", "sources"):
@@ -99,6 +99,7 @@ def test_base_config_defines_the_nightly_schema():
     assert base["fjob"]["cluster"] is None
     assert base["fjob"]["env"] == {"PULL_PULL_SHA": None, "PULL_NUMBER": None}
     assert base["fjob"]["capture_pod_logs"] is True, "pod log capture defaults to on"
+    assert base["force"] is False, "the nightly run must stay version-gated by default"
     # non-null defaults: any non-empty string is a valid value
     assert isinstance(base["fjob"]["pipeline"], str) and base["fjob"]["pipeline"]
     assert isinstance(base["fjob"]["owner"], str) and base["fjob"]["owner"]
@@ -162,3 +163,72 @@ def test_nightly_status_parameters_include_child_mlflow_parent_url(monkeypatch, 
         == "https://mlflow.example/#/experiments/17/runs/parent-run/artifacts"
     )
     assert parameters["test_experiment"] == "mcp-gw-cpt-ghcr"
+
+
+class _FakeVerifier:
+    """Verifier stub with a fixed last-tested version."""
+
+    last_tested: str | None = "digest-abc"
+
+    def __init__(self, cfg):
+        pass
+
+    def get_last_tested_version(self):
+        return self.last_tested
+
+
+def _run_confirm_nightly(monkeypatch, tmp_path, *, force, last_tested="digest-abc"):
+    """Run _confirm_nightly against stubs; returns (metadata, job_submitted)."""
+    from projects.core.nightly.base_receiver import ResolvedImage
+
+    _FakeVerifier.last_tested = last_tested
+    submitted = []
+
+    def fake_create(*args, **kwargs):
+        submitted.append(args)
+        return {"run_url": "https://mlflow.example/child"}
+
+    monkeypatch.setattr(nightly_handler, "_resolve_class", lambda path: _FakeVerifier)
+    monkeypatch.setattr(nightly_handler, "_create_fournos_job", fake_create)
+    monkeypatch.setattr(nightly_handler.env, "ARTIFACT_DIR", tmp_path)
+    monkeypatch.setattr(nightly_handler.ci_lib, "add_notification_file", lambda *a, **k: None)
+
+    class _Cfg:
+        def get_config(self, key, *args, **kwargs):
+            assert key == "nightly.force", f"unexpected config fetch: {key}"
+            return force
+
+    monkeypatch.setattr(nightly_handler.config, "project", _Cfg())
+
+    metadata = nightly_handler._confirm_nightly(
+        "proj", ResolvedImage(version="digest-abc", overrides={}), "src", {"class": "fake"}
+    )
+    return metadata, bool(submitted)
+
+
+def test_force_retriggers_despite_matching_version(monkeypatch, tmp_path):
+    """nightly.force ignores the verifier verdict and submits the child job."""
+    metadata, submitted = _run_confirm_nightly(monkeypatch, tmp_path, force=True)
+
+    assert submitted
+    assert metadata == {"run_url": "https://mlflow.example/child"}
+    assert (tmp_path / "nightly_outcome.txt").read_text() == "success"
+
+
+def test_matching_version_noops_without_force(monkeypatch, tmp_path):
+    """Without force, an already-tested version is a no-op."""
+    metadata, submitted = _run_confirm_nightly(monkeypatch, tmp_path, force=False)
+
+    assert not submitted
+    assert metadata is None
+    assert (tmp_path / "nightly_outcome.txt").read_text() == "no-op"
+
+
+def test_new_version_triggers_without_force(monkeypatch, tmp_path):
+    """Without force, a version difference still triggers the child job."""
+    metadata, submitted = _run_confirm_nightly(
+        monkeypatch, tmp_path, force=False, last_tested="digest-old"
+    )
+
+    assert submitted
+    assert (tmp_path / "nightly_outcome.txt").read_text() == "success"
