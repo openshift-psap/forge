@@ -107,7 +107,8 @@ does not match the serving setup.
 
 For a custom recipe, use `runtime.router.config_file` to name a YAML file in
 the scheduler config directory, or `runtime.router.config_yaml` to provide
-the whole EndpointPickerConfig as a YAML string. Each run accepts one of
+the whole EndpointPickerConfig as a YAML string. Inline YAML supplies its own
+calibration values. Each run accepts one of
 `recipe`, `config_file`, or `config_yaml`. Forge checks the document and
 profile references before rendering it. The deployed EPP checks plugin
 availability and parameters at startup, so select an image compatible with

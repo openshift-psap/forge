@@ -276,6 +276,7 @@ def _load_scheduler_with_epp_config(
     router_placeholder = config.project.get_config("runtime.router.template.placeholder")
     epp_config_dir = config.project.get_config("runtime.router.epp")
 
+    model_peak = None
     if config_yaml is not None:
         try:
             epp_config_data = yaml.safe_load(config_yaml)
@@ -283,9 +284,10 @@ def _load_scheduler_with_epp_config(
             raise ValueError("EPP config_yaml is not valid YAML") from None
     else:
         epp_config_data = _load_yaml(config_dir / epp_config_dir / Path(scheduler_manifest).name)
+        model_peak = config.project.get_config("runtime.router.peak_prefill_throughput")
     document = configure_epp(
         epp_config_data,
-        peak_prefill_throughput=config.project.get_config("runtime.router.peak_prefill_throughput"),
+        peak_prefill_throughput=model_peak,
         weights=weights,
     )
     rendered_config = yaml.safe_dump(document, default_flow_style=False, sort_keys=False).strip()

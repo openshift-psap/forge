@@ -218,12 +218,25 @@ def test_installed_router_recipe_leaves_plugin_config_to_kserve() -> None:
 
 def test_custom_epp_yaml_is_rendered_and_validated() -> None:
     _init_project_config()
+    core_config.project.apply_preset("gpt-oss")
     source = {
         "apiVersion": "llm-d.ai/v1",
         "kind": "EndpointPickerConfig",
-        "plugins": [{"type": "queue-scorer", "name": "queue"}],
+        "plugins": [
+            {"type": "queue-scorer", "name": "queue"},
+            {
+                "type": "prefix-cache-affinity-filter",
+                "parameters": {"peakPrefillThroughput": 31011},
+            },
+        ],
         "schedulingProfiles": [
-            {"name": "default", "plugins": [{"pluginRef": "queue", "weight": 4}]}
+            {
+                "name": "default",
+                "plugins": [
+                    {"pluginRef": "queue", "weight": 4},
+                    {"pluginRef": "prefix-cache-affinity-filter"},
+                ],
+            }
         ],
     }
     core_config.project.set_config("runtime.router.config_yaml", yaml.safe_dump(source))
