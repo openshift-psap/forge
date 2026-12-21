@@ -12,7 +12,7 @@ metadata:
     - apiVersion: apps/v1
       kind: Deployment
       name: "{{ name }}"
-      uid: {{ deployment_uid | tojson }}
+      uid: "{{ deployment_uid }}"
 {% endif %}
 spec:
   type: ClusterIP

@@ -20,7 +20,7 @@ spec:
     spec:
       containers:
         - name: sim
-          image: {{ image | tojson }}
+          image: "{{ image }}"
           command: ["/app/llm-d-inference-sim"]
           args:
             - "--port={{ port }}"
@@ -33,9 +33,9 @@ spec:
 {% endif %}
             - "--max-num-seqs={{ max_num_seqs }}"
             - "--max-model-len={{ max_model_len }}"
-            - {{ ("--time-to-first-token=" ~ time_to_first_token) | tojson }}
-            - {{ ("--inter-token-latency=" ~ inter_token_latency) | tojson }}
-            - {{ ("--mode=" ~ mode) | tojson }}
+            - "--time-to-first-token={{ time_to_first_token }}"
+            - "--inter-token-latency={{ inter_token_latency }}"
+            - "--mode={{ mode }}"
             - "--logtostderr=true"
           ports:
             - containerPort: {{ port }}

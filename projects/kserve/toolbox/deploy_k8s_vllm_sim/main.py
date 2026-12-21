@@ -29,18 +29,30 @@ DEFAULTS = {
 }
 
 
-def _validate_names(name, namespace):
+def _validate_inputs(name, namespace, image, time_to_first_token, inter_token_latency, mode):
     for field, value in (("name", name), ("namespace", namespace)):
         if not isinstance(value, str) or not re.fullmatch(
             r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?", value
         ):
             raise ValueError(f"Invalid simulator {field}: expected a DNS label")
 
+    # Reject YAML escapes and line breaks before replace mode deletes any resources.
+    for field, value in (
+        ("image", image),
+        ("time_to_first_token", time_to_first_token),
+        ("inter_token_latency", inter_token_latency),
+        ("mode", mode),
+    ):
+        if not isinstance(value, str) or not value.isprintable() or '"' in value or "\\" in value:
+            raise ValueError(f"Invalid simulator {field}: expected a simple string")
+
 
 def preview(*, name, namespace, model_name, image, inter_token_latency, **overrides):
     """Render the requested simulator without creating files or calling oc."""
-    _validate_names(name, namespace)
     options = DEFAULTS | overrides
+    _validate_inputs(
+        name, namespace, image, options["time_to_first_token"], inter_token_latency, options["mode"]
+    )
     return [
         manifests.render_deployment(
             name=name,
@@ -94,7 +106,7 @@ def run(
         wait_for_ready: Wait for available replicas unless the caller performs readiness checks.
         resource_labels: Additional ownership labels required in retain mode.
     """
-    _validate_names(name, namespace)
+    _validate_inputs(name, namespace, image, time_to_first_token, inter_token_latency, mode)
     if existing_policy not in ("replace", "retain"):
         raise ValueError("existing_policy must be replace or retain")
     if resource_labels and existing_policy != "retain":

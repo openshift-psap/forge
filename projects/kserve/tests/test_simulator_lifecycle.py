@@ -91,12 +91,40 @@ def test_reject_invalid_names_before_replacement(monkeypatch, field, value):
     execute.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("image", 'bad"image'),
+        ("mode", "random\\nother"),
+        ("time_to_first_token", "1s\nother"),
+        ("inter_token_latency", '30ms"'),
+    ],
+)
+def test_simple_values_are_checked_before_replacement(monkeypatch, field, value):
+    execute = Mock()
+    monkeypatch.setattr(main, "execute_tasks", execute)
+    settings = dict(
+        namespace="lab",
+        name="sim",
+        image="test/sim:v1",
+        model_name="demo",
+        inter_token_latency="30ms",
+    )
+    settings[field] = value
+    with pytest.raises(ValueError, match=field):
+        main.preview(**settings)
+    with pytest.raises(ValueError, match=field):
+        main.run(**settings)
+    execute.assert_not_called()
+
+
 def test_preview_preserves_string_names_and_quoted_flags():
     deploy, svc = main.preview(
         namespace="123",
         name="on",
         image="test/image:tag",
         model_name='a: "quoted" # model',
+        served_model_names=['alias: "two" # model'],
         inter_token_latency="25ms",
     )
     for obj in (deploy, svc):
@@ -104,9 +132,10 @@ def test_preview_preserves_string_names_and_quoted_flags():
         assert obj["metadata"]["namespace"] == "123"
     assert svc["spec"]["selector"]["app"] == "on"
     assert "ownerReferences" not in svc["metadata"]
-    assert (
-        '--model=a: "quoted" # model' in deploy["spec"]["template"]["spec"]["containers"][0]["args"]
-    )
+    container = deploy["spec"]["template"]["spec"]["containers"][0]
+    assert container["image"] == "test/image:tag"
+    assert 'alias: "two" # model' in container["args"]
+    assert '--model=a: "quoted" # model' in container["args"]
 
 
 def test_custom_preview_and_retain_sources_match(tmp_path, monkeypatch):
