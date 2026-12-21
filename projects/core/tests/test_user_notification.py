@@ -97,6 +97,58 @@ def test_warning_flips_step_status(tmp_path):
     assert _get_overall_step_status(tmp_path) == StepStatus.WARNING
 
 
+def _write_step_status(step_root: Path, name: str, category) -> None:
+    """Write a step directory with a run.log and a single exit record."""
+    step_dir = step_root / name
+    step_dir.mkdir()
+    (step_dir / "run.log").write_text("log content\n")
+    (step_dir / CI_METADATA_DIRNAME).mkdir()
+
+    exit_status = ci_lib.ExitStatus()
+    exit_status.add(0, category, "reason")
+    exit_status.save(step_dir / CI_METADATA_DIRNAME)
+
+
+def test_all_work_steps_skipped_reports_skipped(tmp_path, monkeypatch):
+    """A run whose every work step was skipped reports SKIPPED overall —
+    the export step only builds the notification and does not count as work."""
+    monkeypatch.setenv("FOURNOS_STEP_NAME", "01__export-artifacts")
+
+    _write_step_status(tmp_path, "00__nightly", ci_lib.ExitCategory.SKIPPED)
+    _write_step_status(tmp_path, "01__export-artifacts", ci_lib.ExitCategory.SUCCESS)
+
+    assert _get_overall_step_status(tmp_path) == StepStatus.SKIPPED
+
+
+def test_one_skipped_step_among_successful_ones_stays_success(tmp_path):
+    """A skipped phase in an otherwise-successful pipeline keeps the overall
+    status at SUCCESS (e.g. a skipped pre-cleanup in a full run)."""
+    _write_step_status(tmp_path, "00__pre-cleanup", ci_lib.ExitCategory.SKIPPED)
+    _write_step_status(tmp_path, "01__prepare", ci_lib.ExitCategory.SUCCESS)
+
+    assert _get_overall_step_status(tmp_path) == StepStatus.SUCCESS
+
+
+def test_skipped_run_renders_skipped_verdict(tmp_path):
+    """A run whose work steps were all skipped renders the ⏭️ SKIPPED verdict,
+    not 'completed with success'."""
+    from projects.core.library.export_notifications import (
+        ExportStatus,
+        _build_enhanced_notification,
+    )
+    from projects.core.notifications.provider import FINISH_REASON_SKIPPED
+
+    status = ExportStatus(success=True, final_status="success")
+
+    notification, _notification_ok = _build_enhanced_notification(
+        tmp_path, "ag_praxis", FINISH_REASON_SKIPPED, status, StepStatus.SKIPPED
+    )
+
+    assert "⏭️" in notification
+    assert "SKIPPED" in notification
+    assert "completed with success" not in notification
+
+
 def test_check_user_notification_warnings_ignores_other_levels(tmp_path):
     notifications_dir = tmp_path / user_notification.DIRECTORY_NAME
     notifications_dir.mkdir()

@@ -31,6 +31,7 @@ from projects.core.library.step_status import StepStatus
 from projects.core.notifications.provider import (
     FINISH_REASON_COMPLETED,
     FINISH_REASON_COMPLETED_WITH_CENSORING,
+    FINISH_REASON_SKIPPED,
     NotificationContext,
 )
 from projects.core.notifications.send import send_notification
@@ -562,6 +563,8 @@ def _extract_finish_reason_from_status(
         return "export failed"
     elif step_status == StepStatus.FAILURE:
         return "failed"
+    elif step_status == StepStatus.SKIPPED:
+        return FINISH_REASON_SKIPPED
     elif status.censoring_occurred:
         return FINISH_REASON_COMPLETED_WITH_CENSORING
     else:
@@ -638,6 +641,10 @@ def _build_enhanced_notification(
         status_emoji = "⚠️"
         status_reason = "censoring detected"
         status_what = "completed"
+    elif step_status == StepStatus.SKIPPED:
+        status_emoji = "⏭️"
+        status_reason = None
+        status_what = "SKIPPED"
     else:
         status_emoji = "✅"
         status_reason = None
@@ -1582,12 +1589,19 @@ def _get_overall_status_from_steps(artifact_dir: Path) -> str:
 
 
 def _get_overall_step_status(artifact_dir: Path) -> StepStatus:
-    """Check all step exit statuses and return overall status as StepStatus enum."""
+    """Check all step exit statuses and return overall status as StepStatus enum.
+
+    The overall status is ``SKIPPED`` when every work step was skipped (e.g.
+    a nightly run that found no new version): the export step is excluded
+    from that decision, as it always runs to build this very notification.
+    """
 
     try:
         current_step_name = Path(env.BASE_ARTIFACT_DIR).name
+        export_step_name = os.environ.get("FOURNOS_STEP_NAME", "")
 
         step_statuses = []
+        work_step_statuses = []
 
         for step_dir in sorted(artifact_dir.iterdir()):
             if not step_dir.is_dir():
@@ -1603,6 +1617,12 @@ def _get_overall_step_status(artifact_dir: Path) -> StepStatus:
             _emoji, status, _exit_status = _read_step_exit_status(step_dir, current_step_name)
             step_statuses.append(status)
 
+            # The export step always succeeds (it is the bookkeeping that
+            # builds this notification) — exclude it from the work statuses
+            # that decide whether the run did no work at all.
+            if step_dir.name != export_step_name:
+                work_step_statuses.append(status)
+
             # Check for postprocess warnings in this step (always check, regardless of exit status)
             postprocess_status = _check_postprocess_warnings(step_dir)
             step_statuses.append(postprocess_status)
@@ -1611,7 +1631,7 @@ def _get_overall_step_status(artifact_dir: Path) -> StepStatus:
             user_notification_status = _check_user_notification_warnings(step_dir)
             step_statuses.append(user_notification_status)
 
-        # Priority: failure > ongoing > warning > unknown > success
+        # Priority: failure > warning > unknown > ongoing > skipped > success
         if StepStatus.FAILURE in step_statuses:
             return StepStatus.FAILURE
         elif StepStatus.WARNING in step_statuses:
@@ -1620,6 +1640,10 @@ def _get_overall_step_status(artifact_dir: Path) -> StepStatus:
             return StepStatus.UNKNOWN
         elif StepStatus.ONGOING in step_statuses:
             return StepStatus.ONGOING
+        elif work_step_statuses and all(
+            status == StepStatus.SKIPPED for status in work_step_statuses
+        ):
+            return StepStatus.SKIPPED
         else:
             return StepStatus.SUCCESS
 
