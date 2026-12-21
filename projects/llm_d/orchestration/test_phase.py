@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 import sys
@@ -49,6 +50,13 @@ from projects.llm_d.orchestration.utils import load_yaml, write_yaml
 from projects.llm_d.toolbox.cleanup_test_resources import main as cleanup_test_resources_command
 
 logger = logging.getLogger(__name__)
+
+# Deployments retained by a do_test finalizer because a later run_spec
+# reuses them, as (namespace, llmisvc_name). run_all_tests clears the list
+# when it starts and removes the recorded deployments when the run exits
+# before their group finished (e.g. stop_on_error): a retained GPU-backed
+# deployment must not outlive the run.
+_kept_deployments: list[tuple[str, str]] = []
 
 
 def _delete_resources_by_type(resource_type: str, namespace: str, description: str) -> None:
@@ -293,8 +301,11 @@ def run_all_tests(stop_on_error: bool = False) -> int:
     # llm_d methodology (docs/benchmark-isolation.md), and stateful
     # deployment shapes (EPP prefix-cache learning, P/D KV transfer, KV
     # offload) must not silently carry one workload's state into the next
-    # one's measurements. Benchmarks with deployment_overrides never share:
-    # their rendered manifest is their own.
+    # one's measurements. Benchmarks configuring their own serving settings
+    # (deployment_overrides, or benchmark vllm_args — including the
+    # benchmark default) share only with run_specs whose effective settings
+    # are identical, so a reused deployment serves the configuration the
+    # benchmark asked for.
     share_deployments = config.project.get_config(
         "runtime.share_deployment_between_run_specs", False
     )
@@ -303,21 +314,32 @@ def run_all_tests(stop_on_error: bool = False) -> int:
         with runtime_config.activate_run_spec(run_spec):
             key = (run_spec.model_name, run_spec.deployment_profile_name, run_spec.namespace)
             try:
-                has_own_manifest = bool(runtime_config.get_benchmark_deployment_overrides())
+                overrides = runtime_config.get_benchmark_deployment_overrides() or None
+                workload = runtime_config.get_workload_config() or {}
+                serving_args = workload.get("vllm_args") or None
             except Exception:
                 # An unresolvable benchmark must not block the other entries
                 # from running (stop_on_error=False semantics): give it a
                 # unique key and let its own do_test report the failure.
-                has_own_manifest = True
-            if not share_deployments or has_own_manifest:
-                # Include the occurrence so the key is unique: benchmarks
-                # rendering their own manifest, and duplicate benchmark list
-                # entries (e.g. [short, short]), must never share a
-                # deployment without the opt-in.
-                key = (*key, run_spec.benchmark_key, run_index)
+                key = (*key, run_index)
+            else:
+                if not share_deployments:
+                    # Isolation default: every occurrence deploys on its own
+                    # (duplicate benchmark list entries never share).
+                    key = (*key, run_index)
+                elif overrides or serving_args:
+                    # The benchmark configures serving settings: include them
+                    # in the key so only identical settings share.
+                    key = (
+                        *key,
+                        json.dumps(overrides, sort_keys=True, default=str),
+                        json.dumps(serving_args, sort_keys=True, default=str),
+                    )
         deployment_keys.append(key)
 
     succeeded_keys: set = set()
+    completed = False
+    _kept_deployments.clear()
     try:
         for run_index, run_spec in enumerate(run_specs):
             with runtime_config.activate_run_spec(run_spec):
@@ -358,12 +380,42 @@ def run_all_tests(stop_on_error: bool = False) -> int:
                         if stop_on_error:
                             logger.error("Stopping due to stop_on_error")
                             return 1
+        completed = True
     finally:
+        if not completed:
+            # The run exits before some sharing groups finished: remove the
+            # deployments their specs retained for later run_specs.
+            _remove_kept_deployments()
         # After every run_spec: the injector is shared across them, removing
         # it between specs would break the next spec's injection.
         teardown_profiler_injector_after_all_tests()
 
     return max_exit_code
+
+
+def _remove_kept_deployments() -> None:
+    """Remove the deployments retained for later run_specs.
+
+    Called when run_all_tests exits before a sharing group finished (early
+    return or exception): the retained GPU-backed deployments must not
+    outlive the run. Uses the cleanup toolbox, per the orchestration rules;
+    the deletion is idempotent when the group's last spec already removed
+    the deployment.
+    """
+    if not _kept_deployments:
+        return
+
+    logger.info("Removing %d deployment(s) retained for later run_specs", len(_kept_deployments))
+    for namespace, llmisvc_name in _kept_deployments:
+        try:
+            cleanup_test_resources_command.run(
+                namespace=namespace,
+                inference_service_name=llmisvc_name,
+                delete_inference_service=True,
+            )
+        except Exception:
+            logger.exception("Failed to remove retained deployment %s/%s", namespace, llmisvc_name)
+    _kept_deployments.clear()
 
 
 def run() -> int:
@@ -1469,6 +1521,7 @@ def cleanup_test_resources(llmisvc_name: str | None, *, keep_deployment: bool = 
             "Keeping LLMInferenceService %s for a later run_spec reusing this deployment",
             llmisvc_name,
         )
+        _kept_deployments.append((namespace, llmisvc_name))
 
     cleanup_test_resources_command.run(
         namespace=namespace,

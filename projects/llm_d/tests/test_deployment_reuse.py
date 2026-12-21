@@ -97,9 +97,10 @@ def test_run_all_tests_does_not_share_deployments_by_default(monkeypatch):
 
 
 def test_run_all_tests_does_not_share_benchmarks_with_deployment_overrides(monkeypatch):
-    """Benchmarks carrying deployment_overrides render their own manifest
-    (e.g. a workload-specific --max-model-len): they must never reuse a
-    deployment configured for another workload, even with sharing enabled."""
+    """Benchmarks carrying different deployment_overrides render their own
+    manifest (e.g. a workload-specific --max-model-len): they must never
+    reuse a deployment configured for another workload, even with sharing
+    enabled. Identical overrides (identical manifest) may share."""
     _init_project_config()
     _enable_sharing()
     run_specs = [
@@ -107,10 +108,15 @@ def test_run_all_tests_does_not_share_benchmarks_with_deployment_overrides(monke
         _run_spec("openai/gpt-oss-120b", "simple-tp1-x1", "profile4"),
     ]
     calls = _capture_do_test_calls(monkeypatch, run_specs)
+
+    overrides = iter(
+        [
+            {"vllm_extra": {"args": {"max_model_len": 8192}}},
+            {"vllm_extra": {"args": {"max_model_len": 32768}}},
+        ]
+    )
     monkeypatch.setattr(
-        runtime_config,
-        "get_benchmark_deployment_overrides",
-        lambda: {"vllm_extra": {"args": {"max_model_len": 8192}}},
+        runtime_config, "get_benchmark_deployment_overrides", lambda: next(overrides)
     )
 
     assert run_all_tests() == 0
@@ -387,3 +393,113 @@ def test_reuse_resumes_after_a_successful_reused_spec(monkeypatch):
     assert calls[1] == {"reuse_deployment": True, "keep_deployment": True}
     # The deployment survived the failed middle spec: reuse continues.
     assert calls[2] == {"reuse_deployment": True, "keep_deployment": False}
+
+
+def test_benchmarks_with_different_serving_args_do_not_share(monkeypatch):
+    """Benchmarks configure serving settings via their own vllm_args (e.g.
+    max_model_len, filled from the benchmark default when absent): a reused
+    deployment must serve the configuration the benchmark asked for, so
+    benchmarks with different effective serving settings never share."""
+    _init_project_config()
+    _enable_sharing()
+    run_specs = [
+        _run_spec("openai/gpt-oss-120b", "simple-tp1-x1", "short"),
+        _run_spec("openai/gpt-oss-120b", "simple-tp1-x1", "concurrent-1k-1k"),
+    ]
+    calls = _capture_do_test_calls(monkeypatch, run_specs)
+
+    serving_args = iter(
+        [
+            {"max_model_len": 4096},
+            {"max_model_len": 8192},
+        ]
+    )
+    monkeypatch.setattr(
+        runtime_config, "get_workload_config", lambda: {"vllm_args": next(serving_args)}
+    )
+
+    assert run_all_tests() == 0
+
+    assert all(call == {"reuse_deployment": False, "keep_deployment": False} for call in calls)
+
+
+def test_benchmarks_with_identical_serving_args_share(monkeypatch):
+    """Equal effective serving settings (e.g. two workloads both configured
+    for max_model_len=40960) can share a deployment with the opt-in."""
+    _init_project_config()
+    _enable_sharing()
+    run_specs = [
+        _run_spec("openai/gpt-oss-120b", "simple-tp1-x1", "concurrent-8k-1k"),
+        _run_spec("openai/gpt-oss-120b", "simple-tp1-x1", "heavy-heterogeneous"),
+    ]
+    calls = _capture_do_test_calls(monkeypatch, run_specs)
+
+    monkeypatch.setattr(
+        runtime_config,
+        "get_workload_config",
+        lambda: {"vllm_args": {"max_model_len": 40960}},
+    )
+
+    assert run_all_tests() == 0
+
+    assert calls[0] == {"reuse_deployment": False, "keep_deployment": True}
+    assert calls[1] == {"reuse_deployment": True, "keep_deployment": False}
+
+
+def test_stopped_run_removes_retained_deployments(monkeypatch):
+    """stop_on_error stops the run before the group's last spec removes the
+    shared deployment: the retained GPU-backed deployment must be removed
+    before run_all_tests exits."""
+    _init_project_config()
+    _enable_sharing()
+    run_specs = [
+        _run_spec("openai/gpt-oss-120b", "simple-tp1-x1", "profile1"),
+        _run_spec("openai/gpt-oss-120b", "simple-tp1-x1", "profile4"),
+    ]
+    calls = _capture_do_test_calls(monkeypatch, run_specs)
+
+    toolbox_calls = []
+
+    def fake_toolbox_run(**kwargs):
+        toolbox_calls.append(kwargs)
+
+    monkeypatch.setattr(test_phase.cleanup_test_resources_command, "run", fake_toolbox_run)
+
+    def keep_then_fail(**kwargs):
+        calls.append(kwargs)
+        # Simulate the spec's finalizer retaining the deployment, then failing.
+        test_phase.cleanup_test_resources("llm-d-simple-tp1-x1", keep_deployment=True)
+        return 1
+
+    monkeypatch.setattr(test_phase, "do_test", keep_then_fail)
+    monkeypatch.setattr(test_phase, "_remove_kept_deployments", test_phase._remove_kept_deployments)
+
+    assert run_all_tests(stop_on_error=True) == 1
+
+    # The spec's finalizer retained the deployment ...
+    assert any(c["delete_inference_service"] is False for c in toolbox_calls)
+    # ... and the early exit removed it.
+    assert any(
+        c["delete_inference_service"] is True
+        and c["inference_service_name"] == "llm-d-simple-tp1-x1"
+        for c in toolbox_calls
+    )
+    assert not test_phase._kept_deployments
+
+
+def test_completed_run_does_not_touch_retained_deployments(monkeypatch):
+    """A normally-completed run leaves the (already removed) deployments
+    alone: the early-exit removal must not run."""
+    _init_project_config()
+    _enable_sharing()
+    run_specs = [
+        _run_spec("openai/gpt-oss-120b", "simple-tp1-x1", "profile1"),
+        _run_spec("openai/gpt-oss-120b", "simple-tp1-x1", "profile4"),
+    ]
+    _capture_do_test_calls(monkeypatch, run_specs)
+
+    removals = []
+    monkeypatch.setattr(test_phase, "_remove_kept_deployments", lambda: removals.append(True))
+
+    assert run_all_tests() == 0
+    assert not removals
