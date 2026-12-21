@@ -104,6 +104,36 @@ def test_base_config_defines_the_nightly_schema():
     assert isinstance(base["fjob"]["owner"], str) and base["fjob"]["owner"]
 
 
+def test_noop_nightly_exits_skipped():
+    """A no-op night (no new version, no child job) reports the skipped category."""
+    from projects.core.library.ci import ExitCategory
+    from projects.core.nightly.entrypoint import _exit_status
+
+    exit_code, category, reason = _exit_status("no-op")
+
+    assert exit_code == 0
+    assert category == ExitCategory.SKIPPED
+    assert "no new image version" in reason
+
+
+def test_successful_nightly_exits_success():
+    """A night that launched the child job reports the success category."""
+    from projects.core.nightly.entrypoint import _exit_status
+
+    assert _exit_status("success") is None
+
+
+def test_unknown_nightly_outcome_is_rejected():
+    """An outcome that escaped the handler's contract raises instead of
+    silently reporting success."""
+    import pytest
+
+    from projects.core.nightly.entrypoint import _exit_status
+
+    with pytest.raises(ValueError, match="Unknown nightly outcome"):
+        _exit_status("error")
+
+
 def test_nightly_status_parameters_include_child_mlflow_parent_url(monkeypatch, tmp_path):
     monkeypatch.setattr(nightly_handler.env, "ARTIFACT_DIR", tmp_path)
     (tmp_path / "nightly_outcome.txt").write_text("success")

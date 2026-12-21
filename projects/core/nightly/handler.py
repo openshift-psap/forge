@@ -265,8 +265,12 @@ def _create_test_metadata(
     logger.info("Wrote nightly MLflow parameters: %s", sorted(parameters))
 
 
-def run():
-    """Entrypoint for the nightly phase."""
+def run() -> str:
+    """Entrypoint for the nightly phase.
+
+    Returns the run outcome, ``"no-op"`` (no new version) or ``"success"``
+    (child job launched); error paths raise.
+    """
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
     project = config.project.get_config("project.name")
@@ -304,3 +308,6 @@ def run():
             raise
     finally:
         _create_test_metadata(image_version, version_parameter, child_mlflow_run_metadata)
+
+    outcome_file = env.ARTIFACT_DIR / NIGHTLY_OUTCOME_FILE
+    return outcome_file.read_text().strip() if outcome_file.exists() else "error"
