@@ -4,6 +4,7 @@
 __defaults: projects/core/agentic_review/defaults.yaml
 
 # The skeleton project keeps the agent review off by default: the
-# `agentic_review` preset turns it on (presets.d/presets.yaml).
+# `agentic_review` preset (shipped by the module, projects/core/agentic_review/
+# presets.yaml) turns it on.
 
 enabled: false
