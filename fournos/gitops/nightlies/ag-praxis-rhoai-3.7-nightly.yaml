@@ -1,0 +1,33 @@
+# Recurring FournosJob running the ag_praxis nightly-status check.
+#
+# `spec.schedule` makes this CR a recurring template: the fournos operator
+# keeps it in Recurring phase and creates a child FournosJob on every cron
+# tick. The template itself never runs a pipeline.
+#
+# Each child runs the `nightly` pipeline (core nightly handler) with the
+# `nightly-status` preset: it resolves the latest
+# quay.io/rhoai/rhoai-fbc-fragment:rhoai-3.7-nightly digest, compares it
+# against the last tested version in the `nightly-rhoai-ag-praxis` MLflow
+# experiment, and — when a new version is detected — creates a forge-full
+# child FournosJob on the forge-smoke-testing cluster running the ag_praxis
+# full pipeline against it.
+#
+# No `spec.env` is set, so every run uses the code baked into the current
+# forge-core image. `spec.secretRefs` is filled in by the resolve step from
+# the project configuration.
+apiVersion: fournos.dev/v1
+kind: FournosJob
+metadata:
+  name: ag-praxis-rhoai-3.7-nightly
+spec:
+  schedule: "0 0 * * *" # every day at 00:00 UTC (01:00 CET)
+  owner: kpouget
+  displayName: ag_praxis nightly on RHOAI 3.7
+  clusterless: true
+  exclusive: false
+  pipeline: nightly
+  executionEngine:
+    forge:
+      project: ag_praxis
+      args:
+        - nightly-status
