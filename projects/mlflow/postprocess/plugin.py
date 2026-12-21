@@ -21,6 +21,7 @@ from projects.caliper.postprocess.helpers.visualization_utils import (
 )
 from projects.caliper.postprocess.prometheus.report import assemble_report
 from projects.mlflow.postprocess.resources import (
+    mlflow_otlp_internal_timeline,
     postgresql_details,
     postgresql_timeline,
     read_postgresql_diagnostics,
@@ -364,6 +365,7 @@ class ReplayPlugin(PostProcessingPlugin):
         performance_name = f"{report_stem}_performance.html"
         resources_name = f"{report_stem}_resources.html"
         postgresql_name = f"{report_stem}_postgresql.html"
+        otlp_internal_name = f"{report_stem}_otlp_internal.html"
         matrix_comparison = (
             '<div class="metric-section" id="matrix-comparison"><h2>Matrix comparison</h2>'
             "<p>Each metric has its own chart and legend. Bars compare configurations; hover for the full configuration and exact value.</p>"
@@ -384,6 +386,7 @@ class ReplayPlugin(PostProcessingPlugin):
             ("Replay performance", performance_name),
             ("Resource utilization", resources_name),
             ("PostgreSQL", postgresql_name),
+            ("MLflow OTLP internals", otlp_internal_name),
         ]
 
         def page_navigation(active_title):
@@ -410,6 +413,7 @@ class ReplayPlugin(PostProcessingPlugin):
             postgresql_timeline(samples, run_labels),
             postgresql_details(rows, labels),
         ]
+        otlp_internal_sections = [mlflow_otlp_internal_timeline(samples, run_labels)]
         css = """
         body { max-width: 1500px; margin: 0 auto; padding: 24px; color: #15253b; background: #f5f7fa; }
         h1 { color: #10233d; margin-top: 8px; } h2 { color: #10233d; }
@@ -470,6 +474,7 @@ class ReplayPlugin(PostProcessingPlugin):
             "Replay performance": performance_sections,
             "Resource utilization": resource_sections,
             "PostgreSQL": postgresql_sections,
+            "MLflow OTLP internals": otlp_internal_sections,
         }
         reports = []
         for page_title, filename in page_files:

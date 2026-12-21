@@ -118,6 +118,46 @@ def timeline(rows, labels):
     )
 
 
+def mlflow_otlp_internal_timeline(rows, labels):
+    """Render MLflow's OTLP ingestion counters and histogram percentiles."""
+    metrics = [
+        ("Successfully ingested spans · spans/s", "mlflow_otlp_spans_ingested_rate", "spans/s"),
+        ("OTLP requests · requests/s", "mlflow_otlp_requests_rate", "requests/s"),
+        ("Ingestion server errors · errors/s", "mlflow_otlp_ingestion_errors_rate", "errors/s"),
+        ("Request duration · p50 ms", "mlflow_otlp_request_p50_ms", "ms"),
+        ("Request duration · p95 ms", "mlflow_otlp_p95", "ms"),
+        ("Request duration · p99 ms", "mlflow_otlp_request_p99_ms", "ms"),
+        ("Raw request payload · p50 MiB", "mlflow_otlp_payload_p50_mib", "MiB"),
+        ("Raw request payload · p95 MiB", "mlflow_otlp_payload_p95_mib", "MiB"),
+        ("Raw request payload · p99 MiB", "mlflow_otlp_payload_p99_mib", "MiB"),
+        ("Spans per request · p50", "mlflow_otlp_spans_per_request_p50", "spans/request"),
+        ("Spans per request · p95", "mlflow_otlp_spans_per_request_p95", "spans/request"),
+        ("Spans per request · p99", "mlflow_otlp_spans_per_request_p99", "spans/request"),
+    ]
+    missing = [title for title, key, _ in metrics if not any(samples.get(key) for samples in rows)]
+    description = (
+        "Counter metrics are shown as per-second rates. Histogram percentiles are calculated "
+        "from one-minute bucket rates and combined across MLflow replicas. Payload size is the "
+        "raw request body before decompression."
+    )
+    if missing:
+        description += (
+            " No samples were captured for: "
+            + "; ".join(missing)
+            + ". An absent series means Prometheus returned no samples; a counter with no events "
+            "may not be instantiated, while a missing histogram may indicate no requests or an "
+            "unavailable scrape."
+        )
+    return _time_series_section(
+        rows,
+        labels,
+        metrics,
+        "MLflow OTLP internals",
+        description,
+        empty_message="No MLflow OTLP internal metrics were captured for these runs.",
+    )
+
+
 def resource_timeline(rows, labels):
     """Render MLflow and PostgreSQL CPU and memory charts for the resource page."""
     metrics = [
@@ -279,7 +319,9 @@ def read_postgresql_diagnostics(paths):
     return captured
 
 
-def _time_series_section(rows, labels, metrics, heading, description, group_map=None):
+def _time_series_section(
+    rows, labels, metrics, heading, description, group_map=None, empty_message=None
+):
     import plotly.graph_objects as go
 
     cards = []
@@ -408,6 +450,11 @@ def _time_series_section(rows, labels, metrics, heading, description, group_map=
         )
 
     if not cards:
+        if empty_message:
+            return (
+                f'<div class="metric-section"><h2>{escape(heading)}</h2>'
+                f"<p>{escape(description)}</p><p>{escape(empty_message)}</p></div>"
+            )
         return ""
 
     return (

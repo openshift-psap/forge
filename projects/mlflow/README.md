@@ -369,6 +369,12 @@ pre-replay activity. The OTLP latency panel requires a server exposing
 `mlflow_otlp_request_duration_seconds_bucket`. Missing samples are omitted
 from summaries and KPIs.
 
+The report also includes an **MLflow OTLP internals** page. It plots ingested
+spans and ingestion errors as rates, and p50/p95/p99 values for request
+duration, raw payload size, and spans per request. Histogram percentiles are
+calculated from one-minute bucket rates aggregated across MLflow replicas;
+the page calls out metric series that were not captured.
+
 Set `prom.capture.db.enabled: false` to skip large archives, or
 `prom.capture.enabled: false` to run only Collector and k6 measurements.
 Set `prom.prepare.user_workload.during_test: false` to leave cluster

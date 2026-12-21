@@ -278,7 +278,9 @@ def finalize_metrics(args, ctx):
             f"({ctx.expected}/{result['k6_spans']}/{point['accepted']}/{point['sent']})"
         )
     if result["k6_sessions"] != args.agents:
-        issues.append(f"completed sessions {result['k6_sessions']} != requested agents {args.agents}")
+        issues.append(
+            f"completed sessions {result['k6_sessions']} != requested agents {args.agents}"
+        )
     for key in (
         "k6_span_errors",
         "k6_dropped_spans",

@@ -30,9 +30,7 @@ def snapshot(namespace):
     pods = oc_get_json("pods", namespace=namespace, selector="app=collector")["items"]
     pods = [pod for pod in pods if not pod["metadata"].get("deletionTimestamp")]
     if len(pods) != COLLECTOR_REPLICAS:
-        raise RuntimeError(
-            f"Expected {COLLECTOR_REPLICAS} Collector pods, found {len(pods)}"
-        )
+        raise RuntimeError(f"Expected {COLLECTOR_REPLICAS} Collector pods, found {len(pods)}")
 
     collectors = {}
     for pod in pods:
@@ -71,7 +69,9 @@ def delta(first, last):
     for name, first_collector in first_collectors.items():
         last_collector = last_collectors[name]
         if first_collector["restarts"] != last_collector["restarts"]:
-            raise RuntimeError(f"Collector pod {name} restarted during replay, counters are invalid")
+            raise RuntimeError(
+                f"Collector pod {name} restarted during replay, counters are invalid"
+            )
         first_metrics = first_collector["metrics"]
         last_metrics = last_collector["metrics"]
         for field in result:

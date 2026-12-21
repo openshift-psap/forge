@@ -72,6 +72,13 @@ def test_capture_and_report(tmp_path, monkeypatch):
         "MLFLOW_NAMESPACE": "opendatahub",
     }
     profile = metrics.load_profile_metadata(project / "metrics/replay.yaml")
+    profile_source = (project / "metrics/replay.yaml").read_text()
+    assert "rate(mlflow_spans_ingested_total{" in profile_source
+    assert "rate(mlflow_otlp_request_duration_seconds_count{" in profile_source
+    assert "rate(mlflow_trace_ingestion_server_errors_total{" in profile_source
+    assert "histogram_quantile(0.50" in profile_source
+    assert "histogram_quantile(0.95" in profile_source
+    assert "histogram_quantile(0.99" in profile_source
     dest = tmp_path / "004__capture_prometheus_metrics_replay/prometheus_metrics"
     dest.mkdir(parents=True)
     for entry in profile:
@@ -115,5 +122,12 @@ def test_capture_and_report(tmp_path, monkeypatch):
     assert "Replay performance" in html and "sha256:123" in html
     assert "OTLP request p95" in html and 'class="plot-card' in html
     assert '<script src="https://cdn.plot.ly/plotly-latest.min.js"></script>' in html
+    otlp_report = path.with_name(f"{path.stem}_otlp_internal.html")
+    assert otlp_report.is_file()
+    otlp_html = otlp_report.read_text()
+    assert "MLflow OTLP internals" in otlp_html
+    assert "Successfully ingested spans" in otlp_html
+    assert "Raw request payload · p95 MiB" in otlp_html
+    assert "Spans per request · p99" in otlp_html
     row = next(csv.DictReader(path.with_name("matrix.csv").read_text().splitlines()))
     assert "samples" not in row and float(row["pg_cpu_mean"]) == 3

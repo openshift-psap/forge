@@ -10,6 +10,50 @@
   description: MLflow OTLP request p95
   unit: ms
   query: 1000 * histogram_quantile(0.95, sum by (le) (rate(mlflow_otlp_request_duration_seconds_bucket{namespace="{{.MLFLOW_NAMESPACE}}"}[1m])))
+- metricName: mlflow_otlp_spans_ingested_rate
+  description: Successfully ingested OTLP spans
+  unit: spans/s
+  query: sum(rate(mlflow_spans_ingested_total{namespace="{{.MLFLOW_NAMESPACE}}",protocol="otlp"}[1m]))
+- metricName: mlflow_otlp_requests_rate
+  description: OTLP trace export requests
+  unit: requests/s
+  query: sum(rate(mlflow_otlp_request_duration_seconds_count{namespace="{{.MLFLOW_NAMESPACE}}"}[1m]))
+- metricName: mlflow_otlp_ingestion_errors_rate
+  description: OTLP trace ingestion server errors
+  unit: errors/s
+  query: sum(rate(mlflow_trace_ingestion_server_errors_total{namespace="{{.MLFLOW_NAMESPACE}}",protocol="otlp"}[1m]))
+- metricName: mlflow_otlp_request_p50_ms
+  description: MLflow OTLP request duration p50
+  unit: ms
+  query: 1000 * histogram_quantile(0.50, sum by (le) (rate(mlflow_otlp_request_duration_seconds_bucket{namespace="{{.MLFLOW_NAMESPACE}}"}[1m])))
+- metricName: mlflow_otlp_request_p99_ms
+  description: MLflow OTLP request duration p99
+  unit: ms
+  query: 1000 * histogram_quantile(0.99, sum by (le) (rate(mlflow_otlp_request_duration_seconds_bucket{namespace="{{.MLFLOW_NAMESPACE}}"}[1m])))
+- metricName: mlflow_otlp_payload_p50_mib
+  description: Raw OTLP request payload size p50
+  unit: MiB
+  query: histogram_quantile(0.50, sum by (le) (rate(mlflow_otlp_request_payload_bytes_bucket{namespace="{{.MLFLOW_NAMESPACE}}"}[1m]))) / 1048576
+- metricName: mlflow_otlp_payload_p95_mib
+  description: Raw OTLP request payload size p95
+  unit: MiB
+  query: histogram_quantile(0.95, sum by (le) (rate(mlflow_otlp_request_payload_bytes_bucket{namespace="{{.MLFLOW_NAMESPACE}}"}[1m]))) / 1048576
+- metricName: mlflow_otlp_payload_p99_mib
+  description: Raw OTLP request payload size p99
+  unit: MiB
+  query: histogram_quantile(0.99, sum by (le) (rate(mlflow_otlp_request_payload_bytes_bucket{namespace="{{.MLFLOW_NAMESPACE}}"}[1m]))) / 1048576
+- metricName: mlflow_otlp_spans_per_request_p50
+  description: Spans per OTLP request p50
+  unit: spans/request
+  query: histogram_quantile(0.50, sum by (le) (rate(mlflow_otlp_spans_per_request_bucket{namespace="{{.MLFLOW_NAMESPACE}}"}[1m])))
+- metricName: mlflow_otlp_spans_per_request_p95
+  description: Spans per OTLP request p95
+  unit: spans/request
+  query: histogram_quantile(0.95, sum by (le) (rate(mlflow_otlp_spans_per_request_bucket{namespace="{{.MLFLOW_NAMESPACE}}"}[1m])))
+- metricName: mlflow_otlp_spans_per_request_p99
+  description: Spans per OTLP request p99
+  unit: spans/request
+  query: histogram_quantile(0.99, sum by (le) (rate(mlflow_otlp_spans_per_request_bucket{namespace="{{.MLFLOW_NAMESPACE}}"}[1m])))
 - metricName: pg_cpu
   description: PostgreSQL CPU
   unit: cores
