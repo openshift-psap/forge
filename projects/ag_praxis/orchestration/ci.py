@@ -27,6 +27,7 @@ from projects.core.library.export import (
     caliper_export_list_optional_vaults,
     caliper_export_list_vaults,
 )
+from projects.core.nightly.entrypoint import nightly_entrypoint
 from projects.core.orchestration.replot import caliper_replot_entrypoint
 from projects.rhoai.library.deploy import list_mandatory_vaults as rhoai_list_mandatory_vaults
 
@@ -44,6 +45,10 @@ def init(presets=None):
     config.init(pathlib.Path(__file__).parent)
 
 
+def _catalog_vault() -> str:
+    return config.project.get_config("platform.rhoai.custom_catalog.pull_secret.vault.name")
+
+
 def init_vaults_for_phase(phase: str):
     """Initialize vaults for a specific CI phase."""
 
@@ -51,7 +56,17 @@ def init_vaults_for_phase(phase: str):
     if phase == "prepare":
         extra_mandatory.extend(rhoai_list_mandatory_vaults())
 
+    if phase == "nightly":
+        # The nightly handler resolves the catalog digest (quay pull secret)
+        # and queries/exports MLflow (verifier + status metadata).
+        extra_mandatory.extend([_catalog_vault(), *caliper_export_list_vaults()])
+
     vault.phase_vault_init(phase, extra_mandatory=(extra_mandatory or None))
+
+
+def _resolve_nightly_vault(spec: dict) -> None:
+    if spec.get("pipeline") == "nightly":
+        spec["secretRefs"] = list(dict.fromkeys([*spec["secretRefs"], _catalog_vault()]))
 
 
 def _signal_callback(sig, frame, log_file):
@@ -155,6 +170,7 @@ def post_cleanup(ctx):
 
 main.add_command(caliper_export_entrypoint)
 main.add_command(caliper_replot_entrypoint)
+main.add_command(nightly_entrypoint)
 
 main.add_command(
     create_fournos_resolve_entrypoint(
@@ -166,6 +182,7 @@ main.add_command(
             caliper_agentic_list_vaults,
         ],
         hardware_resolver_func=test_phase.fournos_resolve_hardware_request,
+        spec_resolver_func=_resolve_nightly_vault,
     )
 )
 

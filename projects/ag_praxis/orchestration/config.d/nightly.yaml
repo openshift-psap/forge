@@ -1,0 +1,34 @@
+# Nightly pipeline configuration. Defaults come from the core handler's base
+# config (`__defaults` below); define here only what this project overrides.
+#
+# The clusterless `nightly` run resolves the latest
+# quay.io/rhoai/rhoai-fbc-fragment:rhoai-3.7-nightly digest, compares it
+# against the last tested version in the `nightly-rhoai-ag-praxis` MLflow
+# experiment, and — when a new version is detected — creates a forge-full
+# child FournosJob on the forge-smoke-testing cluster running the ag_praxis
+# full pipeline against it.
+__defaults: projects/core/nightly/base_config.yaml
+
+source: quay
+sources:
+  quay:
+    receiver:
+      class: projects.core.nightly.resolvers.quay_receiver.QuayCatalogReceiver
+      repository: rhoai/rhoai-fbc-fragment
+      tag: rhoai-3.7-nightly
+      product_version_prefix: RHOAI-3.7.0-nightly
+    verifier:
+      class: projects.core.nightly.verifiers.mlflow_verifier.CaliperMLflowVerifier
+      experiment: nightly-rhoai-ag-praxis
+      version_parameter: rhoai_catalog_digest
+      missing_experiment_is_empty: true
+
+fjob:
+  cluster: forge-smoke-testing
+  owner: kpouget
+
+forge:
+  version_key: caliper.export.backend.mlflow.config.parameters.rhoai_catalog_digest
+  configOverrides:
+    platform.rhoai.custom_catalog.enabled: true
+    platform.operators.rhods-operator.channel: stable-3.7

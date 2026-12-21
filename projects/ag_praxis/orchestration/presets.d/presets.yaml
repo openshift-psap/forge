@@ -45,3 +45,10 @@ limit_sweep:
 
 no_prom:
   prom.capture.enabled: false
+
+# Parent run of the `nightly` pipeline: resolves the latest RHOAI 3.7 nightly
+# catalog digest and conditionally triggers the full-pipeline child job. The
+# status run exports to its own MLflow experiment so it does not pollute the
+# child test results in nightly-rhoai-ag-praxis.
+nightly-status:
+  caliper.export.backend.mlflow.config.experiment: nightly-ag-praxis-status
