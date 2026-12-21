@@ -1266,25 +1266,45 @@ def _create_mlflow_url(mlflow_run_url: str, file_path: Path) -> str | None:
 
 
 def _process_notification_files(step_dir: Path) -> list[str]:
-    """Process notification files from step directory."""
+    """Process notification files from step directory.
+
+    A ``<index>__<name>.md`` twin overrides its ``.txt`` counterpart of the
+    same name: the markdown content is rendered as-is (links, formatting),
+    and the plain-text twin is ignored.
+    """
     notifications_dir = step_dir / CI_METADATA_DIRNAME / "notifications"
     if not (notifications_dir.exists() and notifications_dir.is_dir()):
         return []
 
+    # Group by stem (index + name); a .md twin takes precedence over .txt
+    notification_files: dict[str, Path] = {}
+    for notification_file in sorted(notifications_dir.iterdir()):
+        if notification_file.suffix not in (".txt", ".md"):
+            continue
+
+        current = notification_files.get(notification_file.stem)
+        if current is None or (current.suffix == ".txt" and notification_file.suffix == ".md"):
+            notification_files[notification_file.stem] = notification_file
+
     notifications_from_files = []
-    for notification_file in sorted(notifications_dir.glob("*.txt")):
+    for stem in sorted(notification_files):
+        notification_file = notification_files[stem]
         with open(notification_file, encoding="utf-8") as f:
             content = f.read().strip()
 
         if not content:
             continue
 
-        subtitle = notification_file.stem.replace("__", " ").replace("_", " ").title()
+        subtitle = stem.replace("__", " ").replace("_", " ").title()
         subtitle = re.sub(r"^\d+\s+", "", subtitle)
         notifications_from_files.append(f"##### {subtitle}")
 
-        for line in content.splitlines():
-            notifications_from_files.append(f"> {line}")
+        if notification_file.suffix == ".md":
+            # markdown notification: rendered as-is
+            notifications_from_files.append(content)
+        else:
+            for line in content.splitlines():
+                notifications_from_files.append(f"> {line}")
 
     return notifications_from_files
 

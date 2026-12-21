@@ -149,6 +149,55 @@ def test_skipped_run_renders_skipped_verdict(tmp_path):
     assert "completed with success" not in notification
 
 
+def _write_notification(step_root: Path, filename: str, content: str) -> None:
+    """Write a file into the step's CI metadata notifications directory."""
+    notifications_dir = step_root / CI_METADATA_DIRNAME / "notifications"
+    notifications_dir.mkdir(parents=True, exist_ok=True)
+    (notifications_dir / filename).write_text(content)
+
+
+def test_markdown_notification_twin_overrides_txt(tmp_path):
+    """A .md twin of a .txt notification wins: its content is rendered as-is,
+    and the plain-text twin is ignored."""
+    from projects.core.library.export_notifications import _process_notification_files
+
+    _write_notification(tmp_path, "000__nightly-triggered.txt", "FournosJob completed.\n")
+    _write_notification(
+        tmp_path,
+        "000__nightly-triggered.md",
+        "Spawned the child job [`forge-proj-123`](https://mlflow.example/run).\n",
+    )
+
+    rendered = "\n".join(_process_notification_files(tmp_path))
+
+    assert "##### Nightly-Triggered" in rendered
+    assert "[`forge-proj-123`](https://mlflow.example/run)" in rendered
+    # the .txt twin is ignored: nothing is blockquoted
+    assert "> FournosJob completed." not in rendered
+
+
+def test_plain_text_notification_stays_blockquoted(tmp_path):
+    """A .txt notification without a .md twin keeps the blockquote rendering."""
+    from projects.core.library.export_notifications import _process_notification_files
+
+    _write_notification(tmp_path, "000__nightly-noop.txt", "Version v1 already tested.\n")
+
+    rendered = "\n".join(_process_notification_files(tmp_path))
+
+    assert "##### Nightly-Noop" in rendered
+    assert "> Version v1 already tested." in rendered
+
+
+def test_add_notification_file_writes_markdown_twin():
+    """add_notification_file(markdown=True) writes a .md sharing the index of
+    its .txt counterpart, so the two pair up by name."""
+    plain = ci_lib.add_notification_file("nightly-triggered", "plain summary")
+    rich = ci_lib.add_notification_file("nightly-triggered", "rich [link](url)", markdown=True)
+
+    assert Path(plain).name == "000__nightly-triggered.txt"
+    assert Path(rich).name == "000__nightly-triggered.md"
+
+
 def test_check_user_notification_warnings_ignores_other_levels(tmp_path):
     notifications_dir = tmp_path / user_notification.DIRECTORY_NAME
     notifications_dir.mkdir()
