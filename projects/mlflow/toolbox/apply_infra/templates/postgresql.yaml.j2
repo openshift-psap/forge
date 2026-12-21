@@ -106,8 +106,6 @@ spec:
               value: pg_stat_statements
             - name: POSTGRESQL_EXTRA_ARGS
               value: >-
-                -c track_io_timing=on
-                -c track_wal_io_timing=on
                 -c shared_preload_libraries=pg_stat_statements
           readinessProbe:
             exec:

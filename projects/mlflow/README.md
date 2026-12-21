@@ -287,22 +287,23 @@ run test cleanup afterward. CI handles those steps and Caliper automatically.
 
 ### Workload
 
-The bundled `swebench_10min_no_failures.csv` selects exactly 28 SWE-bench
-sessions (3,620 spans) from [Exgentic traces-v2](https://huggingface.co/datasets/Exgentic/traces-v2/tree/57f41f452d50ccd31e0827dca702dde50bce2b92/data/train).
+The bundled `swebench_10min_no_failures.csv` selects 16 SWE-bench
+sessions (2,109 spans) from [Exgentic traces-v2](https://huggingface.co/datasets/Exgentic/traces-v2/tree/57f41f452d50ccd31e0827dca702dde50bce2b92/data/train).
 The runner caches the three checksum-verified Parquet shards under
 `test.cache` (default `~/.cache/forge/mlflow`). Keep this directory outside
 the artifact tree. The original prompts and tool results are streamed into
 the k6 pod and sent to the tested MLflow server. Use a dedicated test cluster.
 
 Each virtual user replays one complete recorded session in real time. The
-CSV order repeats for more than 28 agents. Smaller runs use the first N
-sessions. Use multiples of 28 for the same session mix. Agents start within
-five seconds of one another and finish at different times, so concurrency
-tapers toward the end. A full set takes about 12 minutes plus setup and
-drain. Each agent uses fresh IDs, recorded parent links, events and span
+CSV order repeats for more than 16 agents. Smaller runs use the first N
+sessions. Use multiples of 16 for the same session mix. Session starts are
+evenly spaced from 0 to 60 seconds. A single agent starts immediately.
+The ramp is part of the measured replay. Concurrency tapers as agents finish.
+Each agent uses fresh IDs, recorded parent links, events and span
 timings, and a private 2,048-span queue. It exports after five seconds,
-at 512 spans, or when the session ends. The single Contrib Collector
-rebatches at 50 spans or one second and exports over TLS. Its configuration
+at 512 spans, or when the session ends. Two Contrib Collectors rebatch
+at five spans or one second. Each has 24 exporter consumers and a queue
+of 1,000 batches (up to 10,000 queued spans across both). Their configuration
 requires the `headers_setter` extension. Override `images.collector` and
 `images.k6` to select compatible images.
 
@@ -323,8 +324,8 @@ in `otelcol_exporter_sent_spans` by the time from releasing the staged
 workload through final drain, including k6 initialization and polling.
 This measures successful Collector exports to MLflow. It does not verify
 database persistence. k6 rates cover the load generator's runtime.
-Collector restarts, incomplete sessions, dropped or failed spans and count
-mismatches fail the test. Review replay lag and the sampled exporter queue
+Collector restarts invalidate the counters. Delivery mismatches after drain
+produce warnings and the matrix continues. Review replay lag and the sampled exporter queue
 when interpreting low throughput.
 
 Open `reports/global/mlflow/mlflow_trace_replay.html` in the numbered
@@ -338,6 +339,14 @@ also included in the KPI outputs. Each run's `postgresql_stats/` directory
 under the `capture_postgresql_stats` task contains statement-level statistics,
 targeted span-read counts, lock details, table I/O and sizes, WAL/checkpoint
 counters, and representative query plans.
+Before MLflow starts, Forge enables PostgreSQL block and WAL I/O timing,
+reloads the configuration and checks both settings from a new connection.
+During replay each active k6 poll captures up to 50 lock wait and blocker
+pairs in `run_k6_workload/postgresql_stats/pg_live_locks.jsonl`. Empty samples
+mean no waits were observed at that instant. Match query IDs against
+`pg_stat_statements_detail.csv` from the same cell. The blocker's current or
+last statement may differ from the statement that acquired the lock.
+Short waits between polls can be missed.
 The report has a separate PostgreSQL plots section for sessions, lock
 waits/deadlocks, cache hit ratio, block I/O, WAL, checkpoint and backend-write
 rates. Expand a cell under PostgreSQL query diagnostics for `pg_stat_statements`,

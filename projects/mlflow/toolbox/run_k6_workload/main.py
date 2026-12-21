@@ -10,6 +10,7 @@ from projects.core.dsl import entrypoint, execute_tasks, retry, task, user_notif
 from projects.core.dsl.template import render_template
 from projects.core.dsl.utils.k8s import condition_status, oc, oc_apply, oc_get_json
 from projects.mlflow.toolbox.backends import backend_for_mode
+from projects.mlflow.toolbox.capture_postgresql_stats.postgres import sample_locks
 from projects.mlflow.toolbox.infra import OWNER
 from projects.mlflow.toolbox.run_k6_workload import metrics, sources
 
@@ -198,6 +199,7 @@ def start_replay(args, ctx):
     (args.artifact_dir / "replay-start.txt").write_text(datetime.now(UTC).isoformat())
     ctx.previous = ctx.baseline
     ctx.peak_queue = 0
+    ctx.lock_warning_sent = False
     oc(
         "exec",
         "job/k6",
@@ -233,6 +235,16 @@ def measure_replay(args, ctx):
     if condition_status(job, "Failed") == "True":
         raise RuntimeError("k6 Job failed, see captured pod logs")
     if condition_status(job, "Complete") != "True":
+        try:
+            sample_locks(args.namespace, args.artifact_dir)
+        except Exception as error:
+            if not ctx.lock_warning_sent:
+                user_notification.warning(
+                    "replay-lock-sampling",
+                    f"PostgreSQL lock sampling failed ({type(error).__name__}). "
+                    "Live diagnostics may be incomplete. Retrying on the next poll.",
+                )
+                ctx.lock_warning_sent = True
         return False, f"Collector received {point['accepted']}, exported {point['sent']} spans"
     log = oc("logs", "job/k6", "-n", args.namespace, log_stdout=False).stdout
     summary = next(
@@ -269,7 +281,7 @@ def finalize_metrics(args, ctx):
             )
     issues = []
     if point["queue"]:
-        issues.append(f"{point['queue']} spans remain queued after the drain period")
+        issues.append(f"{point['queue']} batches remain queued after the drain period")
     if unaccounted:
         issues.append(f"{unaccounted} accepted spans remain unaccounted for")
     if not ctx.expected == result["k6_spans"] == point["accepted"] == point["sent"]:

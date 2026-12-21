@@ -278,6 +278,54 @@ def wait_for_storage(args, ctx):
 
 
 @task
+def enable_io_timing(args, ctx):
+    """Apply timing to the disposable PostgreSQL instance before MLflow connects."""
+    ctx.psql = [
+        "exec",
+        "-n",
+        args.namespace,
+        "deployment/postgresql",
+        "-c",
+        "postgresql",
+        "--",
+        "psql",
+        "-XAt",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-U",
+        "postgres",
+        "-d",
+        "mlflow",
+    ]
+    # ALTER SYSTEM must run outside a transaction, one statement per -c.
+    oc(
+        *ctx.psql,
+        "-c",
+        "ALTER SYSTEM SET track_io_timing = on",
+        "-c",
+        "ALTER SYSTEM SET track_wal_io_timing = on",
+        "-c",
+        "SELECT pg_reload_conf()",
+    )
+    return "Requested PostgreSQL I/O timing and configuration reload"
+
+
+@retry(attempts=10, delay=2, backoff=1.0)
+@task
+def verify_io_timing(args, ctx):
+    """Verify both settings from a fresh connection after the asynchronous reload."""
+    result = oc(
+        *ctx.psql,
+        "-c",
+        "SELECT current_setting('track_io_timing'), current_setting('track_wal_io_timing')",
+    )
+    settings = result.stdout.strip()
+    if settings != "on|on":
+        return False, f"Waiting for PostgreSQL track_io_timing|track_wal_io_timing: {settings}"
+    return "PostgreSQL block and WAL I/O timing are enabled"
+
+
+@task
 def create_bucket(args, ctx):
     """Recreate the initialization Job to ensure the artifact bucket exists."""
     manifest = yaml.safe_load(

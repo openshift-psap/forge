@@ -65,8 +65,9 @@ export default async function (experiment) {
   const trace = id(16);
   const ids = Array.from({ length: lengths[session] }, () => id(8));
   const resources = new Map();
-  // Stagger independent agents over the first flush interval.
-  const begin = Date.now() + (agent * 7919 % 5000);
+  // Spread session starts evenly over one minute, preserving each trace's timing.
+  const rampOffset = Math.round(60000 * agent / Math.max(1, Number(__ENV.AGENTS) - 1));
+  const begin = Date.now() + rampOffset;
   for (let i = 0; i < ids.length; i++) {
     const record = spans[offset + i];
     const due = begin + record.end;

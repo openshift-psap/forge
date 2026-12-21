@@ -2,10 +2,70 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+# Use query IDs for correlation with pg_stat_statements_detail.csv. Live SQL text
+# can contain trace payloads, and a blocker's current query may not own the lock.
+_LIVE_LOCKS = """
+SELECT json_build_object(
+    'sampled_at', statement_timestamp(),
+    'waits', coalesce(json_agg(waits), '[]'::json)
+)
+FROM (
+    SELECT a.pid AS blocked_pid, a.query_id::text AS blocked_query_id,
+           a.wait_event, l.mode, l.relation::regclass AS relation,
+           round(extract(epoch FROM clock_timestamp() - l.waitstart) * 1000) AS wait_ms,
+           blocker.pid AS blocking_pid, b.query_id::text AS blocking_query_id,
+           b.state AS blocking_state,
+           round(extract(epoch FROM clock_timestamp() - b.xact_start) * 1000) AS blocking_tx_ms
+    FROM pg_stat_activity a
+    LEFT JOIN pg_locks l ON l.pid = a.pid AND NOT l.granted
+    LEFT JOIN LATERAL unnest(pg_blocking_pids(a.pid)) AS blocker(pid) ON true
+    LEFT JOIN pg_stat_activity b ON b.pid = blocker.pid
+    WHERE a.datname = current_database() AND a.wait_event_type = 'Lock'
+    ORDER BY l.waitstart
+    LIMIT 50
+) AS waits
+"""
+
+
+def sample_locks(namespace: str, output_dir: Path) -> None:
+    """Append a timestamped snapshot, including empty samples during quiet periods."""
+    from projects.core.dsl.utils.k8s import oc
+
+    result = oc(
+        "exec",
+        "-n",
+        namespace,
+        "deployment/postgresql",
+        "-c",
+        "postgresql",
+        "--",
+        "psql",
+        "-XqAt",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-U",
+        "postgres",
+        "-d",
+        "mlflow",
+        "-c",
+        "SET statement_timeout = '2s'",
+        "-c",
+        _LIVE_LOCKS,
+        log_stdout=False,
+        timeout_seconds=5,
+    )
+    snapshot = json.loads(result.stdout)
+    pg_dir = output_dir / "postgresql_stats"
+    pg_dir.mkdir(exist_ok=True)
+    with (pg_dir / "pg_live_locks.jsonl").open("a", encoding="utf-8") as out:
+        out.write(json.dumps(snapshot) + "\n")
+
 
 _QUERIES: dict[str, str] = {
     "pg_stat_statements_info.txt": "SELECT * FROM pg_stat_statements_info;",

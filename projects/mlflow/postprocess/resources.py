@@ -217,7 +217,8 @@ def postgresql_details(rows, labels):
         "pg_stat_statements_detail.csv": "Statement I/O, timing and WAL detail",
         "pg_span_content_reads.txt": "MLflow span content reads",
         "pg_lock_summary.txt": "Lock wait summary",
-        "pg_lock_waits.txt": "Blocked and blocking statements",
+        "pg_live_locks.jsonl": "Lock waits and blocking query IDs during replay",
+        "pg_lock_waits.txt": "Blocked and blocking statements after replay",
         "pg_io_settings.txt": "I/O tracking settings",
         "pg_stat_io.txt": "Per-backend I/O counters",
         "pg_stat_user_tables.txt": "Table activity counters",
@@ -259,7 +260,8 @@ def postgresql_details(rows, labels):
     return (
         '<div class="metric-section pg-query-diagnostics" id="pg-query-diagnostics">'
         "<h2>PostgreSQL query diagnostics</h2>"
-        "<p>Captured after replay. Filter by capture name or captured content; matching captures open automatically.</p>"
+        "<p>Live lock samples are collected during replay. Other snapshots are taken afterward. "
+        "Filter by capture name or content to open matching captures.</p>"
         '<label class="pg-filter">Filter query snapshots '
         '<input type="search" class="pg-query-filter" placeholder="e.g. lock, table name, WAL, SELECT" '
         'aria-label="Filter PostgreSQL query snapshots"></label>'
@@ -299,6 +301,7 @@ def read_postgresql_diagnostics(paths):
         "pg_stat_statements_detail.csv",
         "pg_span_content_reads.txt",
         "pg_lock_summary.txt",
+        "pg_live_locks.jsonl",
         "pg_lock_waits.txt",
         "pg_io_settings.txt",
         "pg_stat_io.txt",
