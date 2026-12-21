@@ -143,6 +143,7 @@ def _confirm_nightly(
     cluster="nightly.fjob.cluster",
     pipeline="nightly.fjob.pipeline",
     owner="nightly.fjob.owner",
+    capture_pod_logs="nightly.fjob.capture_pod_logs",
 )
 def _create_fournos_job(
     project: str, image: ResolvedImage, verifier_cfg: dict, verifier, _cfg
@@ -196,6 +197,7 @@ def _create_fournos_job(
         pipeline_name=_cfg.pipeline,
         env=job_env,
         exclusive=_cfg.cluster is not None,
+        capture_pod_logs=_cfg.capture_pod_logs,
         wait=True,
     )
 

@@ -91,13 +91,14 @@ def test_base_config_defines_the_nightly_schema():
     # every key the project chunks may set must be declared here — exactly these
     assert set(base) == {"source", "sources", "forge", "fjob"}
     assert set(base["forge"]) == {"args", "configOverrides", "version_key"}
-    assert set(base["fjob"]) == {"cluster", "pipeline", "owner", "env"}
+    assert set(base["fjob"]) == {"cluster", "pipeline", "owner", "env", "capture_pod_logs"}
     for key in ("source", "sources"):
         assert base[key] is None, key
     for key in ("args", "configOverrides", "version_key"):
         assert base["forge"][key] is None, key
     assert base["fjob"]["cluster"] is None
     assert base["fjob"]["env"] == {"PULL_PULL_SHA": None, "PULL_NUMBER": None}
+    assert base["fjob"]["capture_pod_logs"] is True, "pod log capture defaults to on"
     # non-null defaults: any non-empty string is a valid value
     assert isinstance(base["fjob"]["pipeline"], str) and base["fjob"]["pipeline"]
     assert isinstance(base["fjob"]["owner"], str) and base["fjob"]["owner"]

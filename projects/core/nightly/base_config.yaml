@@ -30,6 +30,12 @@ fjob:
   cluster: null
   pipeline: forge-full
   owner: ashtarkb
+  # Capture the child job pod stdout into the parent's public artifacts
+  # ({ARTIFACT_DIR}/artifacts/task_logs/), so nightly failures are
+  # debuggable from the parent run. Set to false for workloads whose logs
+  # may contain secret information: pod stdout is not reviewed before being
+  # persisted to the public artifact directory.
+  capture_pod_logs: true
   # Env keys passed to the child FournosJob, in precedence order — the first
   # key with a value wins, and a configured value (set here or by a project
   # chunk) beats the value inherited from the parent job's environment.
