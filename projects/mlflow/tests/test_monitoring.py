@@ -120,8 +120,12 @@ def test_capture_and_report(tmp_path, monkeypatch):
     assert result["mlflow_memory_peak"] == 4
     assert result["spans_per_cpu_second"] == 20
     assert "pg_active_peak" not in result
-    report = plugin.visualize(SimpleNamespace(unified_result_records=records), tmp_path)[0]
-    path = tmp_path / report.path
+    reports = plugin.visualize(SimpleNamespace(unified_result_records=records), tmp_path)
+    for report in reports:
+        page = (tmp_path / report.path).read_text()
+        assert page.count("new ResizeObserver") == 1
+        assert page.index("new ResizeObserver") > page.rfind("Plotly.newPlot")
+    path = tmp_path / reports[0].path
     html = path.with_name(f"{path.stem}_performance.html").read_text()
     assert "Replay performance" in html and "sha256:123" in html
     assert "OTLP request p95" in html and 'class="plot-card' in html

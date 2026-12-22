@@ -34,6 +34,29 @@ from projects.mlflow.postprocess.resources import (
 
 REPORT_TITLE = "MLflow Trace Replay"
 
+# Inline Plotly scripts can measure the first card before auto-fit lays out its
+# siblings. Observe the final width, including when a hidden chart becomes visible.
+_PLOT_RESIZE_SCRIPT = """
+<script>
+(() => {
+  if (!window.Plotly) return;
+  function fit(plot) {
+    const canvas = plot.querySelector(".main-svg");
+    if (plot.clientWidth && canvas && canvas.clientWidth !== plot.clientWidth) {
+      Plotly.relayout(plot, {autosize: true});
+    }
+  }
+  const observer = window.ResizeObserver && new ResizeObserver(entries => {
+    for (const entry of entries) fit(entry.target);
+  });
+  for (const plot of document.querySelectorAll(".plot-card .js-plotly-plot")) {
+    fit(plot);
+    if (observer) observer.observe(plot);
+  }
+})();
+</script>
+"""
+
 REGRESSION_THRESHOLDS = {
     "mlflow_otlp_replay_p50_ms": {"max_relative_regression": 0.15},
     "mlflow_otlp_replay_p95_ms": {"max_relative_regression": 0.20},
@@ -452,7 +475,7 @@ class ReplayPlugin(PostProcessingPlugin):
         .report-nav a { padding:8px 13px; border:1px solid #d6e0eb; border-radius:18px; background:#fff; color:#28557e; font-size:13px; text-decoration:none; white-space:nowrap; }
         .report-nav a:hover, .report-nav a.active { background:#e4eff8; border-color:#a9c5dd; color:#173f62; }
         .metric-section { background: white; border: 1px solid #dce3ec; border-radius: 12px; padding: 22px; margin: 20px 0; }
-        .plot-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(440px,1fr)); gap:16px; }
+        .plot-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr)); gap:16px; }
         .matrix-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
         .plot-card { min-width:0; border:1px solid #e0e6ee; border-radius:9px; padding:12px; }
         .plot-card h3 { margin:4px 8px 0; font-size:16px; color:#263d5a; }
@@ -510,7 +533,12 @@ class ReplayPlugin(PostProcessingPlugin):
         reports = []
         for page_title, filename in page_files:
             display_title = create_report_title_display(f"{REPORT_TITLE} — {page_title}")
-            sections = [page_navigation(page_title), overview_context, *page_sections[page_title]]
+            sections = [
+                page_navigation(page_title),
+                overview_context,
+                *page_sections[page_title],
+                _PLOT_RESIZE_SCRIPT,
+            ]
             html = assemble_report(
                 display_title,
                 sections,
