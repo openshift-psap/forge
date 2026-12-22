@@ -29,9 +29,12 @@ fjob:
 
 forge:
   version_key: caliper.export.backend.mlflow.config.parameters.rhoai_catalog_digest
+  args:
+  - praxis
+  - no_prom
+  - rhoai-3.7-nightly
+
   configOverrides:
-    platform.rhoai.custom_catalog.enabled: true
-    platform.operators.rhods-operator.channel: stable-3.7
     # Skip the strict PodMonitor scraping gate: its thanos-querier route
     # lookup has no exception retry, and an unattended nightly must not
     # fail the whole maas/praxis activation on a transient API server
