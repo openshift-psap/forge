@@ -5,7 +5,8 @@ source: midstream
 sources:
   midstream:
     receiver:
-      class: projects.mlflow.nightly_resolvers.quay_image_receiver.QuayImageDigestReceiver
+      class: projects.core.nightly.resolvers.quay_receiver.QuayReceiver
+      image_key: images.mlflow
       repository: opendatahub/mlflow
       tag: odh-stable
     verifier:
@@ -15,8 +16,9 @@ sources:
       missing_experiment_is_empty: true
   upstream:
     receiver:
-      class: projects.mlflow.nightly_resolvers.github_commit_receiver.GitHubCommitReceiver
-      repo: mlflow/mlflow
+      class: projects.core.nightly.resolvers.github_commit_receiver.GitHubCommitReceiver
+      ref_key: platform.upstream_ref
+      github_repo: mlflow/mlflow
       branch: master
     verifier:
       class: projects.core.nightly.verifiers.mlflow_verifier.CaliperMLflowVerifier

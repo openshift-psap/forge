@@ -99,18 +99,18 @@ def test_transport_error_redacts_redirect(catalog):
 
 
 def test_nightly_receiver_preserves_catalog_overrides(catalog, monkeypatch):
-    from projects.core.nightly.resolvers import quay_receiver
+    from projects.rhoai.nightly_resolvers import catalog_receiver
 
     get, args = catalog
     path = Path(args.pop("pull_secret_path"))
-    monkeypatch.setattr(quay_receiver.config, "project", Mock())
-    monkeypatch.setattr(quay_receiver, "custom_catalog_pull_secret_path", lambda _: path)
+    monkeypatch.setattr(catalog_receiver.config, "project", Mock())
+    monkeypatch.setattr(catalog_receiver, "custom_catalog_pull_secret_path", lambda _: path)
     get.side_effect = [
         response({"token": "fixture-bearer"}),
         response({"config": {"digest": CONFIG}}),
         response({"config": {"Labels": {"org.opencontainers.image.version": "RHOAI.123"}}}),
     ]
-    result = quay_receiver.QuayCatalogReceiver(args).resolve()
+    result = catalog_receiver.QuayCatalogReceiver(args).resolve()
     assert result.version == DIGEST
     assert result.overrides == {
         "platform.rhoai.custom_catalog.image": f"quay.io/org/catalog@{DIGEST}",
