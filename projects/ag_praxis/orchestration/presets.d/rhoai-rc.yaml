@@ -27,3 +27,23 @@ rhoai-nightly:
   platform.operators.rhods-operator.channel: stable-3.x
   cpt.kpi.labels.product_version: "RHOAI-3.6.0-nightly.2026-12-07T17:31:20"
   platform.rhoai.custom_catalog.image: quay.io/rhoai/rhoai-fbc-fragment@sha256:8c91fb4d519132b86eff397ff16fb1d7c3212ab498cfda52e4939ec54700dda6
+
+# Manual equivalent of the `nightly` pipeline: same catalog tag it tracks
+# (quay.io/rhoai/rhoai-fbc-fragment:rhoai-3.7-nightly, see config.d/nightly.yaml)
+# and the same `stable-3.7` channel its child job uses.
+#
+# Pinned by digest rather than by the floating tag, so a run stays reproducible
+# and the CatalogSource cannot serve a stale cached image. Resolved on
+# 2026-12-22; the tag had not been rebuilt since 2026-12-14. Refresh both the
+# digest and the product_version with:
+#
+#   ./bin/run_toolbox rhoai resolve-catalog-image \
+#     --repository rhoai/rhoai-fbc-fragment \
+#     --tag rhoai-3.7-nightly \
+#     --product-version-prefix RHOAI-3.7.0-nightly \
+#     --pull-secret-path "$FORGE_VAULT_DIRECTORY/psap-rhoai-rc/rhoai_rc.secret"
+rhoai-3.7-nightly:
+  extends: [rhoai-rc]
+  platform.operators.rhods-operator.channel: stable-3.7
+  cpt.kpi.labels.product_version: "RHOAI-3.7.0-nightly.2026-12-14T09:17:44"
+  platform.rhoai.custom_catalog.image: quay.io/rhoai/rhoai-fbc-fragment@sha256:8e012211d8c8903223b6e4aaf869d96330c98f979c078bc580e9271811abf2e0
