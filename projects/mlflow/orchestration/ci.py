@@ -151,11 +151,13 @@ for _command_name in sorted(IBM_CLOUD_LIFECYCLE_PHASES):
 
 @main.command()
 @ci.safe_ci_entrypoint
-def nightly():
+def nightly() -> None:
     """Check the source selected by the applied nightly status preset."""
     from projects.core.nightly.handler import run as run_nightly
 
-    return run_nightly()
+    outcome = run_nightly()
+    if outcome not in ("success", "no-op"):
+        raise RuntimeError(f"Unexpected nightly outcome: {outcome!r}")
 
 
 @main.command()

@@ -4,7 +4,36 @@ from unittest.mock import Mock, call
 
 import pytest
 
+from projects.core.library import ci as core_ci
 from projects.mlflow.orchestration import ci, cleanup_phase, prepare_phase, test_phase
+
+
+@pytest.mark.parametrize("outcome", ["success", "no-op"])
+def test_nightly_exits_successfully(monkeypatch, outcome):
+    monkeypatch.setattr("projects.core.nightly.handler.run", Mock(return_value=outcome))
+    monkeypatch.setattr(core_ci, "_is_phase_skipped", lambda name: False)
+    save_status = Mock()
+    monkeypatch.setattr(core_ci, "save_exit_status", save_status)
+
+    with pytest.raises(SystemExit) as exit_info:
+        ci.nightly.callback()
+
+    assert exit_info.value.code == 0
+    save_status.assert_called_once_with(0, core_ci.ExitCategory.SUCCESS, None)
+
+
+def test_nightly_rejects_error_outcome(monkeypatch):
+    monkeypatch.setattr("projects.core.nightly.handler.run", Mock(return_value="error"))
+    with pytest.raises(RuntimeError, match="Unexpected nightly outcome"):
+        unwrap(ci.nightly.callback)()
+
+
+def test_nightly_propagates_child_failure(monkeypatch):
+    monkeypatch.setattr(
+        "projects.core.nightly.handler.run", Mock(side_effect=RuntimeError("child failed"))
+    )
+    with pytest.raises(RuntimeError, match="child failed"):
+        unwrap(ci.nightly.callback)()
 
 
 @pytest.fixture
