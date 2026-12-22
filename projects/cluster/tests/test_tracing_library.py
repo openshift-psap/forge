@@ -455,7 +455,7 @@ def test_project_tracing_config_uses_the_component_defaults(project):
     chunk = (
         core_env.FORGE_HOME / "projects" / project / "orchestration" / "config.d" / "tracing.yaml"
     )
-    section = core_config._apply_chunk_defaults(chunk, yaml.safe_load(chunk.read_text()))
+    section, _presets = core_config._apply_chunk_defaults(chunk, yaml.safe_load(chunk.read_text()))
 
     assert section == yaml.safe_load(DEFAULTS_FILE.read_text())
 
