@@ -4,7 +4,7 @@ from pathlib import Path
 
 from projects.ag_praxis.toolbox.cleanup_maas import main as cleanup_maas_command
 from projects.cluster.toolbox.wait_for_crds import main as wait_for_crds_command
-from projects.core.dsl.utils.k8s import oc, oc_get_json
+from projects.core.dsl.utils.k8s import oc, oc_get_json, oc_resource_exists
 from projects.core.library import config
 from projects.rhoai.library.deploy import (
     cleanup_rhoai_custom_catalog,
@@ -19,6 +19,56 @@ from projects.rhoai.toolbox.wait_datasciencecluster_ready import (
 
 logger = logging.getLogger(__name__)
 RHOAI_ICSP_MANIFEST = Path(__file__).resolve().parent / "manifests" / "rhoai-registry-icsp.yaml"
+
+# Installed by the MaaS operator; its absence means MaaS was never deployed,
+# as opposed to deployed and then partially torn down.
+MAAS_SUBSCRIPTION_CRD = "maassubscriptions.maas.opendatahub.io"
+
+
+def check_maas_installed():
+    """Raise an actionable error when the MaaS platform is not deployed.
+
+    The `maas/*` endpoints assume MaaS is already on the cluster. Without this
+    check the first operation that touches it fails as a bare `oc get` error
+    (CalledProcessError on the Gateway, several steps into the test phase),
+    which says nothing about MaaS being absent. Report every missing piece at
+    once, so a partial deployment is as legible as a missing one.
+    """
+    from projects.ag_praxis.toolbox.deploy_maas import main as deploy_maas_command
+
+    maas_cfg = config.project.get_config("platform.maas")
+    gateway = maas_cfg["gateway"]
+    applications_namespace = config.project.get_config("platform.rhoai.namespace")
+    infra_namespace = deploy_maas_command.maas_api_namespace(applications_namespace)
+
+    missing = []
+    if not oc_resource_exists("crd", MAAS_SUBSCRIPTION_CRD):
+        missing.append(f"CRD {MAAS_SUBSCRIPTION_CRD}")
+    if not oc_resource_exists("deployment", "maas-api", namespace=infra_namespace):
+        missing.append(f"Deployment maas-api in {infra_namespace}")
+    if not oc_resource_exists("gateway", gateway["name"], namespace=gateway["namespace"]):
+        missing.append(f"Gateway {gateway['name']} in {gateway['namespace']}")
+
+    if not missing:
+        logger.info("MaaS is deployed (maas-api in %s)", infra_namespace)
+        return
+
+    raise RuntimeError(
+        f"MaaS is not deployed on this cluster: {', '.join(missing)} not found. "
+        "Run the prepare phase, or deploy it with "
+        "`./bin/run_toolbox ag_praxis deploy_maas`, before testing a `maas/*` endpoint."
+    )
+
+
+def preflight():
+    """Validate that the cluster is ready for the selected endpoints."""
+    selected = config.project.get_config("test.endpoints")
+
+    if not any(ep.startswith("maas") for ep in selected):
+        logger.info("No maas endpoint selected, nothing to check")
+        return
+
+    check_maas_installed()
 
 
 def _register_namespace_in_gateway(namespace, gateway_name, gateway_namespace):

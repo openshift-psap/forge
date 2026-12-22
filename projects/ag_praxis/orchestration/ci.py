@@ -141,7 +141,7 @@ def prepare(ctx):
 def preflight(ctx) -> int:
     """Preflight check phase - Validate that the cluster if ready for testing."""
 
-    logger.info("Nothing so far for the preflight check")
+    prepare_phase.preflight()
 
     return 0
 

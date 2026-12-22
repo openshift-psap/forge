@@ -1096,7 +1096,14 @@ def do_test_praxis():
     if has_maas:
         maas_gw = maas_cfg["gateway"]
 
-        from projects.ag_praxis.orchestration.prepare_phase import _register_namespace_in_gateway
+        from projects.ag_praxis.orchestration.prepare_phase import (
+            _register_namespace_in_gateway,
+            check_maas_installed,
+        )
+
+        # Before the first operation that assumes MaaS exists: the test phase
+        # also runs on its own, against a cluster where prepare never ran.
+        check_maas_installed()
 
         _register_namespace_in_gateway(test_namespace, maas_gw["name"], maas_gw["namespace"])
 
