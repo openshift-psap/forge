@@ -1,0 +1,17 @@
+# Presets owned by the nightly pipeline module (projects/core/nightly).
+#
+# Projects that load the module base config (a config.d/nightly.yaml chunk
+# with `__defaults: projects/core/nightly/base_config.yaml`) get these presets
+# in their registry automatically; a chunk can opt out with
+# `__include_presets: false`. The project's own presets.d/ overrides any of
+# them by redefining the name.
+__multiple: true
+
+# Ignore the verifier verdict and (re)trigger the child FournosJob even when
+# the resolved version was already tested. Stack it on the project's
+# nightly-status preset (args: [nightly-status, nightly-force]) on the
+# recurring FournosJob template for the nights that need a forced rerun; the
+# forced run is recorded like a normal one, so the following nights resume
+# the regular version-gated behavior.
+nightly-force:
+  nightly.force: true

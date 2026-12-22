@@ -10,6 +10,7 @@ import requests
 
 from projects.core.dsl import entrypoint, execute_tasks, task
 from projects.core.dsl.log import logger
+from projects.core.dsl.utils import write_yaml
 
 # A session belongs to one invocation. Keep its bearer token out of DSL args,
 # task context, restart scripts and generated artifacts.
@@ -63,6 +64,26 @@ def _get(operation: str, url: str, **kwargs) -> requests.Response:
         raise RuntimeError(f"Quay {operation} failed (HTTP {response.status_code})")
     logger.info("Quay %s succeeded (HTTP %d)", operation, response.status_code)
     return response
+
+
+@task
+def write_query(args, ctx):
+    """Record the resolve query; the credentials never leave their file."""
+    query_file = args.artifact_dir / "src" / "query.yaml"
+    write_yaml(
+        query_file,
+        {
+            "query": {
+                "registry": QUAY,
+                "repository": args.repository,
+                "tag": args.tag,
+                "product_version_prefix": args.product_version_prefix,
+                "pull_secret_path": args.pull_secret_path,
+                "timestamp": datetime.now(UTC).isoformat(),
+            }
+        },
+    )
+    return f"Resolve query recorded in {query_file}"
 
 
 @task
@@ -137,6 +158,27 @@ def resolve_product_version(args, ctx):
     image_config = _get("image configuration download", f"{ctx.base_url}/blobs/{ctx.config_digest}")
     ctx.product_version = _product_version(image_config.json(), args.product_version_prefix)
     return f"Resolved catalog image {ctx.image} ({ctx.product_version})"
+
+
+@task
+def write_status(args, ctx):
+    """Record the resolve answer, so it is readable without the logs."""
+    status_file = args.artifact_dir / "artifacts" / "status.yaml"
+    write_yaml(
+        status_file,
+        {
+            "status": {
+                "base_url": ctx.base_url,
+                "digest": ctx.digest,
+                "image": ctx.image,
+                "platform_digest": ctx.platform_digest,
+                "config_digest": ctx.config_digest,
+                "product_version": ctx.product_version,
+                "timestamp": datetime.now(UTC).isoformat(),
+            }
+        },
+    )
+    return f"Resolve status recorded in {status_file}"
 
 
 def _product_version(image_config: dict, prefix: str) -> str:

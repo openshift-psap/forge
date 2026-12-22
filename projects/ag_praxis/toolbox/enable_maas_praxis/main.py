@@ -221,6 +221,7 @@ def run(
     payload_processing_config: dict | None = None,
     extproc_max_requests: int | None = None,
     auth_timeout: str | None = None,
+    verify_podmonitors: bool = True,
 ):
     """Activate or deactivate praxis payload processing on a MaasTenantConfig.
 
@@ -279,6 +280,14 @@ def run(
             the platform baseline (the RHCL 200ms) -- also on deactivation,
             since the env var is a cluster-wide change that must not outlive
             the praxis campaign.
+        verify_podmonitors: Verify after activation that the gateway PodMonitor's
+            series are actually scraped through thanos-querier. The check is a
+            strict gate: its route lookup and token minting run without
+            exception retry, so a transient API server error (e.g. a
+            ServiceUnavailable on `oc get route thanos-querier`) fails the
+            whole activation on the first attempt. False skips the check --
+            the nightly pipeline does this, as an unattended run must not die
+            on a control-plane blip.
     """
     if (
         extproc_max_requests is not None
@@ -979,10 +988,16 @@ def verify_podmonitors(args, ctx):
     (openshift.io/cluster-monitoring label), which the system Prometheus
     requires and UWM excludes. The retry window covers the
     prometheus-operator picking up the PodMonitor, the config reload and
-    the first scrapes.
+    the first scrapes -- but not exceptions raised by the thanos-querier
+    route lookup itself (a transient API server error fails the task on
+    the first attempt). The whole check can be skipped with the
+    verify_podmonitors entrypoint parameter.
     """
     if not args.activate:
         return "Skipped: praxis is being deactivated"
+
+    if not args.verify_podmonitors:
+        return "Skipped: PodMonitor verification disabled (verify_podmonitors=False)"
 
     description = f"gateway envoy stats (PodMonitor {GATEWAY_PODMONITOR_NAME})"
     promql = (
