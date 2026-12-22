@@ -14,6 +14,7 @@ benchmarks:
     pvc_size: 10Gi
     hf_token_secret: "storage-config"
     fs_group: null
+    keep_full_benchmark_file: false
     args:
       backend_type: openai_http
       rate_type: concurrent
@@ -66,6 +67,11 @@ caliper:
     from: null
     verbose: true
     dry_run: false
+    traces:
+      # Ingest discovered trace bundles natively when MLflow export is enabled.
+      # Off by default: an untraced run never touches the native trace endpoint.
+      # The `tracing-smoke` preset turns this on alongside tracing.mode.
+      enabled: false
     backend:
       mlflow:
         enabled: true
@@ -85,12 +91,3 @@ caliper:
     notifications:
       enabled: true
       vault: psap-forge-notifications
-agentic_review:
-  enabled: true
-  model_key: default
-  vault_name: psap-models-corp-rh
-  vault_content: agent-models.yaml
-  failure_review:
-    enabled: true
-  config_review:
-    enabled: true

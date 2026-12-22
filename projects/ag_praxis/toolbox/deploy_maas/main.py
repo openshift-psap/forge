@@ -30,11 +30,12 @@ def run(
     repo_ref: str,
     operator_type: str,
     applications_namespace: str = "redhat-ods-applications",
-    keep_pod: bool = True,
     skip_conflicting_ns_check: bool = True,
     force_reinstall: bool = False,
 ):
     """Deploy MaaS by cloning the upstream repo and running deploy.sh inside a Pod.
+
+    The deployer Pod is deleted at the end of the deployment.
 
     Args:
         namespace: Namespace for the deployer Pod and ServiceAccount.
@@ -42,7 +43,6 @@ def run(
         repo_ref: Git branch, tag, or SHA to checkout.
         operator_type: Operator type passed to deploy.sh (e.g. 'odh').
         applications_namespace: RHOAI applications namespace for setup-database.sh.
-        keep_pod: If True, keep the Pod after deployment and reuse it if it already exists.
         skip_conflicting_ns_check: If True, skip the check for conflicting namespaces.
         force_reinstall: If True, reinstall MaaS even if already available
     """
@@ -50,16 +50,32 @@ def run(
 
 
 CONFLICTING_NAMESPACES = ["opendatahub", "kuadrant-system", "ai-tenants", "opendatahub-monitoring"]
-MAAS_API_NAMESPACE = "odh-ai-gateway-infra"
+
+# maas-api is deployed to an infrastructure namespace derived from the operator's
+# applications namespace. Mirrors derive_infra_namespace() in the MaaS deploy.sh,
+# fallback included: anything else is used as-is.
+MAAS_INFRA_NAMESPACE_BY_APPLICATIONS_NAMESPACE = {
+    "redhat-ods-applications": "redhat-ai-gateway-infra",
+    "opendatahub": "odh-ai-gateway-infra",
+}
+
+
+def maas_api_namespace(applications_namespace: str) -> str:
+    """Namespace where maas-api runs, for the given operator applications namespace."""
+    return MAAS_INFRA_NAMESPACE_BY_APPLICATIONS_NAMESPACE.get(
+        applications_namespace, applications_namespace
+    )
 
 
 @task
 def check_maas_already_deployed(args, ctx):
     """Check if MaaS API is already deployed and healthy."""
-    if not oc_resource_exists("deployment", "maas-api", namespace=MAAS_API_NAMESPACE):
-        return "maas-api deployment not found, proceeding with installation"
+    namespace = maas_api_namespace(args.applications_namespace)
 
-    deploy = oc_get_json("deployment", name="maas-api", namespace=MAAS_API_NAMESPACE)
+    if not oc_resource_exists("deployment", "maas-api", namespace=namespace):
+        return f"maas-api deployment not found in {namespace}, proceeding with installation"
+
+    deploy = oc_get_json("deployment", name="maas-api", namespace=namespace)
     conditions = {c["type"]: c["status"] for c in deploy.get("status", {}).get("conditions", [])}
 
     if conditions.get("Available") != "True":
@@ -185,25 +201,17 @@ def generate_kubeconfig(args, ctx):
 
 @task
 def create_deployer_pod(args, ctx):
-    """Create or reuse the deployer Pod."""
-    ctx.pod_reused = False
-
-    if args.keep_pod and oc_resource_exists("pod", POD_NAME, namespace=args.namespace):
-        result = oc(
-            "get",
-            "pod",
-            POD_NAME,
-            "-n",
-            args.namespace,
-            "-o",
-            "jsonpath={.status.phase}",
-            log_stdout=True,
-        )
-        if result.stdout.strip() == "Running":
-            ctx.pod_reused = True
-            return f"Reusing existing pod {POD_NAME}"
-
-    best_effort_oc("delete", "pod", POD_NAME, "-n", args.namespace, "--ignore-not-found")
+    """Create the deployer Pod."""
+    best_effort_oc(
+        "delete",
+        "pod",
+        POD_NAME,
+        "-n",
+        args.namespace,
+        "--ignore-not-found",
+        "--force",
+        "--grace-period=0",
+    )
 
     oc(
         "run",
@@ -242,12 +250,6 @@ def copy_kubeconfig_to_pod(args, ctx):
 @task
 def install_dependencies(args, ctx):
     """Install git, jq, gettext, and kustomize in the deployer Pod."""
-    if ctx.pod_reused:
-        return "Skipped — reusing existing pod"
-
-    dnf_log = None
-    kustomize_log = None
-
     logs_dir = args.artifact_dir / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
     dnf_log = logs_dir / "dnf-install.log"
@@ -367,10 +369,17 @@ def cleanup_kubeconfig(args, ctx):
 @always
 @task
 def cleanup_deployer_pod(args, ctx):
-    """Delete the deployer Pod unless keep_pod is set."""
-    if args.keep_pod:
-        return "Keeping deployer pod (keep_pod=True)"
-    best_effort_oc("delete", "pod", POD_NAME, "-n", args.namespace, "--ignore-not-found")
+    """Delete the deployer Pod."""
+    best_effort_oc(
+        "delete",
+        "pod",
+        POD_NAME,
+        "-n",
+        args.namespace,
+        "--ignore-not-found",
+        "--force",
+        "--grace-period=0",
+    )
     return "Cleaned up deployer pod"
 
 

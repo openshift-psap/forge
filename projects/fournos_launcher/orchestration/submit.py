@@ -20,6 +20,9 @@ from projects.core.library import config, env, run, vault
 from projects.core.library.run_parallel import Parallel
 from projects.core.notifications.send import send_notification
 from projects.fournos_launcher.orchestration import job_management, pr_args, tunnelling
+from projects.fournos_launcher.toolbox.cleanup_fjob.main import (
+    run as cleanup_fjob,
+)
 from projects.fournos_launcher.toolbox.submit_and_wait.main import (
     run as submit_and_wait,
 )
@@ -46,7 +49,7 @@ def _signal_handler_sigterm(sig, frame):
 def _cleanup_fjob(job_name):
     """Clean up a FournosJob, creating a notification if the MLFlow link is missing."""
     try:
-        ctx = _cleanup_fjob(
+        ctx = cleanup_fjob(
             job_name=job_name,
             namespace=config.project.get_config("fournos.namespace"),
         )
@@ -141,8 +144,13 @@ def send_github_notification(
     job_type: str = "single",
     start_time: float | None = None,
     error: Exception | None = None,
+    job_names: list[str] | None = None,
 ) -> bool:
     """Send a simplified GitHub notification with essential test information.
+
+    Args:
+        job_names: Names of the FournosJobs submitted by this CI run, displayed in the
+            notification so the jobs can be identified on the cluster.
 
     Returns True if the notification was sent (or intentionally skipped),
     False if it could not be sent."""
@@ -213,21 +221,6 @@ def send_github_notification(
         ocpci_results_link = get_ocpci_link("", is_raw_file=False, is_dir=True)
         execution_logs_link = get_ocpci_link("run.log", is_raw_file=True)
 
-        # Collect individual task log files
-        task_log_links = []
-        for log_file in artifact_dir.glob("**/task_logs/*"):
-            if log_file.is_file():
-                rel_path = log_file.relative_to(artifact_dir)
-                ci_link = get_ocpci_link(str(rel_path), is_raw_file=True)
-                task_log_links.append(f"  - [{log_file.name}]({ci_link})")
-
-        # Format task logs section
-        if task_log_links:
-            task_logs_section = "* Task logs:\n" + "\n".join(task_log_links)
-        else:
-            task_logs_dir_link = get_ocpci_link("task_logs", is_raw_file=False, is_dir=True)
-            task_logs_section = f"* [Task logs]({task_logs_dir_link})"
-
         # Calculate duration if start_time is provided
         duration_str = ""
         if start_time is not None:
@@ -238,6 +231,11 @@ def send_github_notification(
         # Build structured notification
         presets = " ".join(job_args) if job_args else ""
         status_verb = "succeeded" if success else "failed"
+
+        # Names of the submitted FournosJobs, shown in the notification so the jobs
+        # can be identified on the cluster
+        job_names = job_names or []
+        job_names_str = ", ".join(f"`{name}`" for name in job_names)
 
         # Include error details if provided
         error_section = ""
@@ -252,16 +250,35 @@ def send_github_notification(
 
         operational_notifications_section = _format_operational_notifications(metadata_dir)
 
+        detached_note = ""
+        if config.project.get_config("fournos.job.detach", False):
+            if not job_names_str:
+                detached_note = (
+                    "\nℹ️ **Detached submission**: the job is left running on the cluster; "
+                    "this CI run does not report its test results.\n"
+                )
+            else:
+                plural = len(job_names) > 1
+                noun_verb = "FournosJobs are" if plural else "FournosJob is"
+                their_its = "their" if plural else "its"
+                detached_note = (
+                    f"\nℹ️ **Detached submission**: {noun_verb} {job_names_str} left running "
+                    f"on the cluster; this CI run does not report {their_its} test results.\n"
+                )
+
+        submission_desc = f"<code>{project_name} {presets}</code>"
+        if job_names:
+            submission_desc += f" (<code>{', '.join(job_names)}</code>)"
+
         notification_status = f"""<details>
-<summary>{status_flag} Submission of <code>{project_name} {presets}</code> {status_verb} <code>{duration_str.strip()}</code> {status_flag}</summary>
+<summary>{status_flag} Submission of {submission_desc} {status_verb} <code>{duration_str.strip()}</code> {status_flag}</summary>
 
 * [OCPCI Test results]({ocpci_results_link})
-{task_logs_section}
 * [Execution logs]({execution_logs_link})
 * {test_results_link.replace("[Test Results]", "[MLFlow Test Results]")}
 
 </details>
-{operational_notifications_section}{error_section}
+{detached_note}{operational_notifications_section}{error_section}
 ```
 {pr_config_content}
 ```"""
@@ -476,6 +493,10 @@ def submit_job():
                 f"or both must be null. Got gpu_count={gpu_count}, gpu_type={gpu_type}"
             )
 
+        # A detached job is submitted without waiting for its completion, and is
+        # neither cleaned up nor shut down by this process
+        detach = config.project.get_config("fournos.job.detach", False)
+
         # Check if parallel jobs are configured
         parallel_jobs = config.project.get_config("fournos_launcher.parallel_jobs", {}, print=False)
         parallel_job_configs = []
@@ -499,6 +520,7 @@ def submit_job():
             "gpu_count": gpu_count,
             "gpu_type": gpu_type,
             "ttl": config.project.get_config("fournos.job.ttl"),
+            "wait": not detach,
         }
 
         if parallel_job_configs:
@@ -549,7 +571,10 @@ def submit_job():
                         artifact_dirname_suffix=str(job_index),
                         status_dest=job_status_dest,
                     )
-                    logger.info(f"Parallel job {job_index} completed successfully")
+                    if detach:
+                        logger.info(f"Parallel job {job_index} submitted (detached)")
+                    else:
+                        logger.info(f"Parallel job {job_index} completed successfully")
                 except Exception as e:
                     logger.error(f"Parallel job {job_index} failed: {e}")
                     traceback.print_exc()
@@ -563,8 +588,12 @@ def submit_job():
                 for job_index, job_args_list in parallel_job_configs:
                     parallel.delayed(submit_parallel_job, job_index, job_args_list)
 
-            # Cleanup all submitted jobs
-            if submitted_job_names:
+            # Cleanup all submitted jobs (never when detached: the jobs keep running)
+            if submitted_job_names and detach:
+                logger.info(
+                    f"Parallel jobs left running (detached): {', '.join(submitted_job_names)}"
+                )
+            elif submitted_job_names:
                 logger.info(
                     f"Cleaning up {len(submitted_job_names)} parallel jobs: {', '.join(submitted_job_names)}"
                 )
@@ -573,7 +602,10 @@ def submit_job():
 
             # Send simplified GitHub notification instead of generating detailed files
             notification_sent = send_github_notification(
-                success=not has_failures[0], job_type="parallel", start_time=start_time
+                success=not has_failures[0],
+                job_type="parallel",
+                start_time=start_time,
+                job_names=sorted(submitted_job_names),
             )
 
             # Check if any jobs failed
@@ -581,7 +613,11 @@ def submit_job():
                 logger.error("One or more parallel jobs failed")
                 return 1
 
-            logger.info("All parallel jobs completed successfully")
+            logger.info(
+                "All parallel jobs completed successfully"
+                if not detach
+                else "All parallel jobs submitted successfully"
+            )
 
             if not notification_sent:
                 return _notification_warning_exit_status()
@@ -603,7 +639,10 @@ def submit_job():
                     job_name=single_job_name,
                     status_dest=env.ARTIFACT_DIR,
                 )
-                logger.info("Single job completed successfully")
+                if detach:
+                    logger.info(f"Single job submitted (detached): {single_job_name}")
+                else:
+                    logger.info("Single job completed successfully")
                 return_code = 0
             except Exception as e:
                 logger.error(f"Single job failed: {e}")
@@ -618,9 +657,14 @@ def submit_job():
                 job_type="single",
                 start_time=start_time,
                 error=job_error,
+                job_names=[single_job_name],
             )
 
-            _cleanup_fjob(single_job_name)
+            # Never clean up a detached job: it keeps running
+            if detach:
+                logger.info(f"Job left running (detached): {single_job_name}")
+            else:
+                _cleanup_fjob(single_job_name)
 
             if return_code == 0 and not notification_sent:
                 return _notification_warning_exit_status()

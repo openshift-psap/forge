@@ -67,15 +67,15 @@ def capture_ocp_version(args, ctx):
     results.append(
         _capture_shell(
             "OCP version string",
-            dest / "ocp.version",
+            dest / "ocp_version.txt",
             "oc version -o json | jq --raw-output '.openshiftVersion'",
         )
     )
-    results.append(_capture("OCP version YAML", dest / "ocp_version.yml", "version", "-oyaml"))
+    results.append(_capture("OCP version YAML", dest / "ocp_version.yaml", "version", "-oyaml"))
     results.append(
         _capture(
             "ClusterVersion",
-            dest / "ocp_clusterversion.yml",
+            dest / "ocp_clusterversion.yaml",
             "get",
             "clusterversion/version",
             "-oyaml",
@@ -90,10 +90,12 @@ def capture_nodes(args, ctx):
     dest = Path(args.artifact_dir)
 
     results = []
-    results.append(_capture("nodes status", dest / "nodes.status", "get", "nodes", "-owide"))
+    results.append(_capture("nodes status", dest / "nodes_status.txt", "get", "nodes", "-owide"))
     results.append(_capture("nodes YAML", dest / "nodes.yaml", "get", "nodes", "-oyaml"))
     results.append(_capture("nodes JSON", dest / "nodes.json", "get", "nodes", "-ojson"))
-    results.append(_capture_shell("nodes description", dest / "nodes.descr", "oc describe nodes"))
+    results.append(
+        _capture_shell("nodes description", dest / "nodes_description.txt", "oc describe nodes")
+    )
     return "; ".join(results)
 
 
@@ -106,7 +108,7 @@ def capture_machines(args, ctx):
     results.append(
         _capture(
             "machines status",
-            dest / "machines.status",
+            dest / "machines_status.txt",
             "get",
             "machines",
             "-n",
@@ -128,7 +130,7 @@ def capture_machines(args, ctx):
     results.append(
         _capture_shell(
             "machines description",
-            dest / "machines.descr",
+            dest / "machines_description.txt",
             "oc describe machines -n openshift-machine-api",
         )
     )
@@ -142,7 +144,7 @@ def capture_csvs(args, ctx):
 
     return _capture_shell(
         "CSVs",
-        dest / "csv.status",
+        dest / "csv_status.txt",
         "oc get csv -A --show-labels | grep -v olm.copiedFrom",
     )
 
@@ -156,14 +158,14 @@ def capture_forge_version(args, ctx):
     results.append(
         _capture_shell(
             "Forge git version",
-            dest / "forge.git_version",
+            dest / "forge_git_version.txt",
             "git describe HEAD --long --always",
         )
     )
     results.append(
         _capture_shell(
             "Forge last git commit",
-            dest / "forge.git_commit",
+            dest / "forge_git_commit.txt",
             "git show --no-patch",
         )
     )

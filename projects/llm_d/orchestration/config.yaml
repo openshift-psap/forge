@@ -7,12 +7,18 @@ vaults:
   test: []
   test-optional:
   - psap-forge-hf
+  - psap-forge-dashboard-s3
 
 caliper:
   export:
     from: null
     verbose: true
     dry_run: false
+    traces:
+      # Ingest discovered trace bundles natively when MLflow export is enabled.
+      # Off by default: an untraced run never touches the native trace endpoint.
+      # The `tracing-smoke` preset turns this on alongside tracing.mode.
+      enabled: false
     backend:
       mlflow:
         enabled: true
@@ -71,6 +77,16 @@ caliper:
         enabled: false
         output_dir: ai_data
 
+    # Append the dashboard CSV rows to the consolidated staging dashboard CSV
+    csv_dashboard:
+      enabled: false
+      dry_run: false
+      bucket: psap-dashboard-data
+      s3_key: staging/llmd-dashboard/llmd-dashboard.csv
+      vault:
+        name: psap-forge-aws-s3-export
+        credentials_file: aws.credentials
+
     s3:
       bucket: psap-dashboard-data
       instance: smoke
@@ -100,19 +116,27 @@ caliper:
       output: regression_analyze/kpi_analyze.json
       fail_on_regression: false
 
-agentic_review:
-  enabled: true
-  model_key: default
-  vault_name: psap-models-corp-rh
-  vault_content: agent-models.yaml
-  failure_review:
-    enabled: true
-  config_review:
-    enabled: true
-
 cleanup:
   preserve_operators:
     # see the list in config.d/platform.yaml
     gpu-operator-certified: true
     nfd: true
-    openshift-cert-manager-operator: true
+    # cert-manager is NOT preserved: it must be cleaned up so that this project
+    # and ag_praxis can run in any order on a shared cluster (forge-smoke-testing).
+    # ag_praxis deploys MaaS, whose deploy.sh installs cert-manager in the
+    # `cert-manager-operator` namespace with an all-namespaces OperatorGroup. That
+    # OperatorGroup intersects this one and provides the same APIs, so whichever
+    # operator is installed second fails with InterOperatorGroupOwnerConflict.
+    # Removing the Subscription/CSV/OperatorGroup here leaves the cert-manager
+    # operand (in the `cert-manager` namespace) running, so issued certificates
+    # keep working until the next run reinstalls an operator to adopt it.
+    openshift-cert-manager-operator: false
+
+  # Operator installs to remove even though this project does not create them.
+  # Needed so a run that crashed before its own cleanup cannot block this one:
+  # ag_praxis installs cert-manager into `cert-manager-operator`, and its
+  # all-namespaces OperatorGroup would make this project's install fail.
+  # ag_praxis removes both locations for the same reason.
+  extra_operators:
+    - name: openshift-cert-manager-operator
+      namespace: cert-manager-operator

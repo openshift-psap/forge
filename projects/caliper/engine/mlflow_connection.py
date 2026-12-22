@@ -225,6 +225,10 @@ def parse_mlflow_url(url: str) -> dict[str, str | None]:
     Supports URLs like:
     https://mlflow.apps.example.com/#/experiments/231/runs/3147e102.../artifacts/path?workspace=forge
 
+    When the URL points at a run.log file (as the CI notification links do), the artifact
+    path is resolved to its parent directory: downloading such a link fetches the whole
+    step directory instead of the single log file.
+
     Returns dict with: endpoint, experiment_id, run_id, artifact_path, workspace
     """
     try:
@@ -276,6 +280,14 @@ def parse_mlflow_url(url: str) -> dict[str, str | None]:
                 else:
                     # Alternative format: /experiments/231/runs/RUN_ID/PATH
                     artifact_path = "/".join(parts[4:])
+
+        # Links copied from the CI notifications point at a step's log file
+        # (e.g. .../artifacts/01__test/run.log). Resolve them to the parent
+        # directory so that downloading the link fetches the whole step.
+        if artifact_path:
+            artifact_parts = artifact_path.split("/")
+            if artifact_parts[-1] == "run.log":
+                artifact_path = "/".join(artifact_parts[:-1])
 
         return {
             "tracking_uri": endpoint,

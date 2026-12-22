@@ -20,8 +20,10 @@ long_test:
 long_12h:
   skeleton.test.duration_seconds: 43200  # 12 hour run
 
-agentic_review:
-  agentic_review.enabled: true
-
 fail:
   skeleton.test.fail: true
+
+nightly-status:
+  caliper.export.backend.mlflow.config.experiment: nightly-status
+  caliper.postprocess.s3.import.enabled: false
+  caliper.postprocess.s3.export.enabled: false

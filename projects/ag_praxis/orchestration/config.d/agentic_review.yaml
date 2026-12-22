@@ -1,9 +1,6 @@
 # this is to configure the agentic _REVIEW_ module of Forge
+# Defaults come from the module's base config (`__defaults` below); define here
+# only what this project overrides.
+__defaults: projects/core/agentic_review/defaults.yaml
+
 enabled: true
-model_key: default
-vault_name: psap-models-corp-rh
-vault_content: agent-models.yaml
-failure_review:
-  enabled: true
-config_review:
-  enabled: true

@@ -106,12 +106,17 @@ caliper:
       output: regression_analyze/kpi_analyze.json
 
 
-agentic_review:
-  enabled: false
-  model_key: default
-  vault_name: psap-models-corp-rh
-  vault_content: agent-models.yaml
-  failure_review:
-    enabled: true
-  config_review:
-    enabled: true
+platform:
+  rhoai:
+    custom_catalog:
+      image: null
+      pull_secret:
+        vault:
+          name: psap-rhoai-rc
+          content: rhoai_rc.secret
+
+# The Quay receiver passes the product version alongside the pinned image.
+cpt:
+  kpi:
+    labels:
+      product_version: null

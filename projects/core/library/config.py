@@ -46,6 +46,21 @@ class TempValue:
         return False  # If we returned True here, any exception would be suppressed!
 
 
+def _preset_not_found(name: str) -> Exception:
+    """Build the error for an unknown preset name.
+
+    A missing preset is a configuration error: raised as CIError so the failing
+    phase is classified `config_error` in the exit status, not the catch-all
+    `internal_error`.
+
+    The ci import is local: config.py is imported very early and a module-level
+    import would risk an import cycle.
+    """
+    from projects.core.library.ci import CIError, ExitCategory
+
+    return CIError(f"No preset found with name '{name}'", ExitCategory.CONFIG_ERROR)
+
+
 class Config:
     def __init__(self, config_path):
         self.config_path = config_path
@@ -241,7 +256,7 @@ class Config:
     def apply_preset(self, name):
         values = self.get_preset(name)
         if not values:
-            raise ValueError(f"No preset found with name '{name}'")
+            raise _preset_not_found(name)
 
         logger.info(f"Applying preset '{name}' ==> {values}")
         dest_txt = env.ARTIFACT_DIR / CI_METADATA_DIRNAME / "presets_applied.txt"
@@ -270,19 +285,48 @@ class Config:
 
     def load_presets(self, preset_dir):
         for preset_file in preset_dir.glob("*.yaml"):
-            with open(preset_file) as preset_f:
-                preset_dict = yaml.safe_load(preset_f)
-            if "__multiple" in preset_dict:
-                # Filter out __multiple key when merging presets
-                filtered_dict = {k: v for k, v in preset_dict.items() if k != "__multiple"}
-                self.config["presets"].update(filtered_dict)
-            else:
-                self.config["presets"][preset_file.stem] = preset_dict
+            if preset_file.name.startswith("."):
+                # editor lock/backup files (e.g. Emacs '.#<name>.yaml') are matched by
+                # the glob but are not presets
+                continue
+
+            self.config["presets"].update(_parse_preset_file(preset_file))
 
         self.save_config()
 
+    def load_component_presets(self, preset_files):
+        """Load the presets shipped by a shared component next to its defaults file.
+
+        Called before load_presets() so the project's own presets.d/ wins when
+        both define the same name.
+        """
+        for preset_file in preset_files:
+            presets = _parse_preset_file(preset_file, component_file=True)
+            logger.info(f"Loading component presets from '{preset_file}': {sorted(presets)}")
+            self.config["presets"].update(presets)
+
+        if preset_files:
+            self.save_config()
+
     def get_preset(self, name):
         return self.config["presets"].get(name)
+
+    def resolve_preset(self, name) -> dict:
+        """Return a preset's overrides as a flat dict, with `extends` chains resolved.
+
+        Extended presets are merged first; the preset's own keys override them --
+        the same precedence apply_preset() enforces.
+        """
+        preset = self.get_preset(name)
+        if preset is None:
+            raise _preset_not_found(name)
+
+        resolved = {}
+        for extend_name in preset.get("extends") or []:
+            resolved.update(self.resolve_preset(extend_name))
+
+        resolved.update({key: value for key, value in preset.items() if key != "extends"})
+        return resolved
 
     def apply_presets_from_project_args(self, *, lenient=False):
         for arg_name in self.get_config("project.args", print=False) or []:
@@ -548,7 +592,9 @@ def __get_config_path(orchestration_dir):
         f"Consolidating the configuration from {config_file_src} "
         f"and {config_dir_src} to the artifact dir ..."
     )
-    consolidated_config = _load_project_config(config_file_src, config_chunk_files)
+    consolidated_config, component_preset_files = _load_project_config(
+        config_file_src, config_chunk_files
+    )
 
     with open(config_path_final, "w") as config_f:
         yaml.safe_dump(
@@ -559,7 +605,7 @@ def __get_config_path(orchestration_dir):
             sort_keys=False,
         )
 
-    return config_path_final, config_file_src
+    return config_path_final, config_file_src, component_preset_files
 
 
 def _get_config_chunk_files(config_dir_src):
@@ -569,22 +615,207 @@ def _get_config_chunk_files(config_dir_src):
     return sorted([*config_dir_src.glob("*.yaml"), *config_dir_src.glob("*.yml")])
 
 
+# A config.d chunk can start from defaults owned by a shared component:
+# `__defaults: <path relative to FORGE_HOME>`; the chunk's other keys override them.
+DEFAULTS_KEY = "__defaults"
+
+# A defaults file can declare `__extra_keys_allowed: false` at its top level
+# to close its schema: every mapping the defaults declare only accepts its own
+# keys, at every depth. Chunks may only override declared keys; a `null`
+# placeholder accepts any type and marks a free-form value (or subtree) that
+# each project fills. The marker is structural: it is rejected in chunks,
+# stripped before merging, and never reaches the consolidated config. A nested
+# mapping can opt back out with `__extra_keys_allowed: true`.
+EXTRA_KEYS_ALLOWED_KEY = "__extra_keys_allowed"
+
+# A chunk can decline the presets shipped by the component its defaults come
+# from: `__include_presets: false`. The marker is structural: it is only valid
+# in a chunk with `__defaults`, is stripped before merging, and never reaches
+# the consolidated config.
+INCLUDE_PRESETS_KEY = "__include_presets"
+
+# Name of the presets file a component can ship next to its defaults file.
+# Each of its top-level keys becomes a preset in the loading project.
+COMPONENT_PRESETS_FILENAME = "presets.yaml"
+
+# A preset file with `__multiple: true` holds one preset per top-level key;
+# otherwise the file stem is the preset name.
+MULTIPLE_PRESETS_KEY = "__multiple"
+
+
+def _apply_chunk_defaults(chunk_file, chunk_value):
+    """Merge a chunk on its defaults file, and report the component presets.
+
+    Returns (merged chunk value, component presets file): the presets file is
+    None when the component ships none next to its defaults file, or when the
+    chunk opted out with `__include_presets: false`.
+    """
+    overrides = dict(chunk_value)
+    defaults_path = env.FORGE_HOME / overrides.pop(DEFAULTS_KEY)
+    include_presets = _pop_include_presets(chunk_file, overrides)
+
+    if not defaults_path.is_file():
+        raise ValueError(f"{chunk_file}: {DEFAULTS_KEY} file not found: {defaults_path}")
+
+    with open(defaults_path) as defaults_f:
+        defaults = yaml.safe_load(defaults_f)
+    if not isinstance(defaults, dict):
+        raise ValueError(f"{chunk_file}: {DEFAULTS_KEY} file must be a mapping: {defaults_path}")
+
+    _reject_extra_keys(chunk_file, defaults_path, defaults, overrides)
+    defaults = _drop_extra_keys_markers(defaults)
+    merged = _deep_merge(defaults, overrides)
+
+    presets_path = defaults_path.parent / COMPONENT_PRESETS_FILENAME
+    if not include_presets or not presets_path.is_file():
+        return merged, None
+
+    return merged, presets_path
+
+
+def _pop_include_presets(chunk_file, overrides):
+    if INCLUDE_PRESETS_KEY not in overrides:
+        return True
+
+    include_presets = overrides.pop(INCLUDE_PRESETS_KEY)
+    if not isinstance(include_presets, bool):
+        raise ValueError(
+            f"{chunk_file}: '{INCLUDE_PRESETS_KEY}' must be a boolean, "
+            f"got {type(include_presets).__name__}"
+        )
+    return include_presets
+
+
+def _reject_extra_keys(chunk_file, defaults_path, defaults, overrides, path="", closed=None):
+    """Reject chunk keys that a closed defaults schema does not declare.
+
+    With ``__extra_keys_allowed: false`` at the top of the defaults file, every
+    mapping the defaults declare is closed: a chunk may only override declared
+    keys, must keep declared mappings as mappings, and may not turn a non-null
+    scalar into a mapping. ``null`` placeholders accept any type, so they mark
+    free-form values. Errors name the chunk file, the offending key path, and
+    the defaults file.
+    """
+    if EXTRA_KEYS_ALLOWED_KEY in overrides:
+        raise ValueError(
+            f"{chunk_file}: '{EXTRA_KEYS_ALLOWED_KEY}' belongs in the defaults file "
+            f"({defaults_path}), not in the config chunk"
+        )
+
+    if closed is None:
+        closed = defaults.get(EXTRA_KEYS_ALLOWED_KEY) is False
+    else:
+        closed = closed and defaults.get(EXTRA_KEYS_ALLOWED_KEY) is not True
+
+    allowed = sorted(set(defaults) - {EXTRA_KEYS_ALLOWED_KEY})
+
+    for key, value in overrides.items():
+        key_path = f"{path}.{key}" if path else key
+        default_value = defaults.get(key)
+
+        if closed and key not in allowed:
+            raise ValueError(
+                f"{chunk_file}: '{key_path}' is not defined by the defaults "
+                f"({defaults_path}); this closed mapping only accepts its declared "
+                f"keys: {allowed}"
+            )
+
+        if not isinstance(default_value, dict):
+            if closed and default_value is not None and isinstance(value, dict):
+                raise ValueError(
+                    f"{chunk_file}: '{key_path}' is a {type(default_value).__name__} in the "
+                    f"defaults ({defaults_path}) and cannot be overridden with a mapping; "
+                    "declare it as null to allow free-form values"
+                )
+            continue
+
+        if isinstance(value, dict):
+            _reject_extra_keys(chunk_file, defaults_path, default_value, value, key_path, closed)
+        elif closed:
+            raise ValueError(
+                f"{chunk_file}: '{key_path}' is a closed mapping of the defaults "
+                f"({defaults_path}) and must be overridden with a mapping, not "
+                f"{type(value).__name__}"
+            )
+
+
+def _drop_extra_keys_markers(node):
+    """Remove the structural ``__extra_keys_allowed`` markers before merging."""
+    if not isinstance(node, dict):
+        return node
+    return {
+        key: _drop_extra_keys_markers(value)
+        for key, value in node.items()
+        if key != EXTRA_KEYS_ALLOWED_KEY
+    }
+
+
+def _deep_merge(base, overrides):
+    merged = copy.deepcopy(base)
+    for key, value in overrides.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], value)
+        else:
+            merged[key] = copy.deepcopy(value)
+    return merged
+
+
+def _parse_preset_file(preset_file, *, component_file=False):
+    """Return {preset_name: values} for a preset file.
+
+    A `__multiple: true` file holds one preset per top-level key; otherwise the
+    file stem is the preset name. A component file must declare `__multiple`:
+    its fixed file name (COMPONENT_PRESETS_FILENAME) would make a poor preset
+    name.
+    """
+    with open(preset_file) as preset_f:
+        preset_dict = yaml.safe_load(preset_f)
+
+    if not isinstance(preset_dict, dict):
+        raise ValueError(
+            f"{preset_file}: preset file must be a mapping, got {type(preset_dict).__name__}"
+        )
+
+    if preset_dict.get(MULTIPLE_PRESETS_KEY) is True:
+        return {key: value for key, value in preset_dict.items() if key != MULTIPLE_PRESETS_KEY}
+
+    if component_file:
+        raise ValueError(
+            f"{preset_file}: a component presets file must declare "
+            f"'{MULTIPLE_PRESETS_KEY}: true' -- its fixed file name would make "
+            "a poor preset name"
+        )
+
+    return {preset_file.stem: preset_dict}
+
+
 def _load_project_config(config_file_src, config_chunk_files):
     config = {}
     if config_file_src.exists():
         with open(config_file_src) as config_f:
             config = yaml.safe_load(config_f) or {}
 
+    component_preset_files = []
     if not config_chunk_files:
-        return config
+        return config, component_preset_files
 
     for chunk_file in config_chunk_files:
         if chunk_file.name.startswith("."):
-            logger.info(f"Ignore hidden file '{chunk_file.parent}'")
+            logger.info(f"Ignore hidden file '{chunk_file}'")
             continue
 
         with open(chunk_file) as chunk_f:
             chunk_value = yaml.safe_load(chunk_f)
+
+        if isinstance(chunk_value, dict) and DEFAULTS_KEY in chunk_value:
+            chunk_value, component_presets_path = _apply_chunk_defaults(chunk_file, chunk_value)
+            if component_presets_path is not None:
+                component_preset_files.append(component_presets_path)
+        elif isinstance(chunk_value, dict) and INCLUDE_PRESETS_KEY in chunk_value:
+            raise ValueError(
+                f"{chunk_file}: '{INCLUDE_PRESETS_KEY}' is only valid in a chunk "
+                f"with '{DEFAULTS_KEY}'"
+            )
 
         key = chunk_file.stem
         if key in config:
@@ -594,7 +825,7 @@ def _load_project_config(config_file_src, config_chunk_files):
             )
         config[key] = chunk_value
 
-    return config
+    return config, component_preset_files
 
 
 REQUIRES_ANNOTATION_ARG_NAME = "_cfg"
@@ -634,7 +865,7 @@ def init(orchestration_dir, *, apply_config_overrides=True, apply_cluster_config
         logger.info("config.init: project config already configured.")
         return
 
-    config_path, src_config = __get_config_path(orchestration_dir)
+    config_path, src_config, component_preset_files = __get_config_path(orchestration_dir)
 
     project = Config(config_path)
 
@@ -649,6 +880,7 @@ def init(orchestration_dir, *, apply_config_overrides=True, apply_cluster_config
         return
 
     project.ensure_core_fields()
+    project.load_component_presets(component_preset_files)
     project.load_presets(src_config.parent / "presets.d")
 
     # Ensure presets_applied.txt exists even if empty

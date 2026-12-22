@@ -1,0 +1,40 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  # The Application is named forge-nightlies because this is the nightlies
+  # instance in the Intlab cluster, following the same convention as
+  # forge-intlab-production.yaml (whose Application is named forge-production).
+  # This manifest is applied only to Intlab.
+  name: forge-nightlies
+  namespace: openshift-gitops
+  labels:
+    app.kubernetes.io/name: forge-on-fournos
+    app.kubernetes.io/part-of: fournos
+    environment: intlab-nightlies
+  annotations:
+    description: "FORGE Intlab recurring nightlies (FournosJob templates) via GitOps"
+spec:
+  project: forge-on-fournos
+  source:
+    repoURL: https://github.com/openshift-psap/forge
+    targetRevision: main
+    path: fournos/gitops/nightlies
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: psap-automation
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+      allowEmpty: false
+    syncOptions:
+      - CreateNamespace=false
+      - PrunePropagationPolicy=foreground
+      - PruneLast=true
+    retry:
+      limit: 3
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 5m
+  revisionHistoryLimit: 10

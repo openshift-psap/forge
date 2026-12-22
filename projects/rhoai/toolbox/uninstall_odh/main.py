@@ -69,6 +69,21 @@ def delete_monitoring(args, ctx):
 
 
 @task
+def delete_platforms(args, ctx):
+    """Delete all Platform resources (platforms.config.opendatahub.io)."""
+    best_effort_oc(
+        "delete",
+        "platforms.config.opendatahub.io",
+        "--all",
+        "-A",
+        "--wait=true",
+        "--timeout=120s",
+        description="Delete all Platform resources",
+    )
+    return "Deleted Platform resources"
+
+
+@task
 def delete_datasciencecluster(args, ctx):
     best_effort_oc(
         "delete",

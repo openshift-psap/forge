@@ -28,6 +28,7 @@ from projects.core.library.export import (
     caliper_export_list_optional_vaults,
     caliper_export_list_vaults,
 )
+from projects.core.nightly.entrypoint import nightly_entrypoint
 from projects.core.orchestration.replot import caliper_replot_entrypoint
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,7 @@ def _signal_callback(sig, frame, log_file):
 @click.option("--presets", multiple=True, help="Set preset configuration before starting")
 @click.pass_context
 @ci_lib.safe_ci_function
+@agent_review_on_failure
 def main(ctx, presets):
     """Skeleton example project CI operations for FORGE."""
     ctx.ensure_object(types.SimpleNamespace)
@@ -85,7 +87,19 @@ def main(ctx, presets):
         logger.info("No need to initialize the vaults for the resolve step")
         return
 
-    vault.phase_vault_init(ctx.invoked_subcommand)
+    extra = []
+    if ctx.invoked_subcommand == "nightly":
+        extra = [_catalog_vault(), *caliper_export_list_vaults()]
+    vault.phase_vault_init(ctx.invoked_subcommand, extra_mandatory=extra)
+
+
+def _catalog_vault() -> str:
+    return config.project.get_config("platform.rhoai.custom_catalog.pull_secret.vault.name")
+
+
+def _resolve_nightly_vault(spec: dict) -> None:
+    if spec.get("pipeline") == "nightly":
+        spec["secretRefs"] = list(dict.fromkeys([*spec["secretRefs"], _catalog_vault()]))
 
 
 @main.command()
@@ -152,6 +166,7 @@ def launcher(ctx) -> int:
 
 main.add_command(caliper_export_entrypoint)
 main.add_command(caliper_replot_entrypoint)
+main.add_command(nightly_entrypoint)
 
 main.add_command(
     create_fournos_resolve_entrypoint(
@@ -161,6 +176,7 @@ main.add_command(
             caliper_export_list_optional_vaults,
             caliper_agentic_list_vaults,
         ],
+        spec_resolver_func=_resolve_nightly_vault,
         hardware_resolver_func=test_skeleton.resolve_hardware_request,
     )
 )

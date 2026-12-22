@@ -126,6 +126,16 @@ def _identify_operators_to_delete(platform: dict, cleanup_config: dict) -> list[
         logger.info(f"Adding to deletion list: {package_name} in namespace {namespace}")
         operators_to_delete.append({"name": package_name, "namespace": namespace})
 
+    # Installs this project does not create, but must remove so that projects
+    # sharing the cluster can run in any order (see `cleanup.extra_operators`).
+    for operator_spec in cleanup_config.get("extra_operators", []):
+        name, namespace = operator_spec["name"], operator_spec["namespace"]
+        if {"name": name, "namespace": namespace} in operators_to_delete:
+            continue
+
+        logger.info(f"Adding extra operator to deletion list: {name} in namespace {namespace}")
+        operators_to_delete.append({"name": name, "namespace": namespace})
+
     logger.info(f"Identified {len(operators_to_delete)} operators for deletion")
     return operators_to_delete
 

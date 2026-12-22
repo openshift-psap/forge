@@ -2,11 +2,12 @@
 
 Architecture:
     Core (this package) defines abstract interfaces and the orchestration logic.
-    Each project implements concrete receivers/verifiers in its nightly_resolvers/ package
-    and exposes them via get_receiver() and get_verifier() factory functions.
+    Shared receivers live in ``resolvers/`` and shared verifiers in ``verifiers/``;
+    a project selects them by dotted class path in its ``nightly`` config, and may
+    implement its own in a ``nightly_resolvers/`` package when nothing shared fits.
 
-    The core handler imports the project's nightly_resolvers module at runtime and calls
-    those factories — pure polymorphism, no knowledge of concrete implementations.
+    The handler resolves the configured classes at runtime — pure polymorphism,
+    no knowledge of concrete implementations.
 
 Interfaces:
     - ImageReceiver: fetches the latest version from a registry

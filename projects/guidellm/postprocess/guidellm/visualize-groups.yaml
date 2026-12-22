@@ -20,9 +20,14 @@ groups:
   overview:
     - report_performance_analysis
 
+  # Red-flag status report only
+  status:
+    - report_test_status
+
   # All reports - complete set of available reports
   all:
     - report_performance_analysis
     - report_deployment_profile
     - report_request_status
     - report_request_scatter
+    - report_test_status

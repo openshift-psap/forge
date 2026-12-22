@@ -1,0 +1,32 @@
+# Nightly pipeline configuration. Defaults come from the core handler's base
+# config (`__defaults` below); define here only what this project overrides.
+__defaults: projects/core/nightly/base_config.yaml
+
+source: ghcr
+sources:
+  ghcr:
+    receiver:
+      class: "projects.mcp_gateway.nightly_resolvers.ghcr_receiver.GHCRReceiver"
+      repo: "Kuadrant/mcp-gateway"
+      image: "kuadrant/mcp-gateway"
+    verifier:
+      class: "projects.core.nightly.verifiers.mlflow_verifier.CaliperMLflowVerifier"
+      experiment: "mcp-gw-cpt-ghcr"
+      version_parameter: "mcp_gateway_version"
+      strip_prefix: "sha-"
+      missing_experiment_is_empty: true
+  # Example bundle for another source. Keep commented until its receiver exists.
+  # quay:
+  #   receiver:
+  #     class: "projects.mcp_gateway.nightly_resolvers.quay_receiver.QuayReceiver"
+  #     repo: "example/mcp-gateway"
+  #     image: "mcp-gateway"
+  #   verifier:
+  #     class: "projects.core.nightly.verifiers.mlflow_verifier.CaliperMLflowVerifier"
+  #     experiment: "mcp-gw-cpt-quay"
+  #     version_parameter: "mcp_gateway_version"
+fjob:
+  cluster: "forge-smoke-testing"
+forge:
+  version_key: "infrastructure.mcp_gateway_version"
+  args: ["demo"]

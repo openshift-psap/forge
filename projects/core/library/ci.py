@@ -37,6 +37,11 @@ class ExitCategory(StrEnum):
     SIGNAL_ABORT = "signal_abort"
     CONFIG_ERROR = "config_error"
     INTERNAL_ERROR = "internal_error"
+    # Agent classification of an otherwise-unclassified (internal_error) failure,
+    # decided by the failure-review agent prognosis: see
+    # projects/core/agentic_review/failure_review
+    AGENT_PERMANENT_FAILURE = "agent_permanent_failure"
+    AGENT_FLAKE_FAILURE = "agent_flake_failure"
 
 
 class CIError(Exception):
@@ -340,7 +345,7 @@ def save_exit_status(return_code: int, category: ExitCategory, reason: str | Non
 
 
 def add_notification_file(
-    name: str, message: str, start_index: int = 0, base_ci_dir=None
+    name: str, message: str, start_index: int = 0, base_ci_dir=None, markdown: bool = False
 ) -> str | None:
     """
     Add a notification file in CI metadata notifications directory with the next available index.
@@ -350,37 +355,41 @@ def add_notification_file(
         message: Content to write to the file
         start_index: Starting index to search for available slot
         base_ci_dir: Optional base directory. If not provided, uses env.BASE_ARTIFACT_DIR
+        markdown: Write a ``.md`` file whose content the export notification
+            renders as-is (links, formatting) instead of the blockquoted plain
+            text. A ``<index>__<name>.md`` twin overrides its ``.txt``
+            counterpart of the same name in the rendered notification.
 
     Returns:
         Path to the created notification file, or None if creation failed
     """
-    metadata_dir = get_ci_metadata_dir_location()
-    notifications_dir = metadata_dir / "notifications"
-    notifications_dir.mkdir(parents=True, exist_ok=True)
-
-    # Find the next available index
-    index = start_index
-    while True:
-        filename = f"{index:03d}__{name}.txt"
-        file_path = notifications_dir / filename
-
-        if not file_path.exists():
-            break
-
-        index += 1
-
-    # Write the notification file
+    extension = ".md" if markdown else ".txt"
     try:
+        metadata_dir = get_ci_metadata_dir_location()
+        notifications_dir = metadata_dir / "notifications"
+        notifications_dir.mkdir(parents=True, exist_ok=True)
+
+        # Find the next available index
+        index = start_index
+        while True:
+            filename = f"{index:03d}__{name}{extension}"
+            file_path = notifications_dir / filename
+
+            if not file_path.exists():
+                break
+
+            index += 1
+
         with open(file_path, "w", encoding="utf-8") as f:
             f.write(message)
 
-        logger.info(f"Created notification file: {file_path}")
-        logger.info(f"{message}")
-        return str(file_path)
-
     except Exception as e:
-        logger.error(f"Failed to create notification file {file_path}: {e}")
+        logger.error("Failed to create notification file for %s: %s", name, e)
         return None
+
+    logger.info(f"Created notification file: {file_path}")
+    logger.info(f"{message}")
+    return str(file_path)
 
 
 def ensure_kubeconfig_works():

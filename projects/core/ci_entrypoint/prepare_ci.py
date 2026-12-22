@@ -558,7 +558,8 @@ def wait_for_step_completion():
     Wait for a dependent step to complete if PSAP_FORGE_WAIT_FOR_STEP is configured.
 
     Waits for the specified step's test_duration.yaml file to appear, indicating
-    that the step has completed.
+    that the step has completed. PSAP_FORGE_WAIT_DURATION configures the completion
+    wait in seconds and defaults to 600.
     """
     wait_for_step = os.environ.get("PSAP_FORGE_WAIT_FOR_STEP")
     if not wait_for_step:
@@ -573,6 +574,14 @@ def wait_for_step_completion():
     if not artifact_dir:
         logger.warning("PSAP_FORGE_WAIT_FOR_STEP set but ARTIFACT_DIR not available, skipping wait")
         return
+
+    wait_duration = os.environ.get("PSAP_FORGE_WAIT_DURATION", "600")
+    try:
+        wait_duration_seconds = int(wait_duration)
+    except ValueError:
+        raise ValueError("PSAP_FORGE_WAIT_DURATION must be a positive number of seconds") from None
+    if wait_duration_seconds <= 0:
+        raise ValueError("PSAP_FORGE_WAIT_DURATION must be a positive number of seconds")
 
     # Construct path to the completion indicator file
     completion_file = (
@@ -615,9 +624,12 @@ def wait_for_step_completion():
     ):
         return
 
-    # Then wait for the completion file to appear (10 minutes timeout)
+    # Then wait for the completion file to appear.
     if not _wait_for_path(
-        completion_file, 600, "Completion file", f"Waiting for {wait_for_step} to finish"
+        completion_file,
+        wait_duration_seconds,
+        "Completion file",
+        f"Waiting for {wait_for_step} to finish",
     ):
         return
 

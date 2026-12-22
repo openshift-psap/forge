@@ -39,6 +39,7 @@ from projects.core.agentic_review.config_review.queries import (
     execute_config_query_sequence,
 )
 from projects.core.agentic_review.config_review.report import generate_config_html_report
+from projects.core.agentic_review.review.hard_disable import AGENTS_HARD_DISABLED
 from projects.core.agentic_review.review.models import create_llm_client, load_model_config
 from projects.core.library import ci as ci_lib
 from projects.core.library import vault
@@ -435,15 +436,10 @@ def process_test_review(
             try:
                 from projects.core.library import config as config_lib
 
-                vault_name = config_lib.project.get_config(
-                    "agentic_review.vault_name", print=False, warn=False
-                )
-                vault_content = config_lib.project.get_config(
-                    "agentic_review.vault_content", print=False, warn=False
-                )
-                model_key = config_lib.project.get_config(
-                    "agentic_review.model_key", print=False, warn=False
-                )
+                vault_name = config_lib.project.get_config("agentic_review.model.vault.name")
+                vault_content = config_lib.project.get_config("agentic_review.model.vault.content")
+                model_key = config_lib.project.get_config("agentic_review.model.model_key")
+                max_tokens = config_lib.project.get_config("agentic_review.model.max_tokens")
 
                 # Ensure vault is initialized before trying to load model config
                 _ensure_vault_initialized(vault_name, vault_content)
@@ -456,7 +452,7 @@ def process_test_review(
                     raise ValueError(f"Model key '{model_key}' not found in the vault")
 
                 logger.info(f"Creating LLM client for model: {model_config.get('model_id')}")
-                llm = create_llm_client(model_config)
+                llm = create_llm_client(model_config, max_tokens=max_tokens)
 
             except Exception as vault_error:
                 logger.error(f"❌ Failed to initialize LLM client: {vault_error}")
@@ -528,10 +524,16 @@ def trigger_config_review_for_ci(base_artifact_dir: Path, async_mode: bool = Fal
     """
     from projects.core.library import config
 
+    # Hard kill-switch: the LiteMaas endpoint is going EOL, the agents must not
+    # run whatever the project configuration says (Refs #565)
+    if AGENTS_HARD_DISABLED:
+        logger.debug(
+            "🤖 Agents hard-disabled (LiteMaas endpoint EOL, Refs #565) - skipping config review"
+        )
+        return
+
     # Check if agentic features are enabled (master switch)
-    agentic_enabled = config.project.get_config(
-        "agentic_review.enabled", False, print=False, warn=False
-    )
+    agentic_enabled = config.project.get_config("agentic_review.enabled", False)
     if not agentic_enabled:
         logger.debug(
             "Agentic features disabled (agentic_review.enabled=false) - skipping config review"
@@ -539,9 +541,7 @@ def trigger_config_review_for_ci(base_artifact_dir: Path, async_mode: bool = Fal
         return
 
     # Check if config review is specifically enabled
-    config_review_enabled = config.project.get_config(
-        "agentic_review.config_review.enabled", False, print=False, warn=False
-    )
+    config_review_enabled = config.project.get_config("agentic_review.config_review.enabled", False)
     if not config_review_enabled:
         logger.debug(
             "Config review disabled (agentic_review.config_review.enabled=false)"
@@ -601,6 +601,17 @@ def run_config_review_agent(base_artifact_dir: str | Path, verbose: bool = False
     Returns:
         Dictionary containing analysis results
     """
+    # Hard kill-switch: the LiteMaas endpoint is going EOL, the agents must not
+    # run whatever the project configuration says (Refs #565)
+    if AGENTS_HARD_DISABLED:
+        logger.info(
+            "🤖 Agents hard-disabled (LiteMaas endpoint EOL, Refs #565) - skipping config review"
+        )
+        return {
+            "status": "disabled",
+            "reason": "agents hard-disabled (LiteMaas endpoint EOL, Refs #565)",
+        }
+
     try:
         # Check if agentic dependencies are available
         if not _is_agentic_dependencies_available():

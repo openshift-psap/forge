@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 
+from projects.cluster.toolbox.cleanup_operators import main as cleanup_operators_command
 from projects.core.dsl import entrypoint, execute_tasks, task
 from projects.core.dsl.utils.k8s import best_effort_oc
 from projects.rhoai.toolbox.uninstall_odh import main as uninstall_odh_command
@@ -20,6 +21,30 @@ MAAS_NAMESPACES = [
     "ai-tenant-forge-praxis",
 ]
 
+# cert-manager is effectively a cluster singleton. The MaaS deploy.sh applies
+# scripts/data/cert-manager-subscription.yaml, whose OperatorGroup has no
+# targetNamespaces and therefore selects every namespace. Any other cert-manager
+# install provides the same APIs, so whichever of the two is installed second
+# fails with InterOperatorGroupOwnerConflict.
+#
+# Cleanup removes every known install rather than only the one MaaS created, so
+# that a run which crashed before its own cleanup cannot block the next one.
+# Other projects sharing the cluster do the same (llm_d, which installs into
+# `openshift-cert-manager-operator`, through `cleanup.preserve_operators` and
+# `cleanup.extra_operators`), which is what lets the projects run in any order.
+#
+# The operand in the `cert-manager` namespace has no ownerReferences and so
+# outlives its operator: certificates already issued to other namespaces keep
+# working until the next run installs an operator that adopts it. It must NOT be
+# deleted here.
+CERT_MANAGER_PACKAGE = "openshift-cert-manager-operator"
+CERT_MANAGER_NAMESPACES = [
+    "cert-manager-operator",
+    "openshift-cert-manager-operator",
+]
+# The only one of the above that MaaS creates, and so the only one to remove.
+MAAS_CERT_MANAGER_NAMESPACE = "cert-manager-operator"
+
 
 @entrypoint
 def run(
@@ -27,6 +52,10 @@ def run(
     namespace: str,
 ):
     """Clean up MaaS deployment resources.
+
+    This includes the cert-manager operator namespace that the MaaS deploy.sh
+    recreates on every run (its CSV fails with InterOperatorGroupOwnerConflict
+    when the platform cert-manager operator is already installed).
 
     Args:
         namespace: Namespace where the deployer ServiceAccount was created.
@@ -77,6 +106,36 @@ def delete_maas_namespaces(args, ctx):
             "delete", "namespace", ns, "--ignore-not-found", description=f"Delete namespace {ns}"
         )
     return f"Deleted namespaces: {', '.join(MAAS_NAMESPACES)}"
+
+
+@task
+def delete_cert_manager_operators(args, ctx):
+    """Remove every cert-manager operator install, in any namespace.
+
+    Removing the Subscription, CSV and OperatorGroup is what clears the
+    InterOperatorGroupOwnerConflict for the next install; an empty namespace
+    without an OperatorGroup is harmless. Installs that do not exist are
+    skipped by the toolbox, so this is a no-op on a clean cluster.
+    """
+    cleanup_operators_command.run(
+        operators=[
+            {"name": CERT_MANAGER_PACKAGE, "namespace": namespace}
+            for namespace in CERT_MANAGER_NAMESPACES
+        ],
+    )
+
+    # Only the namespace MaaS itself created is deleted. The others belong to
+    # the project that installed them and are left in place, now empty.
+    best_effort_oc(
+        "delete",
+        "namespace",
+        MAAS_CERT_MANAGER_NAMESPACE,
+        "--ignore-not-found",
+        "--wait=true",
+        "--timeout=180s",
+        description=f"Delete namespace {MAAS_CERT_MANAGER_NAMESPACE}",
+    )
+    return f"Removed cert-manager operator installs: {', '.join(CERT_MANAGER_NAMESPACES)}"
 
 
 @task
