@@ -358,6 +358,9 @@ class TestEndToEnd:
             report_dict = json.load(f)
         report = RegressionReport.from_dict(report_dict)
         assert report.analysis.status == OverallStatus.NO_BASELINE
+        assert report.results[0].verdict == Verdict.NO_BASELINE
+        assert report_dict["results"][0]["current_value"]["value"] == 100
+        assert report_dict["results"][0]["labels"]["distinct_keys"]["platform"] == "A100"
 
     def test_mixed_regression_and_pass(self, tmp_path):
         current_dir = tmp_path / "current"

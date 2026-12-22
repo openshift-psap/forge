@@ -355,6 +355,23 @@ Select a cell in the timelines to see whether queue growth coincided with
 server latency, CPU or database activity. Caliper also writes `matrix.csv`
 beside the report and `kpis/kpis.json` under postprocessing.
 
+### Slack notifications
+
+Configure the shared Caliper Slack provider in `orchestration/config.d/notifications.yaml`.
+
+```yaml
+slack:
+  channel_id: C0BEBS6929L
+  dimension: agents
+  always_send: true
+```
+
+The provider groups results by the selected label. With `always_send` enabled,
+each successful run sends a summary. KPIs without a comparable baseline show
+their current values. Compared KPIs show regressions and significant improvements,
+or a count when there are no significant changes. A partially matched matrix
+can include both sections. Failures still trigger notifications.
+
 ### Nightly regression checks
 
 Open `regression_analyze/kpi_analyze.html` under postprocessing. Caliper

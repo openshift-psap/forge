@@ -879,9 +879,7 @@ def run_kpi_analysis(
         # Load baseline KPIs
         baseline_kpi_data = find_baseline_kpis(historical_data_dir)
         if not baseline_kpi_data:
-            _write_no_baseline_report(
-                output_file, current_kpi_file, plugin_module, total_current_records, config
-            )
+            _write_no_baseline_report(output_file, current_kpi_file, current_data, config)
             return KpiAnalysisStatus(
                 status=StatusLevel.WARNING,
                 success=True,
@@ -1072,50 +1070,25 @@ def run_kpi_analysis(
 def _write_no_baseline_report(
     output_file: Path,
     current_kpi_file: Path,
-    plugin_module: str,
-    current_kpi_count: int,
+    current_data: HierarchicalKpiFormat,
     config: AnalysisConfig,
 ) -> None:
-    """Write a warning-level report when no baselines are available."""
-    # Create an empty RegressionReport for no-baseline case
-    timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    analysis = AnalysisSection(status=OverallStatus.NO_BASELINE, timestamp=timestamp)
-
-    config_dict = {
-        "comparison_labels": config.comparison_labels,
-        "ignored_labels": config.ignored_labels,
-        "sorting_labels": config.sorting_labels,
-        "regression_config": config.regression_config,
-    }
-
-    tested = TestedSection(total_kpis=current_kpi_count, pass_count=0, regression=0, skipped=0)
-
-    overall = OverallSection(
-        verdict=OverallStatus.NO_BASELINE,
-        regression_count=0,
-        total_tested=current_kpi_count,
-        total_skipped=0,
-    )
-
-    input_data = InputDataSection(
+    """Keep the current values and labels available for first-run notifications."""
+    results = [
+        _run_regression_test(kpi, test, [], config)
+        for test in current_data.tests
+        for kpi in test.kpis
+    ]
+    _, report = _build_report(
+        results=_sort_results(results, config.sorting_labels),
+        config=config,
         current_source={"file": str(current_kpi_file)},
-        baseline_sources={
-            "relevant_sources": [],
-            "irrelevant_sources": [],
-            "baseline_source_count": 0,
-            "baseline_skipped": {},
-        },
+        relevant_sources=[],
+        irrelevant_sources=[],
+        baseline_skipped={},
     )
-
-    report = RegressionReport(
-        analysis=analysis,
-        config=config_dict,
-        tested=tested,
-        overall=overall,
-        input_data=input_data,
-        results=[],
-    )
+    report.analysis.status = OverallStatus.NO_BASELINE
+    report.overall.verdict = OverallStatus.NO_BASELINE
     output_file.parent.mkdir(parents=True, exist_ok=True)
     with open(output_file, "w") as f:
         json.dump(report.to_dict(), f, indent=2, ensure_ascii=False)
