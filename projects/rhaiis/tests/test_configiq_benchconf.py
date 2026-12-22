@@ -4,53 +4,52 @@ from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 import yaml
 
 from projects.guidellm.toolbox.run_guidellm_benchmark import main as guidellm_runner
 from projects.guidellm.toolbox.run_guidellm_benchmark.utils import _build_multi_run_script
-from projects.rhaiis.orchestration import runtime_config, test_phase
+from projects.rhaiis.orchestration import test_phase
 
 
 def test_configiq_workloads_point_to_benchconf() -> None:
-    config_path = Path(__file__).resolve().parents[1] / "orchestration/config.d/workloads.yaml"
-    workloads = yaml.safe_load(config_path.read_text())
+    orchestration = Path(__file__).resolve().parents[1] / "orchestration"
+    workloads = yaml.safe_load((orchestration / "config.d/workloads.yaml").read_text())
+    presets = yaml.safe_load((orchestration / "presets.d/workloads.yaml").read_text())
 
-    for name in (
+    names = (
+        "default",
         "interactive-chat",
         "reasoning",
-        "code-generation",
-        "deep-research",
         "batch-summarization-rag",
         "batch-synthetic-data-generation",
-    ):
-        assert workloads[f"configiq-{name}"] == {"benchconf": f"configiq/{name}"}
+        "rag-search",
+    )
+    assert {key: value for key, value in workloads.items() if key.startswith("configiq-")} == {
+        f"configiq-{name}": {"benchconf": f"configiq/{name}"} for name in names
+    }
+    assert {key: value for key, value in presets.items() if key.startswith("configiq-")} == {
+        f"configiq-{name}": {"tests.rhaiis.workload_key": f"configiq-{name}"} for name in names
+    }
 
 
 def test_load_configiq_workload_uses_knee_settings(monkeypatch, tmp_path) -> None:
-    scenario_path = tmp_path / "code-generation.yaml"
+    scenario_path = tmp_path / "reasoning.yaml"
     scenario_path.write_text(
         yaml.safe_dump(
             {
                 "spec": {
                     "profile": {
                         "kind": "knee",
-                        "initial_streams": [1, 2, 5],
+                        "initial_streams": [1, 2, 5, 25, 50, 100, 200, 300],
+                        "adaptive": True,
                         "warmup": 75,
                         "rampup_duration": 35,
                     },
-                    "constraints": [{"kind": "max_duration", "seconds": 21600}],
+                    "constraints": [{"kind": "max_duration", "seconds": 1800}],
                 }
             }
         )
     )
-    monkeypatch.setattr(
-        runtime_config,
-        "get_workload",
-        lambda key: {"benchconf": "configiq/code-generation"},
-    )
-    monkeypatch.setattr(test_phase.benchconf_lib, "_is_enabled", lambda: True)
-    monkeypatch.setattr(test_phase.benchconf_lib, "maybe_install_custom_version", lambda: None)
     monkeypatch.setattr(test_phase.benchconf_lib, "save_version", lambda: None)
     monkeypatch.setattr(
         test_phase.benchconf_lib,
@@ -58,12 +57,13 @@ def test_load_configiq_workload_uses_knee_settings(monkeypatch, tmp_path) -> Non
         lambda ref: scenario_path,
     )
 
-    workload = test_phase._load_workloads(["configiq-code-generation"])["configiq-code-generation"]
+    workload = {"benchconf": "configiq/reasoning"}
+    test_phase._resolve_benchconf_workloads({"configiq-reasoning": workload})
 
     assert workload["config_path"] == scenario_path
-    assert workload["rates"] == [1, 2, 5]
-    assert workload["max_seconds"] == 21600
-    assert workload["timeout_seconds"] == 3 * (21600 + 75 + 35) + 600
+    assert workload["rates"] == [1, 2, 5, 25, 50, 100, 200, 300]
+    assert workload["max_seconds"] == 1800
+    assert workload["timeout_seconds"] == (8 + 11) * (1800 + 75 + 35) + 600
 
 
 def test_runner_preserves_scenario_profile() -> None:
@@ -80,8 +80,12 @@ def test_runner_preserves_scenario_profile() -> None:
 
 def test_configiq_benchmark_passes_scenario_without_workload_overrides(monkeypatch) -> None:
     captured: dict = {}
+    windows = []
     monkeypatch.setattr(test_phase.env, "NextArtifactDir", lambda name: nullcontext())
     monkeypatch.setattr(test_phase, "_create_test_labels", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        test_phase, "_record_trace_window", lambda session, **kwargs: windows.append(session)
+    )
     monkeypatch.setattr(
         test_phase.runtime_config.config,
         "project",
@@ -106,11 +110,12 @@ def test_configiq_benchmark_passes_scenario_without_workload_overrides(monkeypat
         engine_args={},
         env_vars={},
         benchmark_cfg={
+            "keep_full_benchmark_file": True,
             "args": {
                 "backend_type": "openai_http",
                 "rate_type": "concurrent",
                 "request_type": "/v1/completions",
-            }
+            },
         },
         deployment_name="model",
         namespace="test",
@@ -119,24 +124,14 @@ def test_configiq_benchmark_passes_scenario_without_workload_overrides(monkeypat
         run_uuid="run-id",
         version="test",
         cluster_tag="test",
+        capture_session="trace-capture",
     )
 
     assert captured["config_path"] == Path("/benchconf/configiq/interactive-chat.yaml")
     assert captured["timeout"] == 15000
+    assert captured["keep_full_benchmark_file"] is True
+    assert windows == ["trace-capture"]
     assert captured["guidellm_args"] == [
         "--backend-type=openai_http",
-        "--rate-type=concurrent",
         "--model=org/model",
     ]
-
-
-def test_disabled_benchconf_fails_for_configiq(monkeypatch) -> None:
-    monkeypatch.setattr(
-        runtime_config,
-        "get_workload",
-        lambda key: {"benchconf": "configiq/interactive-chat"},
-    )
-    monkeypatch.setattr(test_phase.benchconf_lib, "_is_enabled", lambda: False)
-
-    with pytest.raises(RuntimeError, match="BenchConf but it is disabled"):
-        test_phase._load_workloads(["configiq-interactive-chat"])

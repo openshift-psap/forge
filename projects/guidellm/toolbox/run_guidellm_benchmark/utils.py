@@ -196,6 +196,7 @@ def _build_run_args(
     model = None
     data_spec = None
     rate_type = "concurrent"
+    select_profile = not scenario_config
     rates_str = None
     max_seconds = None
     max_requests = None
@@ -215,6 +216,7 @@ def _build_run_args(
             backend_type = val
         elif key == "--rate-type":
             rate_type = val
+            select_profile = True
         elif key == "--model":
             model = val
         elif key == "--data":
@@ -316,7 +318,7 @@ def _build_run_args(
                 profile_spec += f",rampup_duration={int(f) if f == int(f) else f}"
             new_args.append(f"--profile={profile_spec}")
             new_args.extend(["--override", f"profile.{rate_key}", ",".join(map(str, parsed_rates))])
-    elif profile_spec is not None or warmup or rampup or not scenario_config:
+    elif profile_spec is not None or warmup or rampup or cooldown or select_profile:
         if profile_spec is None:
             profile_spec = f"kind={rate_type}"
         if warmup:

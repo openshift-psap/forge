@@ -64,12 +64,6 @@ configiq-interactive-chat:
 configiq-reasoning:
   benchconf: configiq/reasoning
 
-configiq-code-generation:
-  benchconf: configiq/code-generation
-
-configiq-deep-research:
-  benchconf: configiq/deep-research
-
 configiq-batch-summarization-rag:
   benchconf: configiq/batch-summarization-rag
 

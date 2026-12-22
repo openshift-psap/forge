@@ -232,9 +232,9 @@ def build_guidellm_args(
     *,
     benchmark_cfg: dict,
     model_id: str,
-    data: str | None,
-    rates: list[int] | None,
-    max_seconds: int | None,
+    data: str,
+    rates: list[int],
+    max_seconds: int,
     rampup: int | None = None,
     warmup: int | None = None,
 ) -> list[str]:
@@ -246,12 +246,9 @@ def build_guidellm_args(
         guidellm_args.append(f"--{cli_key}={_format_arg_value(value)}")
 
     guidellm_args.append(f"--model={model_id}")
-    if data is not None:
-        guidellm_args.append(f"--data={data}")
-    if rates is not None:
-        guidellm_args.append(f"--rate={_format_arg_value(rates)}")
-    if max_seconds is not None:
-        guidellm_args.append(f"--max-seconds={max_seconds}")
+    guidellm_args.append(f"--data={data}")
+    guidellm_args.append(f"--rate={_format_arg_value(rates)}")
+    guidellm_args.append(f"--max-seconds={max_seconds}")
     if rampup is not None:
         guidellm_args.append(f"--rampup={rampup}")
     if warmup is not None:
