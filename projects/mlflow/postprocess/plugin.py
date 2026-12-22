@@ -336,14 +336,12 @@ class ReplayPlugin(PostProcessingPlugin):
             key
             for key in candidate_label_keys
             if key in rows[0]
-            and key not in ("mode", "image", "image_id")
+            and key not in ("mode", "image", "image_id", "expected_spans")
             and len({str(row.get(key, "")) for row in rows}) > 1
         ]
         if not varying_keys:
             varying_keys = [
-                key
-                for key in candidate_label_keys
-                if key in rows[0] and key not in ("mode", "image", "image_id")
+                key for key in candidate_label_keys if key in rows[0] and key in legend_keys
             ]
         run_labels = [
             " · ".join(f"{key}={row.get(key, '—')}" for key in varying_keys) or f"Run {index + 1}"
@@ -426,7 +424,7 @@ class ReplayPlugin(PostProcessingPlugin):
             '<div class="plot-grid matrix-grid">' + "".join(matrix_plots) + "</div></div>"
         )
 
-        ratio_html = _render_scaling_comparison(rows, labels, label_keys)
+        ratio_html = _render_scaling_comparison(rows, label_keys)
 
         summary = (
             '<div class="metric-section" id="overview"><h2>Matrix results</h2>'
@@ -465,7 +463,7 @@ class ReplayPlugin(PostProcessingPlugin):
         ]
         postgresql_sections = [
             postgresql_timeline(samples, run_labels),
-            postgresql_details(rows, labels),
+            postgresql_details(rows, run_labels, label_keys),
         ]
         otlp_internal_sections = [mlflow_otlp_internal_timeline(samples, run_labels)]
         css = """
@@ -503,6 +501,14 @@ class ReplayPlugin(PostProcessingPlugin):
         .timeline-group > summary { padding:4px 2px; }
         .timeline-group > summary span { color:#66768a; font-size:12px; font-weight:400; }
         .report-disclosure > summary { padding:4px 2px; }
+        .pg-query-diagnostics summary { font-weight:400; font-size:14px; overflow-wrap:anywhere; }
+        .pg-cell > summary { font-size:16px; color:#174b79; }
+        .pg-cell > summary span { margin-left:10px; font-size:13px; color:#596a80; }
+        .pg-config dl { display:grid; grid-template-columns:minmax(0, 12em) minmax(0, 1fr); gap:6px 12px; font-size:13px; overflow-wrap:anywhere; }
+        .pg-config dt { color:#596a80; }
+        .pg-config dd { margin:0; }
+        .pg-snapshot pre { font-weight:400; line-height:1.55; margin-bottom:0; }
+        .pg-snapshot pre.pg-aligned { white-space:pre; overflow-wrap:normal; }
         .pg-filter { display:grid; gap:6px; max-width:520px; color:#43546a; font-size:13px; font-weight:600; }
         .pg-filter input { box-sizing:border-box; width:100%; padding:9px 11px; border:1px solid #bdc9d8; border-radius:7px; color:#15253b; font:inherit; font-weight:400; }
         .pg-filter input:focus { outline:2px solid #75a9d6; outline-offset:1px; }
@@ -560,10 +566,11 @@ def get_plugin():
     return ReplayPlugin()
 
 
-def _render_scaling_comparison(rows, labels, label_keys):
+def _render_scaling_comparison(rows, label_keys):
     import plotly.graph_objects as go
 
-    fixed_keys = [key for key in label_keys if key != "agents"]
+    # The replay span total scales with agent count, even for an identical dataset.
+    fixed_keys = [key for key in label_keys if key not in ("agents", "expected_spans")]
     groups = {}
     for row in rows:
         try:
@@ -633,7 +640,7 @@ def _render_scaling_comparison(rows, labels, label_keys):
     if not plots:
         return (
             '<div class="metric-section" id="agent-scaling"><h2>Agent scaling</h2>'
-            "<p>Include at least two agent counts with the same replica and worker settings to compare scaling.</p></div>"
+            "<p>Scaling requires at least two agent counts with the same build, dataset and deployment settings.</p></div>"
         )
     return (
         '<div class="metric-section" id="agent-scaling"><h2>Agent scaling</h2>'

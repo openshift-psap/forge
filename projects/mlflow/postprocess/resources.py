@@ -299,7 +299,7 @@ def postgresql_timeline(rows, labels):
     )
 
 
-def postgresql_details(rows, labels):
+def postgresql_details(rows, labels, label_keys):
     """Embed compact PostgreSQL query and lock snapshots in expandable report sections."""
     from html import escape
 
@@ -336,15 +336,25 @@ def postgresql_details(rows, labels):
                 if clipped
                 else ""
             )
+            # Preserve psql column alignment. CSV and JSON lines can still wrap.
+            style = ' class="pg-aligned"' if filename.endswith(".txt") else ""
             groups.append(
                 f'<details class="pg-snapshot" data-search="{escape((title + " " + filename).lower(), quote=True)}">'
                 f"<summary>{escape(title)}</summary>"
-                f"<pre>{escape(content + suffix)}</pre></details>"
+                f"<pre{style}>{escape(content + suffix)}</pre></details>"
             )
         if groups:
+            fields = "".join(
+                f"<dt>{escape(key)}</dt><dd>{escape(str(row[key]))}</dd>"
+                for key in label_keys
+                if key in row
+            )
+            count = "1 capture" if len(groups) == 1 else f"{len(groups)} captures"
             sections.append(
-                f'<details class="pg-cell" data-search="{escape(label.lower(), quote=True)}">'
-                f"<summary>{escape(label)}</summary>" + "".join(groups) + "</details>"
+                '<details class="pg-cell">'
+                f"<summary>{escape(label)} <span>{count}</span></summary>"
+                '<details class="pg-config"><summary>Run configuration</summary>'
+                f"<dl>{fields}</dl></details>" + "".join(groups) + "</details>"
             )
     if not sections:
         return ""

@@ -139,3 +139,38 @@ def test_capture_and_report(tmp_path, monkeypatch):
     assert "Spans per request · p99" in otlp_html
     row = next(csv.DictReader(path.with_name("matrix.csv").read_text().splitlines()))
     assert "samples" not in row and float(row["pg_cpu_mean"]) == 3
+
+
+def test_scaling_and_diagnostic_labels_follow_agent_count(tmp_path):
+    records = []
+    for agents, revision in [(64, "first"), (128, "first"), (256, "second")]:
+        records.append(
+            SimpleNamespace(
+                distinguishing_labels={
+                    "agents": agents,
+                    "workers": 8,
+                    "replicas": 1,
+                    "dataset_revision": revision,
+                    "expected_spans": agents * 10,
+                },
+                metrics={
+                    "otel_exported_spans_per_second": agents / 2,
+                    "postgresql_diagnostics": [
+                        {"name": "pg_stat_statements.txt", "content": "SELECT a < b"}
+                    ],
+                },
+            )
+        )
+    plugin = ReplayPlugin()
+    model = SimpleNamespace(unified_result_records=records)
+    reports = plugin.visualize(model, tmp_path)
+    overview = (tmp_path / reports[0].path).read_text()
+    scaling = overview.split('id="agent-scaling"')[1]
+    assert "Measured export throughput" in scaling
+    assert '"x":[64,128]' in scaling
+    pg = next(tmp_path / r.path for r in reports if r.path.endswith("_postgresql.html"))
+    diagnostics = pg.read_text().split('id="pg-query-diagnostics"')[1]
+    assert "<summary>agents=64 · dataset_revision=first <span>" in diagnostics
+    assert "<summary>Run configuration</summary>" in diagnostics
+    assert "<dt>expected_spans</dt><dd>640</dd>" in diagnostics
+    assert '<pre class="pg-aligned">SELECT a &lt; b</pre>' in diagnostics
