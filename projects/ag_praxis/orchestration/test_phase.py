@@ -423,6 +423,25 @@ def _resolve_maas_gateway_url():
     return gateway_url, curl_connect_to
 
 
+def _wait_maas_gateway_dns(maas_cfg):
+    """Wait for the gateway hostname's DNS record to resolve to the gateway.
+
+    The smoke request and the benchmark hit the external gateway hostname,
+    which only works once the ingress-operator's DNSRecord (hostname -> gateway
+    LoadBalancer) is published. Until then the wildcard *.apps record answers
+    instead, the default router returns its 503 default page, and the gateway
+    data plane never sees the traffic (observed 2026-12-22: the DNSRecord was
+    stuck in ProviderError because the CoreDNS instance on the ingress
+    operator's node could not reach the VPC DNS resolvers).
+    """
+    from projects.ag_praxis.toolbox.wait_gateway_dns import main as wait_gateway_dns_command
+
+    wait_gateway_dns_command.run(
+        gateway_name=maas_cfg["gateway"]["name"],
+        ingress_namespace=maas_cfg["gateway"]["namespace"],
+    )
+
+
 def _create_maas_api_key(namespace, maas_gateway_url, curl_connect_to, subscription_name):
     """Create an ephemeral MaaS API key via a short-lived pod."""
     from projects.ag_praxis.toolbox.create_maas_token import main as create_maas_token_command
@@ -717,6 +736,7 @@ def _test_endpoint(
         refresh_api_key = None
         if ep_name.startswith("maas"):
             maas_gateway_url, maas_curl_connect_to = _resolve_maas_gateway_url()
+            _wait_maas_gateway_dns(maas_cfg)
             llmisvc_name = maas_cfg["llmisvc_name"]
             subscription_name = f"{test_namespace}-{llmisvc_name}-subscription"
             api_key_path = _create_maas_api_key(
