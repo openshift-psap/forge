@@ -513,12 +513,13 @@ def test_shared_dsc_template_only_enables_mlflow_when_requested(components):
         datasciencecluster_name="default-dsc",
         namespace="redhat-ods-applications",
         components=components,
+        supported_components={"kserve", "mlflowoperator"},
     )
     spec = manifest["spec"]["components"]
     if "mlflowoperator" in components:
         assert spec["mlflowoperator"] == {"managementState": "Managed"}
     else:
-        assert "mlflowoperator" not in spec
+        assert spec["mlflowoperator"] == {"managementState": "Removed"}
         assert spec["kserve"]["managementState"] == "Managed"
 
 

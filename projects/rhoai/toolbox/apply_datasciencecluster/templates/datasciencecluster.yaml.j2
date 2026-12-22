@@ -15,7 +15,8 @@
     "dashboard": {},
     "datasciencepipelines": {},
     "workbenches": {},
-    "modelregistry": {}
+    "modelregistry": {},
+    "mlflowoperator": {}
 } %}
 apiVersion: datasciencecluster.opendatahub.io/v2
 kind: DataScienceCluster
@@ -24,7 +25,7 @@ metadata:
   namespace: {{ namespace }}
 spec:
   components:
-{% for component_name, component_config in all_components.items() %}
+{% for component_name, component_config in all_components.items() if component_name in supported_components %}
     {{ component_name }}:
 {% if component_name in components %}
       managementState: Managed
@@ -35,10 +36,6 @@ spec:
       managementState: Removed
 {% endif %}
 {% endfor %}
-{% if "mlflowoperator" in components %}
-    mlflowoperator:
-      managementState: Managed
-{% endif %}
 {% if "aigateway.maas" in components %}
     aigateway:
       managementState: Managed
