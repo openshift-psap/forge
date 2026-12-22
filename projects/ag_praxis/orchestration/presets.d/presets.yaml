@@ -88,3 +88,15 @@ no_prom:
 nightly-status:
   ci_job.pipeline: nightly
   caliper.export.backend.mlflow.config.experiment: nightly-ag-praxis-status
+
+# Child-job profile of the `nightly` pipeline (nightly.yaml forge.args): ramp
+# up over 32 -> 1024 concurrent users (sweep `nightly`, workloads.yaml). The
+# platform knobs are pinned rather than inherited from the project defaults so
+# the nightly baseline stays stable across perf campaigns that move them: the
+# ext_proc concurrency budget at the annotation ceiling (1024 -- within the
+# valid annotation range, so no hard path) and the authorino auth-service
+# timeout at Red Hat's documented workaround value (AUTH_SERVICE_TIMEOUT=10s).
+nightly:
+  test.sweep: nightly
+  platform.praxis.auth_timeout: "10s"
+  platform.praxis.extproc_max_requests: 1024

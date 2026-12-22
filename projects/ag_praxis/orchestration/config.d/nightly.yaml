@@ -31,6 +31,7 @@ forge:
   version_key: caliper.export.backend.mlflow.config.parameters.rhoai_catalog_digest
   args:
   - praxis
+  - nightly
   - no_prom
   - rhoai-3.7-nightly
 

@@ -71,6 +71,11 @@ sweeps:
   large: [256, 512, 1024]
   limit: [1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000]
   full: [64, 128, 256, 512, 1024]
+  # Ramp of the nightly child job (preset `nightly` in presets.d/): 32 -> 1024
+  # concurrent users, topping out at the extproc_max_requests annotation
+  # ceiling so the highest level rides the circuit-breaker limit without
+  # crossing it.
+  nightly: [32, 128, 256, 512, 1024]
   cutoff: [100, 250, 500, 700, 1000]
   custom: null
 
