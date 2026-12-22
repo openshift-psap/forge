@@ -27,6 +27,7 @@ from projects.core.library.export import (
     caliper_export_list_vaults,
 )
 from projects.core.library.postprocess import run_postprocess_after_test
+from projects.core.nightly.entrypoint import nightly_entrypoint
 from projects.core.orchestration.replot import caliper_replot_entrypoint
 from projects.llm_d.orchestration import dashboard_csv, profiler_phase
 from projects.llm_d.orchestration.cleanup_phase import (
@@ -120,16 +121,6 @@ def main(ctx, preset):
 
     if ctx.invoked_subcommand not in ("export-artifacts", "replot", "nightly"):
         ensure_kubeconfig_works()
-
-
-@main.command()
-@click.pass_context
-@ci_lib.safe_ci_entrypoint
-def nightly(ctx) -> None:
-    """Check the configured image source and run the nightly test if needed."""
-    from projects.core.nightly.handler import run as run_nightly
-
-    run_nightly()
 
 
 @main.command()
@@ -305,6 +296,7 @@ main.add_command(
 )
 main.add_command(caliper_export_entrypoint)
 main.add_command(caliper_replot_entrypoint)
+main.add_command(nightly_entrypoint)
 
 if __name__ == "__main__":
     main()
