@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import logging
+import shutil
+import subprocess
+import tempfile
+import zlib
 from pathlib import Path
+from uuid import uuid4
 
 logger = logging.getLogger(__name__)
+
+_CHUNK_BYTES = 1024 * 1024
+_COPY_ATTEMPTS = 3
 
 # Use query IDs for correlation with pg_stat_statements_detail.csv. Live SQL text
 # can contain trace payloads, and a blocker's current query may not own the lock.
@@ -219,6 +228,93 @@ def reset(namespace: str, database: str = "mlflow") -> None:
         logger.info("Reset PostgreSQL %s counters", label)
 
 
+def _capture_statement_csv(namespace: str, database: str, statement: str, target: Path) -> None:
+    """Stage one snapshot so retries cannot mix rows from different database states."""
+    from projects.core.dsl.utils.k8s import oc_exec
+
+    pod = dict(namespace=namespace, pod="deployment/postgresql", container="postgresql")
+    remote = f"/tmp/forge-statements-{uuid4().hex}.csv.gz"
+    stage = """
+        umask 077
+        psql -Xq -v ON_ERROR_STOP=1 -U postgres -d "$1" -c "$2" | gzip -1 > "$3"
+        gzip -t "$3"
+        stat -c %s "$3"
+    """
+    try:
+        result = oc_exec(
+            "bash",
+            "-eo",
+            "pipefail",
+            "-c",
+            stage,
+            "export-csv",
+            database,
+            statement,
+            remote,
+            **pod,
+        )
+        size = int(result.stdout.strip())
+        if size <= 0:
+            raise RuntimeError("Empty PostgreSQL statement archive")
+        with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+            archive = Path(tmp) / "statements.gz"
+            chunk = Path(tmp) / "chunk"
+            with archive.open("wb") as output:
+                for index, offset in enumerate(range(0, size, _CHUNK_BYTES)):
+                    expected = min(_CHUNK_BYTES, size - offset)
+                    _copy_csv_chunk(pod, remote, index, expected, chunk)
+                    with chunk.open("rb") as source:
+                        shutil.copyfileobj(source, output)
+
+            # Reading through EOF verifies gzip's CRC before publishing the CSV.
+            csv = Path(tmp) / target.name
+            with gzip.open(archive, "rb") as source, csv.open("wb") as output:
+                shutil.copyfileobj(source, output)
+            if not csv.stat().st_size:
+                raise RuntimeError("PostgreSQL statement CSV is missing its header")
+            csv.replace(target)
+            logger.info("Transferred %s as %d gzip bytes", target.name, size)
+    finally:
+        try:
+            oc_exec("rm", "-f", remote, timeout_seconds=15, **pod)
+        except subprocess.SubprocessError:
+            logger.exception("Could not remove temporary PostgreSQL archive %s", remote)
+
+
+def _copy_csv_chunk(pod: dict, remote: str, index: int, expected: int, chunk: Path) -> None:
+    """Read a bounded binary range without a tar stream or remote chunk files."""
+    from projects.core.dsl.utils.k8s import oc_exec
+
+    for attempt in range(1, _COPY_ATTEMPTS + 1):
+        try:
+            result = oc_exec(
+                "dd",
+                f"if={remote}",
+                f"bs={_CHUNK_BYTES}",
+                f"skip={index}",
+                "count=1",
+                "status=none",
+                check=False,
+                text=False,
+                stdout_dest=chunk,
+                timeout_seconds=90,
+                **pod,
+            )
+            received = chunk.stat().st_size
+            if result.returncode == 0 and received == expected:
+                return
+            reason = (
+                f"exit {result.returncode}, received {received} of {expected} bytes "
+                f"{result.stderr.strip()}"
+            )
+        except subprocess.SubprocessError as error:
+            reason = str(error)
+        logger.warning("CSV chunk %d attempt %d/%d: %s", index + 1, attempt, _COPY_ATTEMPTS, reason)
+    raise RuntimeError(
+        f"Failed to copy CSV chunk {index + 1} after {_COPY_ATTEMPTS} attempts: {reason}"
+    )
+
+
 def capture(namespace: str, output_dir: Path, database: str = "mlflow") -> None:
     """Write PostgreSQL statement, I/O, lock, table, and WAL snapshots."""
     from projects.core.dsl.utils.k8s import oc
@@ -227,6 +323,24 @@ def capture(namespace: str, output_dir: Path, database: str = "mlflow") -> None:
     pg_dir.mkdir(parents=True, exist_ok=True)
     failures = []
     for filename, statement in _QUERIES.items():
+        if filename == "pg_stat_statements_detail.csv":
+            try:
+                _capture_statement_csv(namespace, database, statement, pg_dir / filename)
+            except (
+                subprocess.SubprocessError,
+                OSError,
+                ValueError,
+                RuntimeError,
+                EOFError,
+                zlib.error,
+            ) as error:
+                logger.exception("PostgreSQL CSV capture failed")
+                detail = error.stderr if isinstance(error, subprocess.CalledProcessError) else None
+                (pg_dir / f"{filename}.stderr.txt").write_text(
+                    detail or str(error), encoding="utf-8"
+                )
+                failures.append(filename)
+            continue
         result = oc(
             "exec",
             "-n",
