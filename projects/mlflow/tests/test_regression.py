@@ -80,7 +80,7 @@ def test_regression_matches_only_equivalent_cells(tmp_path, mode):
             else:
                 labels.update(image_id=version)
             metrics = dict.fromkeys(plugin.KPIS, value)
-            metrics["delivery_percent"] = 100 if version != "current" else 98
+            metrics["delivery_percent"] = 100 if version != "current" else 94
             metrics["otel_drain_seconds"] = 0 if version != "current" else 2
             metrics["pg_lock_contention_percent"] = 0 if version != "current" else 9
             records.append(

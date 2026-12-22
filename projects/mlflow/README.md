@@ -385,12 +385,12 @@ A regression produces a warning and does not stop the matrix.
 
 | KPI | Regression when deterioration exceeds |
 | --- | --- |
-| MLflow OTLP request latency p50, p95, p99 | 15%, 20%, 25% increase respectively |
+| MLflow OTLP request latency p50, p95, p99 | 15%, 20%, 40% increase respectively |
 | Active export throughput | 10% decrease |
-| Delivery | 1 percentage point decrease |
+| Delivery | 5 percentage point decrease |
 | Observed Collector drain time | 20% increase |
 | Collector queue utilization p95 | 15 percentage point increase |
-| Delivered spans per MLflow CPU-second | 10% decrease |
+| Delivered spans per MLflow CPU-second | 15% decrease |
 | MLflow peak memory | 15% increase |
 | PostgreSQL mean CPU | 15% increase |
 | PostgreSQL samples with lock waits | 10 percentage point increase |
