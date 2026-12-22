@@ -16,7 +16,7 @@ def test_source_presets_route_results_to_separate_experiments():
     presets = _yaml("presets.d/presets.yaml")
     caliper = _yaml("config.d/caliper.yaml")
 
-    assert caliper["export"]["backend"]["mlflow"]["config"]["workspace"] == "ashtarkb"
+    assert caliper["export"]["backend"]["mlflow"]["config"]["workspace"] == "mlflow-nightly"
     assert (
         caliper["export"]["backend"]["mlflow"]["config"]["experiment"]
         == "forge-mlflow-trace-reply-midstream"
