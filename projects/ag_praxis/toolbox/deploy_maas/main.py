@@ -50,16 +50,32 @@ def run(
 
 
 CONFLICTING_NAMESPACES = ["opendatahub", "kuadrant-system", "ai-tenants", "opendatahub-monitoring"]
-MAAS_API_NAMESPACE = "odh-ai-gateway-infra"
+
+# maas-api is deployed to an infrastructure namespace derived from the operator's
+# applications namespace. Mirrors derive_infra_namespace() in the MaaS deploy.sh,
+# fallback included: anything else is used as-is.
+MAAS_INFRA_NAMESPACE_BY_APPLICATIONS_NAMESPACE = {
+    "redhat-ods-applications": "redhat-ai-gateway-infra",
+    "opendatahub": "odh-ai-gateway-infra",
+}
+
+
+def maas_api_namespace(applications_namespace: str) -> str:
+    """Namespace where maas-api runs, for the given operator applications namespace."""
+    return MAAS_INFRA_NAMESPACE_BY_APPLICATIONS_NAMESPACE.get(
+        applications_namespace, applications_namespace
+    )
 
 
 @task
 def check_maas_already_deployed(args, ctx):
     """Check if MaaS API is already deployed and healthy."""
-    if not oc_resource_exists("deployment", "maas-api", namespace=MAAS_API_NAMESPACE):
-        return "maas-api deployment not found, proceeding with installation"
+    namespace = maas_api_namespace(args.applications_namespace)
 
-    deploy = oc_get_json("deployment", name="maas-api", namespace=MAAS_API_NAMESPACE)
+    if not oc_resource_exists("deployment", "maas-api", namespace=namespace):
+        return f"maas-api deployment not found in {namespace}, proceeding with installation"
+
+    deploy = oc_get_json("deployment", name="maas-api", namespace=namespace)
     conditions = {c["type"]: c["status"] for c in deploy.get("status", {}).get("conditions", [])}
 
     if conditions.get("Available") != "True":
