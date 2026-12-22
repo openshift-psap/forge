@@ -75,7 +75,7 @@ def _get_fjob_env(fjob_env: dict, extra_env: dict | None = None) -> dict[str, st
     bootstrap pins the child checkout on the SHA, while the PR number makes
     the child run report its result on the parent's PR.
 
-    Apply additional configured or inherited extraEnv entries after selection.
+    Configured or inherited extraEnv values override matching env entries.
     """
     if not isinstance(fjob_env, dict) or not fjob_env:
         raise ValueError("nightly.fjob.env must be a non-empty mapping of env keys")
@@ -110,10 +110,8 @@ def _get_fjob_env(fjob_env: dict, extra_env: dict | None = None) -> dict[str, st
         }
 
     for env_key, configured in (extra_env or {}).items():
-        if env_key in selected_env:
-            raise ValueError(f"nightly.fjob.extraEnv['{env_key}'] conflicts with nightly.fjob.env")
         value = configured if configured is not None else os.environ.get(env_key)
-        if value:
+        if value is not None:
             selected_env[env_key] = str(value)
 
     return selected_env

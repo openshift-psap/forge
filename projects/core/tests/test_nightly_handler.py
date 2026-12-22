@@ -119,6 +119,23 @@ def test_base_config_defines_the_nightly_schema():
     assert isinstance(base["fjob"]["owner"], str) and base["fjob"]["owner"]
 
 
+@pytest.mark.parametrize("override", [588, "new", 0, ""])
+def test_extra_env_overrides_configured_value(override):
+    assert _job_env({"CUSTOM": "old"}, {"CUSTOM": override}) == {"CUSTOM": str(override)}
+
+
+def test_extra_env_overrides_inherited_value(monkeypatch):
+    monkeypatch.setenv("PULL_NUMBER", "582")
+    assert _job_env({"PULL_NUMBER": None}, {"PULL_NUMBER": 588}) == {"PULL_NUMBER": "588"}
+
+
+def test_null_extra_env_overrides_only_when_parent_has_value(monkeypatch):
+    monkeypatch.setenv("CUSTOM", "parent")
+    assert _job_env({"CUSTOM": "configured"}, {"CUSTOM": None}) == {"CUSTOM": "parent"}
+    monkeypatch.delenv("CUSTOM")
+    assert _job_env({"CUSTOM": "configured"}, {"CUSTOM": None}) == {"CUSTOM": "configured"}
+
+
 def test_extra_child_environment_is_forwarded_alongside_both_pull_identifiers(monkeypatch):
     monkeypatch.setenv("PULL_PULL_SHA", "parent-sha")
     monkeypatch.setenv("PULL_NUMBER", "582")

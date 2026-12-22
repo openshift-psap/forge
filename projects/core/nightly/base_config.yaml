@@ -53,5 +53,5 @@ fjob:
   env:
     PULL_PULL_SHA: null
     PULL_NUMBER: null
-  # Additional child-job environment variables; null values inherit from the parent.
+  # These values override matching env entries. Null inherits from the parent if set.
   extraEnv: null
