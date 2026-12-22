@@ -68,7 +68,7 @@ def run(
     clusterless: bool = False,
     wait: bool = True,
     ttl: str = "12h",
-    capture_pod_logs: bool = True,
+    capture_pod_logs: bool = False,
 ):
     """
     Submit a FOURNOS job and wait for completion
@@ -91,10 +91,11 @@ def run(
         gpu_type: Type of GPU required for the job (default: None)
         clusterless: Whether to enable clusterless mode (makes cluster_name optional, forces exclusive=False) (default: False)
         capture_pod_logs: Capture the stdout of every job pod into
-            {status_dest}/task_logs/. On by default; set to False for
-            workloads whose logs may contain secret information — the
-            artifact directory is public and pod stdout is not reviewed
-            before being persisted (default: True)
+            {status_dest}/task_logs/. Off by default: the artifact
+            directory is public and pod stdout is not reviewed before
+            being persisted. Set to True for workloads whose logs are
+            safe to publish and would help debugging — the nightly
+            launcher enables it (default: False)
 
     Examples:
         # Called by entrypoint with config values:
@@ -433,11 +434,11 @@ def capture_final_job_status(args, ctx):
 def capture_pod_information(args, ctx):
     """Capture pod status, and pod logs, for the FOURNOS job.
 
-    Pod stdout is captured by default: it makes job failures debuggable from
-    the artifacts. Set ``capture_pod_logs=False`` for workloads whose logs
-    may contain secret information — the artifact directory is public and
-    pod stdout is not reviewed before being persisted. Pod logs always
-    remain available on the cluster via `oc logs`.
+    Pod stdout is captured only when ``capture_pod_logs=True``: the
+    artifact directory is public and pod stdout is not reviewed before
+    being persisted. The nightly launcher opts in so nightly failures are
+    debuggable from the parent run. Pod logs always remain available on
+    the cluster via `oc logs`.
     """
 
     # Guard: Check if job name was generated (might not exist if early validation failed)
