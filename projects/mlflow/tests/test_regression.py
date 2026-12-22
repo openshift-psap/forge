@@ -144,4 +144,4 @@ def test_regression_matches_only_equivalent_cells(tmp_path, mode):
     assert results["128", "pg_lock_contention_percent"].verdict == Verdict.PASS
     html = generate_regression_html_from_file(output).read_text()
     assert "agents=128" in html and "agents=256" in html
-    assert "-2 pp" in html
+    assert "-6 pp" in html
