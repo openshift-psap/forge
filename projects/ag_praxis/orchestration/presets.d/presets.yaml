@@ -80,5 +80,11 @@ no_prom:
 # child test results in nightly-rhoai-ag-praxis. The `nightly-force` preset
 # (shipped by the core module, projects/core/nightly/presets.yaml) stacks on
 # it for forced reruns.
+#
+# ci_job.pipeline makes the preset select the pipeline: the FournosJob
+# resolver rewrites spec.pipeline from it before the operator launches the
+# pipeline, so a job created with any pipeline (e.g. forge-full from a PR
+# test) runs the nightly status check when passed this preset.
 nightly-status:
+  ci_job.pipeline: nightly
   caliper.export.backend.mlflow.config.experiment: nightly-ag-praxis-status
