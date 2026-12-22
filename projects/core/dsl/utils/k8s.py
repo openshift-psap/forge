@@ -5,7 +5,9 @@ Kubernetes utilities for DSL tasks
 import json
 import logging
 import re
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -393,6 +395,8 @@ def oc_cp_from_pod(
     namespace: str,
     pod: str,
     container: str | None = None,
+    chunk_size_bytes: int | None = None,
+    attempts: int = 3,
     **kwargs,
 ) -> shell.CommandResult:
     """Copy a file from a pod to a local path.
@@ -403,15 +407,108 @@ def oc_cp_from_pod(
         namespace: Namespace of the pod
         pod: Pod name
         container: Container name (optional if pod has a single container)
-        **kwargs: Additional keyword arguments passed to ``oc``
+        chunk_size_bytes: Opt into binary range copies of a stable, nonempty
+            file using stat and dd. Leave unset for ordinary oc cp or directories.
+        attempts: Maximum attempts per chunk, including the first transfer.
+        **kwargs: Additional oc options. In chunked mode timeout_seconds applies
+            per command and the helper controls text and stdout_dest.
 
     Returns:
         CommandResult with execution details
     """
+    if chunk_size_bytes is not None:
+        return _copy_file_chunks(
+            remote_path,
+            Path(local_path),
+            chunk_size_bytes,
+            attempts,
+            namespace=namespace,
+            pod=pod,
+            container=container,
+            **kwargs,
+        )
+
     args = ["cp", "--retries=99", f"{namespace}/{pod}:{remote_path}", str(local_path)]
     if container:
         args.extend(["-c", container])
     return oc(*args, **kwargs)
+
+
+def _copy_file_chunks(
+    remote_path: str, target: Path, chunk_size: int, attempts: int, *, check: bool = True, **kwargs
+) -> shell.CommandResult:
+    """Retry individual ranges and publish only a complete file."""
+    if chunk_size <= 0 or attempts <= 0:
+        raise ValueError("chunk_size_bytes and attempts must be positive")
+    if "stdout_dest" in kwargs or "text" in kwargs:
+        raise ValueError("Chunked copies manage stdout_dest and text internally")
+
+    result = oc_exec("stat", "-c", "%s", remote_path, check=check, **kwargs)
+    if result.returncode:
+        return result
+    size = int(result.stdout.strip())
+    if size <= 0:
+        raise RuntimeError("Expected a nonempty remote file for chunked copy")
+
+    count = (size + chunk_size - 1) // chunk_size
+    logger.info("Copying %d bytes in %d chunks", size, count)
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        assembled = Path(tmp) / "assembled"
+        chunk = Path(tmp) / "chunk"
+        with assembled.open("wb") as output:
+            for index, offset in enumerate(range(0, size, chunk_size)):
+                expected = min(chunk_size, size - offset)
+                result = _read_pod_chunk(
+                    remote_path, chunk, index, chunk_size, expected, attempts, **kwargs
+                )
+                if result.returncode:
+                    if check:
+                        raise RuntimeError(result.stderr)
+                    return result
+                with chunk.open("rb") as source:
+                    shutil.copyfileobj(source, output)
+        if assembled.stat().st_size != size:
+            raise RuntimeError(f"Expected {size} bytes after assembling pod file")
+        assembled.replace(target)
+    return result
+
+
+def _read_pod_chunk(
+    remote_path: str,
+    chunk: Path,
+    index: int,
+    chunk_size: int,
+    expected: int,
+    attempts: int,
+    **kwargs,
+) -> shell.CommandResult:
+    for attempt in range(1, attempts + 1):
+        chunk.unlink(missing_ok=True)
+        try:
+            result = oc_exec(
+                "dd",
+                f"if={remote_path}",
+                f"bs={chunk_size}",
+                f"skip={index}",
+                "count=1",
+                "status=none",
+                check=False,
+                text=False,
+                stdout_dest=chunk,
+                **kwargs,
+            )
+            received = chunk.stat().st_size if chunk.exists() else 0
+            if result.returncode == 0 and received == expected:
+                return result
+            reason = f"exit {result.returncode}, received {received} of {expected} bytes"
+        except subprocess.SubprocessError as exc:
+            reason = type(exc).__name__
+        logger.warning(
+            "Pod copy chunk %d attempt %d/%d failed (%s)", index + 1, attempt, attempts, reason
+        )
+
+    message = f"Failed to copy chunk {index + 1} after {attempts} attempts ({reason})"
+    return shell.CommandResult(stdout="", stderr=message, returncode=1, command="oc exec dd")
 
 
 def oc_cp_to_pod(
