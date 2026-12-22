@@ -13,6 +13,8 @@ logger = logging.getLogger("DSL")
 
 SA_NAME = "maas-deployer"
 CRB_NAME = "maas-deployer-cluster-admin"
+JOB_NAME = "maas-deployer"
+KUBECONFIG_SECRET_NAME = "maas-deployer-kubeconfig"
 MAAS_INFRA_NAMESPACE = "redhat-ai-gateway-infra"
 MAAS_NAMESPACES = [
     "models-as-a-service",
@@ -196,7 +198,27 @@ def delete_deployer_resources(args, ctx):
         "--ignore-not-found",
         description="Delete deployer ServiceAccount",
     )
-    return "Deleted deployer SA and ClusterRoleBinding"
+    # Leftovers from a deploy run that crashed before its own cleanup: a stale
+    # Job blocks the fixed-name recreate on the next run.
+    best_effort_oc(
+        "delete",
+        "job",
+        JOB_NAME,
+        "-n",
+        args.namespace,
+        "--ignore-not-found",
+        description="Delete leftover deployer Job",
+    )
+    best_effort_oc(
+        "delete",
+        "secret",
+        KUBECONFIG_SECRET_NAME,
+        "-n",
+        args.namespace,
+        "--ignore-not-found",
+        description="Delete leftover deployer kubeconfig Secret",
+    )
+    return "Deleted deployer SA, ClusterRoleBinding, Job and kubeconfig Secret"
 
 
 if __name__ == "__main__":
