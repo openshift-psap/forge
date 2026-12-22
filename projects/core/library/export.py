@@ -701,9 +701,9 @@ def caliper_agentic_list_vaults() -> list[str]:
 
             if any_agentic_enabled:
                 # Add the models vault for agentic operations
-                models_vault = agentic_config.get("vault_name")
+                models_vault = agentic_config.get("model", {}).get("vault", {}).get("name")
                 if not models_vault:
-                    raise ValueError("agentic_review.vault_name not configured")
+                    raise ValueError("agentic_review.model.vault.name not configured")
                 agentic_vaults.append(models_vault)
                 logger.info(f"Added agentic models vault: {models_vault}")
 

@@ -12,6 +12,7 @@ import click
 import test_phase
 
 from projects.core.library import config, env, run
+from projects.core.library.ci import CIError
 from projects.core.library.cli import safe_cli_command
 from projects.core.library.postprocess import postprocess_command
 
@@ -29,7 +30,7 @@ def init(presets=None):
         for preset_name in presets:
             logger.info(f"Applying preset: {preset_name}")
             config.project.apply_preset(preset_name)
-    except ValueError as e:
+    except (ValueError, CIError) as e:
         logger.error(f"Failed to apply preset '{preset_name}': {e}")
         sys.exit(1)
 
