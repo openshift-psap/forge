@@ -4,6 +4,7 @@ LLM-D Project CI Operations
 
 """
 
+import json
 import logging
 import signal
 import types
@@ -12,11 +13,21 @@ from pathlib import Path
 
 import click
 
-from projects.caliper.orchestration.export import ensure_mlflow_destination_marker
+from projects.caliper.orchestration.export import (
+    PARAMETERS_FILE,
+    discover_run_dirs,
+    ensure_mlflow_destination_marker,
+)
+from projects.caliper.orchestration.postprocess import POSTPROCESS_STATUS_FILENAME
 from projects.caliper.orchestration.postprocess_outcome import TestPhaseOutcome
+from projects.caliper.public.postprocess_models import (
+    PostprocessStatus,
+    save_postprocess_status_yaml,
+)
 from projects.core.agentic_review.config_review import trigger_config_review_for_ci
 from projects.core.agentic_review.failure_review import agent_review_on_failure
 from projects.core.ci_entrypoint.fournos_resolve import create_fournos_resolve_entrypoint
+from projects.core.dsl.utils import write_json
 from projects.core.library import ci as ci_lib
 from projects.core.library import config, env, run, vault
 from projects.core.library.ci import ExitCategory, ensure_kubeconfig_works
@@ -41,6 +52,8 @@ from projects.llm_d.orchestration.prepare_sequence import run_prepare_sequence
 from projects.rhoai.library.deploy import list_mandatory_vaults as rhoai_list_mandatory_vaults
 
 logger = logging.getLogger(__name__)
+
+EPP_DIGEST_PARAMETER = "epp_image_digest"
 
 
 def init(presets=None):
@@ -113,8 +126,8 @@ def main(ctx, preset):
     ensure_mlflow_destination_marker()
 
     if ctx.invoked_subcommand == "export-artifacts":
-        _record_successful_epp_digest()
-        if config.project.get_config("notifications.slack.channel_id", print=False):
+        _remove_epp_digest_from_kpi_parameters()
+        if config.project.get_config("notifications.slack.channel_id"):
             from projects.llm_d.orchestration.nightly_slack import EppNightlySlackProvider
 
             ctx.obj.notification_provider = EppNightlySlackProvider()
@@ -178,14 +191,6 @@ def test(ctx) -> int:
         else:
             outcome = TestPhaseOutcome("FAILED", f"exit_code={max_exit_code}")
 
-        if (
-            test_failed
-            and config.project.get_config("caliper.postprocess.plugin_module", print=False)
-            == "projects.llm_d.postprocess.llm_d.nightly_kpis"
-        ):
-            config.project.set_config("caliper.postprocess.s3.export.enabled", False)
-            config.project.set_config("caliper.postprocess.analyze.enabled", False)
-
         status = run_postprocess_after_test(env.BASE_ARTIFACT_DIR, test_outcome=outcome)
 
         if status is None or not status.get("success", False):
@@ -201,6 +206,20 @@ def test(ctx) -> int:
         # Only results of fully successful test runs go to the dashboard
         if max_exit_code == 0 and dashboard_csv.is_enabled():
             _sync_dashboard_csv()
+
+        if max_exit_code == 0 and status.get("base_directory"):
+            digest = config.project.get_config("runtime.requested_epp_digest")
+            if digest:
+                postprocess_status = PostprocessStatus.from_orchestration_result(status)
+                postprocess_status.extra_mlflow_parameters[EPP_DIGEST_PARAMETER] = digest
+                status_path = (
+                    Path(postprocess_status.base_directory)
+                    / "status_files"
+                    / POSTPROCESS_STATUS_FILENAME
+                )
+                pending_path = status_path.with_suffix(".tmp")
+                save_postprocess_status_yaml(postprocess_status, pending_path)
+                pending_path.replace(status_path)
 
     except Exception as e:
         exit_msg = f"Test failed: {e}"
@@ -254,18 +273,24 @@ def _nightly_catalog_vaults() -> list[str]:
     return [config.project.get_config("platform.rhoai.custom_catalog.pull_secret.vault.name")]
 
 
-def _record_successful_epp_digest() -> None:
-    digest = config.project.get_config("runtime.requested_epp_digest")
-    if not digest:
+def _remove_epp_digest_from_kpi_parameters() -> None:
+    if not config.project.get_config("runtime.requested_epp_digest"):
         return
 
-    # The nightly Gemma job uses forge-test-only. Only its successful test step
-    # should leave a version for the shared MLflow verifier to compare.
-    metadata_dir = env.BASE_ARTIFACT_DIR.parent / "01__test" / "000__ci_metadata"
-    if ci_lib.ExitStatus.load(metadata_dir).is_success:
-        key = "caliper.export.backend.mlflow.config.parameters"
-        parameters = config.project.get_config(key)
-        config.project.set_config(key, {**parameters, "epp_image_digest": digest})
+    export_from = config.project.get_config("caliper.export.from")
+    artifact_root = Path(export_from) if export_from else env.BASE_ARTIFACT_DIR
+    if not export_from and env.running_inside_fournos():
+        artifact_root = artifact_root.parent
+
+    # The digest in kpis.json identifies the measured image. Only the final
+    # test status should supply the MLflow parameter that the checker reads.
+    for run_dir in discover_run_dirs(artifact_root):
+        path = run_dir / PARAMETERS_FILE
+        if path.is_file():
+            parameters = json.loads(path.read_text(encoding="utf-8"))
+            if EPP_DIGEST_PARAMETER in parameters:
+                del parameters[EPP_DIGEST_PARAMETER]
+                write_json(path, parameters)
 
 
 def _resolve_spec_defaults(spec: dict) -> None:
