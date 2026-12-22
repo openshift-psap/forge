@@ -70,6 +70,8 @@ def test_capture_and_report(tmp_path, monkeypatch):
     assert metrics.interpolate_variables(group["variables"], params) == {
         "NAMESPACE": "bench",
         "MLFLOW_NAMESPACE": "opendatahub",
+        "REPLAY_SECONDS": "29",
+        "REPLAY_END": str(int(end.timestamp())),
     }
     profile = metrics.load_profile_metadata(project / "metrics/replay.yaml")
     profile_source = (project / "metrics/replay.yaml").read_text()
@@ -112,6 +114,8 @@ def test_capture_and_report(tmp_path, monkeypatch):
     plugin = ReplayPlugin()
     records = plugin.parse([node]).records
     result = records[0].metrics
+    for quantile in (50, 95, 99):
+        assert result[f"mlflow_otlp_replay_p{quantile}_ms"] == 4
     assert result["mlflow_cpu_mean"] == 3
     assert result["mlflow_memory_peak"] == 4
     assert result["spans_per_cpu_second"] == 20

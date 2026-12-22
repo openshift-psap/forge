@@ -26,6 +26,7 @@ from projects.mlflow.postprocess.resources import (
     postgresql_timeline,
     read_postgresql_diagnostics,
     read_samples,
+    replay_labels,
     resource_timeline,
     timeline,
     utilization_table,
@@ -33,7 +34,32 @@ from projects.mlflow.postprocess.resources import (
 
 REPORT_TITLE = "MLflow Trace Replay"
 
+REGRESSION_THRESHOLDS = {
+    "mlflow_otlp_replay_p50_ms": {"max_relative_regression": 0.15},
+    "mlflow_otlp_replay_p95_ms": {"max_relative_regression": 0.20},
+    "mlflow_otlp_replay_p99_ms": {"max_relative_regression": 0.25},
+    "otel_active_spans_per_second": {"max_relative_regression": 0.10},
+    "delivery_percent": {"max_absolute_regression": 1},
+    "otel_drain_seconds": {"max_relative_regression": 0.20},
+    "otel_queue_utilization_p95": {"max_absolute_regression": 15},
+    "spans_per_cpu_second": {"max_relative_regression": 0.10},
+    "mlflow_memory_peak": {"max_relative_regression": 0.15},
+    "pg_cpu_mean": {"max_relative_regression": 0.15},
+    "pg_lock_contention_percent": {"max_absolute_regression": 10},
+    "pg_sql_ms_per_span": {"max_relative_regression": 0.15},
+}
+
 KPIS = {
+    **{
+        f"mlflow_otlp_replay_p{q}_ms": (f"MLflow OTLP replay p{q}", "ms", False)
+        for q in (50, 95, 99)
+    },
+    "otel_active_spans_per_second": ("Active replay export throughput", "spans/s", True),
+    "otel_drain_seconds": ("Observed Collector drain duration", "s", False),
+    "otel_queue_utilization_p95": ("Collector queue utilization p95", "%", False),
+    "pg_cpu_mean": ("PostgreSQL mean CPU", "cores", False),
+    "pg_lock_contention_percent": ("PostgreSQL samples with lock waits", "%", False),
+    "pg_sql_ms_per_span": ("PostgreSQL execution time per delivered span", "ms/span", False),
     "otel_exported_spans_per_second": ("MLflow export throughput", "spans/s", True),
     "mlflow_cpu_mean": ("MLflow mean CPU", "cores", False),
     "mlflow_memory_peak": ("MLflow peak working set", "GiB", False),
@@ -49,14 +75,13 @@ KPIS = {
 }
 
 analysis_config = AnalysisConfig(
-    comparison_labels=["image_id"],
+    comparison_labels=["image_id", "upstream_ref"],
     ignored_labels=["image"],
     sorting_labels=["mode", "agents", "replicas", "workers"],
     regression_config={
-        "SCALAR_RELATIVE_CHANGE": {
-            "max_relative_regression": 0.1,
-            "min_baseline_points": 1,
-        },
+        "kpis": REGRESSION_THRESHOLDS,
+        "max_baseline_points": 5,
+        "SCALAR_RELATIVE_CHANGE": {"min_baseline_points": 1, "use_median": True},
     },
 )
 
@@ -88,7 +113,13 @@ class ReplayPlugin(PostProcessingPlugin):
                     0,
                 ),
             )
-            metrics["samples"] = read_samples(directory, node.artifact_paths, metrics)
+            labels.update(replay_labels(directory, node.artifact_paths, metrics))
+            metrics["samples"] = read_samples(directory, node.artifact_paths, metrics, labels)
+            missing = REGRESSION_THRESHOLDS.keys() - metrics.keys()
+            if missing:
+                warnings.append(
+                    f"{node.test_path}: unavailable regression KPIs: {', '.join(sorted(missing))}"
+                )
             metrics["postgresql_diagnostics"] = read_postgresql_diagnostics(node.artifact_paths)
             records.append(
                 UnifiedResultRecord(

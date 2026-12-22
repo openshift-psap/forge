@@ -16,3 +16,5 @@ capture:
         variables:
           NAMESPACE: "{namespace}"
           MLFLOW_NAMESPACE: "{applications}"
+          REPLAY_SECONDS: "{replay_seconds}"
+          REPLAY_END: "{replay_end}"

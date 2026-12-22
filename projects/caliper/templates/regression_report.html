@@ -8,6 +8,20 @@
 Status: {{ overall.verdict }} | {{ tested.regression }} regressions found in {{ tested.total_kpis }} KPIs
 {% endblock %}
 
+{% macro change_value(result) %}
+    {% set details = result.details %}
+    {% if details and details.absolute_change is number and
+          ((details.config and details.config.max_absolute_regression is defined) or details.relative_change is none) %}
+        <span>{{ "%+.3g"|format(details.absolute_change) }} {{ "pp" if result.unit == "%" else result.unit }}</span>
+    {% elif details and details.relative_change is number %}
+        <span style="color: {{ '#dc3545' if result.verdict == 'REGRESSION' else '#28a745' }}">
+            {{ "%+.2f%%"|format(details.relative_change * 100) }}
+        </span>
+    {% else %}
+        -
+    {% endif %}
+{% endmacro %}
+
 {% block content %}
 <!-- Overall Status -->
 <div class="summary-grid">
@@ -116,13 +130,7 @@ Status: {{ overall.verdict }} | {{ tested.regression }} regressions found in {{ 
                     {% endif %}
                 </td>
                 <td>
-                    {% if result.details and result.details.relative_change is defined %}
-                    <span style="color: {% if result.details.relative_change < 0 %}#dc3545{% else %}#28a745{% endif %};">
-                        {{ "%+.1f%%"|format(result.details.relative_change * 100) }}
-                    </span>
-                    {% else %}
-                    -
-                    {% endif %}
+                    {{ change_value(result) }}
                 </td>
                 <td>
                     <span class="badge badge-info">{{ result.details.algorithm if result.details and result.details.algorithm else 'Unknown' }}</span>
@@ -132,7 +140,12 @@ Status: {{ overall.verdict }} | {{ tested.regression }} regressions found in {{ 
                     <small>
                         Baselines: {{ result.baseline_count }}<br>
                         {% if result.details.config %}
-                        Threshold: {{ result.details.config.max_relative_regression if result.details.config.max_relative_regression is defined else 'N/A' }}
+                        Threshold:
+                        {% if result.details.config.max_absolute_regression is number %}
+                            {{ result.details.config.max_absolute_regression }} {{ "pp" if result.unit == "%" else result.unit }}
+                        {% elif result.details.config.max_relative_regression is number %}
+                            {{ "%.1f%%"|format(result.details.config.max_relative_regression * 100) }}
+                        {% endif %}
                         {% endif %}
                     </small>
                     {% else %}
@@ -221,6 +234,9 @@ Status: {{ overall.verdict }} | {{ tested.regression }} regressions found in {{ 
             <tr id="result-row-{{ loop.index0 }}" data-kpi-id="{{ result.kpi_id }}" data-run-id="{{ result.run_id }}">
                 <td>
                     <strong>{{ result.kpi_id }}</strong>
+                    {% if result.labels and result.labels.distinct_keys %}
+                    <br><small>{% for key in config.sorting_labels if key in result.labels.distinct_keys %}{{ key }}={{ result.labels.distinct_keys[key] }} {% endfor %}</small>
+                    {% endif %}
                     {% if result.run_id %}
                     <br><small>{{ result.run_id }}</small>
                     {% endif %}
@@ -231,13 +247,7 @@ Status: {{ overall.verdict }} | {{ tested.regression }} regressions found in {{ 
                     </span>
                 </td>
                 <td class="metric-value">
-                    {% if result.details and result.details.relative_change is not none %}
-                    <span style="color: {% if result.higher_is_better is defined %}{% if (result.higher_is_better and result.details.relative_change > 0) or (not result.higher_is_better and result.details.relative_change < 0) %}#28a745{% else %}#dc3545{% endif %}{% else %}#6c757d{% endif %}; font-weight: bold;">
-                        {{ "%+.2f%%"|format(result.details.relative_change * 100) }}
-                    </span>
-                    {% else %}
-                    <span style="color: #6c757d;">-</span>
-                    {% endif %}
+                    {{ change_value(result) }}
                 </td>
                 <td>
                     {% if result.higher_is_better is defined %}
@@ -395,10 +405,12 @@ Status: {{ overall.verdict }} | {{ tested.regression }} regressions found in {{ 
                         {% if result.details and result.details.relative_change %}
                         <div>
                             <strong>Relative Change:</strong>
-                            <span style="color: {% if result.details.relative_change > 0 %}#dc3545{% else %}#28a745{% endif %};">{{ "%+.2f%%"|format(result.details.relative_change * 100) }}</span>
+                            <span style="color: {% if result.verdict == "REGRESSION" %}#dc3545{% else %}#28a745{% endif %};">{{ "%+.2f%%"|format(result.details.relative_change * 100) }}</span>
                         </div>
                         {% endif %}
-                        {% if result.details and result.details.baseline_mean %}
+                        {% if result.details and result.details.baseline_median is number %}
+                        <div><strong>Baseline Median:</strong> {{ "%.3f"|format(result.details.baseline_median) }}</div>
+                        {% elif result.details and result.details.baseline_mean is number %}
                         <div>
                             <strong>Baseline Mean:</strong>
                             <span>{{ "%.3f"|format(result.details.baseline_mean) if result.details.baseline_mean is number else result.details.baseline_mean }}</span>
@@ -488,9 +500,11 @@ Status: {{ overall.verdict }} | {{ tested.regression }} regressions found in {{ 
                                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
                                     <div>
                                         <strong style="color: #495057;">Relative Change:</strong>
-                                        <span style="font-family: monospace; color: {% if result.details.relative_change > 0 %}#dc3545{% else %}#28a745{% endif %};">
+                                        {% if result.details.relative_change is number %}
+                                        <span style="font-family: monospace; color: {% if result.verdict == "REGRESSION" %}#dc3545{% else %}#28a745{% endif %};">
                                             {{ "%+.1f%%"|format(result.details.relative_change * 100) }}
                                         </span>
+                                        {% else %}N/A (zero baseline){% endif %}
                                     </div>
                                     {% if result.details.config and result.details.config.max_relative_regression %}
                                     <div>

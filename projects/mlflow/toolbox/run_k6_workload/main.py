@@ -259,6 +259,9 @@ def measure_replay(args, ctx):
         raise RuntimeError("Missing k6 end-of-test summary")
     ctx.k6 = json.loads(summary)
     ctx.finalize_attempts = 0
+    ctx.drain_start = (
+        point["seconds"] if point["queue"] or metrics.unaccounted_spans(point) else None
+    )
     (args.artifact_dir / "k6-summary.json").write_text(json.dumps(ctx.k6, indent=2))
     return "Agents finished"
 
@@ -271,8 +274,14 @@ def finalize_metrics(args, ctx):
     point = sample(args, ctx)
     result = metrics.summarize(point, ctx.k6, ctx.expected)
     result["otel_peak_queue"] = ctx.peak_queue
+    # Ignore the time spent retrieving the k6 logs if the queue had already drained.
+    result["otel_drain_seconds"] = (
+        point["seconds"] - ctx.drain_start if ctx.drain_start is not None else 0.0
+    )
     unaccounted = result["otel_unaccounted_spans"]
     if point["queue"] or unaccounted:
+        if ctx.drain_start is None:
+            ctx.drain_start = point["seconds"]
         if ctx.finalize_attempts < DRAIN_ATTEMPTS:
             (args.artifact_dir / "metrics.json").write_text(json.dumps(result, indent=2))
             return False, (

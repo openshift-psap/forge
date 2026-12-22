@@ -13,9 +13,9 @@ from projects.mlflow.toolbox.run_k6_workload import dataset, main, metrics
 def test_exact_selection():
     with dataset.SELECTION.open() as f:
         rows = list(csv.DictReader(f))
-    assert len(rows) == len({r["session"] for r in rows}) == 28
+    assert len(rows) == len({r["session"] for r in rows}) == 16
     assert all(int(r["failed_chat_spans"]) == 0 for r in rows)
-    assert sum(int(r["spans"]) for r in rows) == 3620
+    assert sum(int(r["spans"]) for r in rows) == 2109
 
 
 def test_recorded_root_and_parent_order():
@@ -118,7 +118,7 @@ def test_delivery_and_caliper(monkeypatch, tmp_path):
             "replay_lag_ms": {"p(95)": 2},
         }.items()
     }
-    ctx = SimpleNamespace(k6=k6, expected=10, peak_queue=1)
+    ctx = SimpleNamespace(k6=k6, expected=10, peak_queue=1, drain_start=2)
     point = dict(
         seconds=5,
         queue=1,
@@ -142,12 +142,15 @@ def test_delivery_and_caliper(monkeypatch, tmp_path):
     assert "Delivery warning" in main.finalize_metrics(args, ctx)
     path = directory / "metrics.json"
     result = json.loads(path.read_text())
+    assert result["otel_drain_seconds"] == 3
     assert result["delivery_percent"] == 80
     assert result["otel_undelivered_spans"] == 2
     assert result["delivery_warning"] is True
     assert warnings and warnings[0][0] == "replay-delivery"
     point.update(sent=10, failed=0)
+    ctx.drain_start = None
     assert "Exported 10 spans" in main.finalize_metrics(args, ctx)
+    assert json.loads(path.read_text())["otel_drain_seconds"] == 0
     plugin = ReplayPlugin()
     node = SimpleNamespace(
         artifact_paths=[path],
@@ -160,8 +163,8 @@ def test_delivery_and_caliper(monkeypatch, tmp_path):
     model = SimpleNamespace(unified_result_records=records)
     assert records[0].metrics["otel_exported_spans_per_second"] == 2
     assert records[0].metrics["k6_spans_per_second"] == 3
-    kpis = plugin.compute_kpis(model)
-    assert kpis[0]
+    kpis, _ = plugin.compute_kpis(model)
+    assert kpis
     assert any(kpi.kpi_id == "otel_undelivered_spans" and kpi.value == 0 for kpi in kpis)
     report = plugin.visualize(model, tmp_path)[0]
     assert (tmp_path / report.path).is_file()

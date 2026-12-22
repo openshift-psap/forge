@@ -511,3 +511,37 @@ class TestEndToEnd:
         assert report.tested.total_kpis == 1
         assert report.tested.pass_count == 1  # Note: pass_count field name in dataclass
         assert report.overall.verdict == OverallStatus.PASS
+
+
+@pytest.mark.parametrize("curve", [False, True])
+@pytest.mark.parametrize(
+    "higher,baseline,current,expected",
+    [
+        (True, 100, 150, Verdict.PASS),
+        (False, 100, 50, Verdict.PASS),
+        (True, 100, 89, Verdict.REGRESSION),
+        (False, 100, 111, Verdict.REGRESSION),
+        (False, 100, 110, Verdict.PASS),
+        (True, 0, 1, Verdict.PASS),
+        (True, 0, -1, Verdict.REGRESSION),
+        (False, 0, 1, Verdict.REGRESSION),
+        (False, 0, 0, Verdict.PASS),
+    ],
+)
+def test_direction_and_zero_baseline(curve, higher, baseline, current, expected):
+    def kpi(value):
+        return HierarchicalKpi(
+            kpi_id="metric",
+            value=value,
+            higher_is_better=higher,
+            is_curve=curve,
+            values=[[0, value], [1, value]] if curve else [],
+        )
+
+    test = HierarchicalTestEntry(run_id="cell")
+    result = _run_regression_test(kpi(current), test, [(kpi(baseline), test)], AnalysisConfig())
+    assert result.verdict == expected
+    if baseline == 0 and current:
+        assert result.details["relative_change"] is None
+        assert result.details["absolute_change"] == current
+    json.dumps(result.details, allow_nan=False)

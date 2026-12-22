@@ -93,6 +93,10 @@ def delta(first, last):
     )
 
 
+def unaccounted_spans(otel):
+    return max(otel["accepted"] - otel["sent"] - otel["failed"] - otel["enqueue_failed"], 0)
+
+
 def summarize(otel, k6, expected):
     def metric(key, stat="count"):
         return k6[key]["values"][stat]
@@ -108,9 +112,7 @@ def summarize(otel, k6, expected):
         "otel_failed_spans": otel["failed"],
         "otel_enqueue_failures": otel["enqueue_failed"],
         "otel_queue_remaining": otel["queue"],
-        "otel_unaccounted_spans": max(
-            otel["accepted"] - otel["sent"] - otel["failed"] - otel["enqueue_failed"], 0
-        ),
+        "otel_unaccounted_spans": unaccounted_spans(otel),
         "otel_undelivered_spans": max(expected - delivered, 0),
         "otel_collector_replicas": otel["collectors"],
         "elapsed_seconds": otel["seconds"],

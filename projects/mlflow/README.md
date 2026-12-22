@@ -355,6 +355,42 @@ Select a cell in the timelines to see whether queue growth coincided with
 server latency, CPU or database activity. Caliper also writes `matrix.csv`
 beside the report and `kpis/kpis.json` under postprocessing.
 
+### Nightly regression checks
+
+Open `regression_analyze/kpi_analyze.html` under postprocessing. Caliper
+compares each cell with the median of up to five previous distinct builds
+with the same agent count, mode, replica and worker counts, source, dataset,
+expected span count, configured storage class and Collector settings.
+A build is identified by the image digest and, for upstream, the Git ref.
+The same build is excluded. Each KPI needs one comparable historical
+build. Older exports missing the new labels cannot provide that baseline.
+A regression produces a warning and does not stop the matrix.
+
+| KPI | Regression when deterioration exceeds |
+| --- | --- |
+| MLflow OTLP request latency p50, p95, p99 | 15%, 20%, 25% increase respectively |
+| Active export throughput | 10% decrease |
+| Delivery | 1 percentage point decrease |
+| Observed Collector drain time | 20% increase |
+| Collector queue utilization p95 | 15 percentage point increase |
+| Delivered spans per MLflow CPU-second | 10% decrease |
+| MLflow peak memory | 15% increase |
+| PostgreSQL mean CPU | 15% increase |
+| PostgreSQL samples with lock waits | 10 percentage point increase |
+| PostgreSQL SQL execution time per delivered span | 15% increase |
+
+Latency uses the change in the OTLP histogram over the capture window.
+Active throughput uses complete Collector intervals between the last scheduled
+agent start and the last agent finish. Drain time is measured from the poll
+that observes job completion until exports settle or the drain timeout expires.
+It is zero when that first poll finds no backlog. Queue utilization is the
+95th percentile of sampled queue depth divided by total configured capacity.
+SQL time sums MLflow statement execution times since the cell reset and divides
+by successful exports. Samples with multiple lock waits count once.
+Unavailable KPIs are omitted with a parse warning. For a relative threshold
+and a zero baseline, any change in the worse direction is a regression.
+Other dashboard metrics remain available for diagnostics.
+
 ### Monitoring
 
 CI replay enables OpenShift user workload monitoring once before the matrix.

@@ -22,6 +22,9 @@ const errors = new Counter('span_errors');
 const dropped = new Counter('spans_dropped');
 const batchSize = new Trend('spans_per_batch');
 const latency = new Trend('batch_latency_ms', true);
+// Maxima mark the last scheduled agent start and the end of agent traffic.
+const agentStart = new Trend('agent_start_unix_ms');
+const agentFinish = new Trend('agent_finish_unix_ms');
 const lag = new Trend('replay_lag_ms', true);
 
 export const options = {
@@ -68,6 +71,7 @@ export default async function (experiment) {
   // Spread session starts evenly over one minute, preserving each trace's timing.
   const rampOffset = Math.round(60000 * agent / Math.max(1, Number(__ENV.AGENTS) - 1));
   const begin = Date.now() + rampOffset;
+  agentStart.add(begin);
   for (let i = 0; i < ids.length; i++) {
     const record = spans[offset + i];
     const due = begin + record.end;
@@ -81,6 +85,7 @@ export default async function (experiment) {
     processor.enqueue({ resource: resources.get(record.resource), span });
   }
   await processor.drain();
+  agentFinish.add(Date.now());
 }
 
 export function handleSummary(data) {

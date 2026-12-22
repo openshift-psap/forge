@@ -1,10 +1,13 @@
 """Replay-aligned Collector and Prometheus samples for Caliper."""
 
+import csv
 import json
 import math
 from datetime import datetime
 from html import escape
 from statistics import fmean
+
+import yaml
 
 from projects.caliper.postprocess.prometheus.parser import parse_capture_group
 
@@ -33,11 +36,86 @@ _PG_METRIC_GROUPS = {
 }
 
 
-def read_samples(directory, paths, metrics):
+def replay_labels(directory, paths, metrics):
+    """Keep workload and Collector settings in Caliper's ordinary cell match key."""
+    labels = {}
+    selection = directory / "selection.json"
+    if selection.exists():
+        source = json.loads(selection.read_text())
+        labels["dataset"] = source["dataset"]
+        labels["dataset_revision"] = source.get("revision") or "unversioned"
+        labels["expected_spans"] = str(source["expected_spans"])
+    if replicas := metrics.get("otel_collector_replicas"):
+        labels["collector_replicas"] = str(replicas)
+    for path in paths:
+        if path.name != "collector-collector-ConfigMap.yaml":
+            continue
+        config = yaml.safe_load(yaml.safe_load(path.read_text())["data"]["config.yaml"])
+        queue = config["exporters"]["otlphttp"]["sending_queue"]
+        labels["collector_queue_size"] = str(queue["queue_size"])
+        labels["collector_consumers"] = str(queue["num_consumers"])
+        labels["collector_batch_size"] = str(config["processors"]["batch"]["send_batch_max_size"])
+    return labels
+
+
+def _collector_kpis(directory, points, metrics, labels):
+    if points and labels.get("collector_queue_size") and labels.get("collector_replicas"):
+        capacity = int(labels["collector_queue_size"]) * int(labels["collector_replicas"])
+        queues = sorted(point["queue"] for point in points)
+        if capacity > 0:
+            metrics["otel_queue_utilization_p95"] = (
+                100 * queues[math.ceil(0.95 * len(queues)) - 1] / capacity
+            )
+
+    summary = directory / "k6-summary.json"
+    if not summary.exists():
+        return
+    k6 = json.loads(summary.read_text())
+    if "agent_start_unix_ms" not in k6 or "agent_finish_unix_ms" not in k6:
+        return
+    start = datetime.fromisoformat((directory / "replay-start.txt").read_text()).timestamp()
+    active_start = k6["agent_start_unix_ms"]["values"]["max"] / 1000 - start
+    active_end = k6["agent_finish_unix_ms"]["values"]["max"] / 1000 - start
+    # Use complete polling intervals only. Sum counters before dividing so
+    # intervals with slower polling receive their actual time weight.
+    active = [p for p in points if active_start <= p["seconds"] <= active_end]
+    if len(active) >= 2 and active[-1]["seconds"] > active[0]["seconds"]:
+        metrics["otel_active_spans_per_second"] = (active[-1]["sent"] - active[0]["sent"]) / (
+            active[-1]["seconds"] - active[0]["seconds"]
+        )
+
+
+def _postgresql_kpis(paths, metrics):
+    """Read the full cell artifacts, independent of HTML preview truncation."""
+    delivered = metrics.get("otel_exported_spans", 0)
+    for path in paths:
+        if path.parent.name != "postgresql_stats":
+            continue
+        if path.name == "pg_live_locks.jsonl":
+            with path.open() as source:
+                samples = [bool(json.loads(line)["waits"]) for line in source if line.strip()]
+            if samples:
+                metrics["pg_lock_contention_percent"] = 100 * fmean(samples)
+        if path.name == "pg_stat_statements_detail.csv" and delivered > 0:
+            # A normalized bulk INSERT can exceed the default 128 KiB CSV field limit.
+            previous_limit = csv.field_size_limit()
+            try:
+                csv.field_size_limit(max(previous_limit, path.stat().st_size))
+                with path.open(newline="") as source:
+                    times = [float(row["total_exec_time"]) for row in csv.DictReader(source)]
+            finally:
+                csv.field_size_limit(previous_limit)
+            if times:
+                metrics["pg_sql_ms_per_span"] = math.fsum(times) / delivered
+
+
+def read_samples(directory, paths, metrics, labels):
+    _postgresql_kpis(paths, metrics)
     samples = {}
     collector = directory / "collector.jsonl"
     if collector.exists():
         points = [json.loads(line) for line in collector.read_text().splitlines()]
+        _collector_kpis(directory, points, metrics, labels)
         for key in ("exported_spans_per_second", "received_spans_per_second", "queue"):
             samples[key] = [(p["seconds"], p[key]) for p in points]
 
@@ -60,6 +138,10 @@ def read_samples(directory, paths, metrics):
             if not points:
                 continue
             key = metric.metric_name
+            if key.startswith("mlflow_otlp_replay_p"):
+                # The PromQL @ modifier fixes this histogram at replay end.
+                metrics[key] = points[-1][1]
+                continue
             samples[key] = points
             values = [value for _, value in points]
             metrics[key + "_mean"] = fmean(values)
@@ -78,7 +160,16 @@ def utilization_table(rows, labels):
         ("PostgreSQL mean CPU · cores", "pg_cpu_mean"),
         ("PostgreSQL peak memory · GiB", "pg_memory_peak"),
         ("Spans per CPU-second", "spans_per_cpu_second"),
-        ("MLflow OTLP p95 · ms", "mlflow_otlp_p95_peak"),
+        ("MLflow OTLP peak 1m p95 · ms", "mlflow_otlp_p95_peak"),
+        ("OTLP replay p50 · ms", "mlflow_otlp_replay_p50_ms"),
+        ("OTLP replay p95 · ms", "mlflow_otlp_replay_p95_ms"),
+        ("OTLP replay p99 · ms", "mlflow_otlp_replay_p99_ms"),
+        ("Active export · spans/s", "otel_active_spans_per_second"),
+        ("Delivery · %", "delivery_percent"),
+        ("Collector drain · s", "otel_drain_seconds"),
+        ("Queue p95 · %", "otel_queue_utilization_p95"),
+        ("Lock contention · %", "pg_lock_contention_percent"),
+        ("SQL · ms/span", "pg_sql_ms_per_span"),
     )
     available = [(title, key) for title, key in columns if any(key in row for row in rows)]
     if not available:

@@ -73,6 +73,7 @@ def run_current(_cfg):
     source = getattr(_cfg, "source", None) or "exgentic"
     labels = {key: getattr(_cfg, key) for key in ("mode", "agents", "replicas", "workers")}
     labels["source"] = source
+    labels["storage_class"] = _cfg.storage_class or "default"
     name = "mlflow-replay_{mode}_agents-{agents}_replicas-{replicas}_workers-{workers}".format(
         **labels
     )
@@ -197,6 +198,8 @@ def capture_replay(cfg, *, allow_missing=False):
             end,
             {
                 "namespace": cfg.namespace,
+                "replay_seconds": max(1, int((end - start).total_seconds())),
+                "replay_end": int(end.timestamp()),
                 "applications": backend_for_mode(cfg.mode, cfg.namespace).applications_namespace,
             },
         )

@@ -297,8 +297,9 @@ def test_upstream_direct_deployment(tmp_path, monkeypatch):
     assert service["kind"] == "Service"
     assert container["image"] == args.upstream_image
     assert "${MLFLOW_GIT_REF}" in container["args"][0]
-    assert f'--allowed-hosts "mlflow.{args.namespace}.svc:5000"' in container["args"][0]
-    assert ',$POD_IP:5000"' in container["args"][0]
+    assert (
+        f'--allowed-hosts "mlflow.{args.namespace}.svc:5000,$POD_IP:5000"' in container["args"][0]
+    )
     assert "--expose-prometheus /tmp/mlflow-prometheus" in container["args"][0]
     assert commit in deployment["metadata"]["labels"]["forge.openshift.io/mlflow-ref"]
     assert service["spec"]["ports"][0]["port"] == 5000

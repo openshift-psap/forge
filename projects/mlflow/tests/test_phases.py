@@ -45,6 +45,7 @@ def test_per_test_lifecycle(commands, failure, monkeypatch):
     monkeypatch.setattr(test_phase.ci, "add_notification_file", Mock())
     cfg = SimpleNamespace(
         namespace="bench",
+        storage_class="fast-ssd",
         replicas=3,
         mode="standalone",
         workers=4,
@@ -64,10 +65,13 @@ def test_per_test_lifecycle(commands, failure, monkeypatch):
     )
     if failure:
         getattr(commands, failure).side_effect = RuntimeError("failed")
+    if failure in ("apply", "replay"):
         with pytest.raises(RuntimeError, match="failed"):
             test_phase.run(cfg)
     else:
         test_phase.run(cfg)
+    if failure == "prom":
+        test_phase.ci.add_notification_file.assert_called_once()
     expected = ["apply", "capture", "cleanup"]
     if failure in (None, "replay", "prom"):
         expected[1:1] = ["replay", "prom"]
