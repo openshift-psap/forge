@@ -436,15 +436,10 @@ def process_test_review(
             try:
                 from projects.core.library import config as config_lib
 
-                vault_name = config_lib.project.get_config(
-                    "agentic_review.vault_name", print=False, warn=False
-                )
-                vault_content = config_lib.project.get_config(
-                    "agentic_review.vault_content", print=False, warn=False
-                )
-                model_key = config_lib.project.get_config(
-                    "agentic_review.model_key", print=False, warn=False
-                )
+                vault_name = config_lib.project.get_config("agentic_review.model.vault.name")
+                vault_content = config_lib.project.get_config("agentic_review.model.vault.content")
+                model_key = config_lib.project.get_config("agentic_review.model.model_key")
+                max_tokens = config_lib.project.get_config("agentic_review.model.max_tokens")
 
                 # Ensure vault is initialized before trying to load model config
                 _ensure_vault_initialized(vault_name, vault_content)
@@ -457,7 +452,7 @@ def process_test_review(
                     raise ValueError(f"Model key '{model_key}' not found in the vault")
 
                 logger.info(f"Creating LLM client for model: {model_config.get('model_id')}")
-                llm = create_llm_client(model_config)
+                llm = create_llm_client(model_config, max_tokens=max_tokens)
 
             except Exception as vault_error:
                 logger.error(f"❌ Failed to initialize LLM client: {vault_error}")
@@ -538,9 +533,7 @@ def trigger_config_review_for_ci(base_artifact_dir: Path, async_mode: bool = Fal
         return
 
     # Check if agentic features are enabled (master switch)
-    agentic_enabled = config.project.get_config(
-        "agentic_review.enabled", False, print=False, warn=False
-    )
+    agentic_enabled = config.project.get_config("agentic_review.enabled", False)
     if not agentic_enabled:
         logger.debug(
             "Agentic features disabled (agentic_review.enabled=false) - skipping config review"
@@ -548,9 +541,7 @@ def trigger_config_review_for_ci(base_artifact_dir: Path, async_mode: bool = Fal
         return
 
     # Check if config review is specifically enabled
-    config_review_enabled = config.project.get_config(
-        "agentic_review.config_review.enabled", False, print=False, warn=False
-    )
+    config_review_enabled = config.project.get_config("agentic_review.config_review.enabled", False)
     if not config_review_enabled:
         logger.debug(
             "Config review disabled (agentic_review.config_review.enabled=false)"

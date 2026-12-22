@@ -94,7 +94,7 @@ def test_gateway_skips_unpublished_commit(registry):
     assert "Authorization" not in get.call_args.args[0].headers
 
 
-@pytest.mark.parametrize("project", ["llm_d", "skeleton"])
+@pytest.mark.parametrize("project", ["ag_praxis", "llm_d", "skeleton"])
 def test_catalog_config(project):
     receiver = configured_receiver(project, "quay")
     with (

@@ -31,6 +31,7 @@ from projects.core.library.step_status import StepStatus
 from projects.core.notifications.provider import (
     FINISH_REASON_COMPLETED,
     FINISH_REASON_COMPLETED_WITH_CENSORING,
+    FINISH_REASON_SKIPPED,
     NotificationContext,
 )
 from projects.core.notifications.send import send_notification
@@ -561,6 +562,8 @@ def _extract_finish_reason_from_status(
         return "export failed"
     elif step_status == StepStatus.FAILURE:
         return "failed"
+    elif step_status == StepStatus.SKIPPED:
+        return FINISH_REASON_SKIPPED
     elif status.censoring_occurred:
         return FINISH_REASON_COMPLETED_WITH_CENSORING
     else:
@@ -637,6 +640,10 @@ def _build_enhanced_notification(
         status_emoji = "⚠️"
         status_reason = "censoring detected"
         status_what = "completed"
+    elif step_status == StepStatus.SKIPPED:
+        status_emoji = "⏭️"
+        status_reason = None
+        status_what = "SKIPPED"
     else:
         status_emoji = "✅"
         status_reason = None
@@ -1258,25 +1265,45 @@ def _create_mlflow_url(mlflow_run_url: str, file_path: Path) -> str | None:
 
 
 def _process_notification_files(step_dir: Path) -> list[str]:
-    """Process notification files from step directory."""
+    """Process notification files from step directory.
+
+    A ``<index>__<name>.md`` twin overrides its ``.txt`` counterpart of the
+    same name: the markdown content is rendered as-is (links, formatting),
+    and the plain-text twin is ignored.
+    """
     notifications_dir = step_dir / CI_METADATA_DIRNAME / "notifications"
     if not (notifications_dir.exists() and notifications_dir.is_dir()):
         return []
 
+    # Group by stem (index + name); a .md twin takes precedence over .txt
+    notification_files: dict[str, Path] = {}
+    for notification_file in sorted(notifications_dir.iterdir()):
+        if notification_file.suffix not in (".txt", ".md"):
+            continue
+
+        current = notification_files.get(notification_file.stem)
+        if current is None or (current.suffix == ".txt" and notification_file.suffix == ".md"):
+            notification_files[notification_file.stem] = notification_file
+
     notifications_from_files = []
-    for notification_file in sorted(notifications_dir.glob("*.txt")):
+    for stem in sorted(notification_files):
+        notification_file = notification_files[stem]
         with open(notification_file, encoding="utf-8") as f:
             content = f.read().strip()
 
         if not content:
             continue
 
-        subtitle = notification_file.stem.replace("__", " ").replace("_", " ").title()
+        subtitle = stem.replace("__", " ").replace("_", " ").title()
         subtitle = re.sub(r"^\d+\s+", "", subtitle)
         notifications_from_files.append(f"##### {subtitle}")
 
-        for line in content.splitlines():
-            notifications_from_files.append(f"> {line}")
+        if notification_file.suffix == ".md":
+            # markdown notification: rendered as-is
+            notifications_from_files.append(content)
+        else:
+            for line in content.splitlines():
+                notifications_from_files.append(f"> {line}")
 
     return notifications_from_files
 
@@ -1581,12 +1608,19 @@ def _get_overall_status_from_steps(artifact_dir: Path) -> str:
 
 
 def _get_overall_step_status(artifact_dir: Path) -> StepStatus:
-    """Check all step exit statuses and return overall status as StepStatus enum."""
+    """Check all step exit statuses and return overall status as StepStatus enum.
+
+    The overall status is ``SKIPPED`` when every work step was skipped (e.g.
+    a nightly run that found no new version): the export step is excluded
+    from that decision, as it always runs to build this very notification.
+    """
 
     try:
         current_step_name = Path(env.BASE_ARTIFACT_DIR).name
+        export_step_name = os.environ.get("FOURNOS_STEP_NAME", "")
 
         step_statuses = []
+        work_step_statuses = []
 
         for step_dir in sorted(artifact_dir.iterdir()):
             if not step_dir.is_dir():
@@ -1602,6 +1636,12 @@ def _get_overall_step_status(artifact_dir: Path) -> StepStatus:
             _emoji, status, _exit_status = _read_step_exit_status(step_dir, current_step_name)
             step_statuses.append(status)
 
+            # The export step always succeeds (it is the bookkeeping that
+            # builds this notification) — exclude it from the work statuses
+            # that decide whether the run did no work at all.
+            if step_dir.name != export_step_name:
+                work_step_statuses.append(status)
+
             # Check for postprocess warnings in this step (always check, regardless of exit status)
             postprocess_status = _check_postprocess_warnings(step_dir)
             step_statuses.append(postprocess_status)
@@ -1610,7 +1650,7 @@ def _get_overall_step_status(artifact_dir: Path) -> StepStatus:
             user_notification_status = _check_user_notification_warnings(step_dir)
             step_statuses.append(user_notification_status)
 
-        # Priority: failure > ongoing > warning > unknown > success
+        # Priority: failure > warning > unknown > ongoing > skipped > success
         if StepStatus.FAILURE in step_statuses:
             return StepStatus.FAILURE
         elif StepStatus.WARNING in step_statuses:
@@ -1619,6 +1659,10 @@ def _get_overall_step_status(artifact_dir: Path) -> StepStatus:
             return StepStatus.UNKNOWN
         elif StepStatus.ONGOING in step_statuses:
             return StepStatus.ONGOING
+        elif work_step_statuses and all(
+            status == StepStatus.SKIPPED for status in work_step_statuses
+        ):
+            return StepStatus.SKIPPED
         else:
             return StepStatus.SUCCESS
 

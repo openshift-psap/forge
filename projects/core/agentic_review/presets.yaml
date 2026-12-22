@@ -1,0 +1,11 @@
+# Presets owned by the agentic review module (projects/core/agentic_review).
+#
+# Projects that load the module defaults (a config.d chunk with
+# `__defaults: projects/core/agentic_review/defaults.yaml`) get these presets
+# in their registry automatically; a chunk can opt out with
+# `__include_presets: false`. The project's own presets.d/ overrides any of
+# them by redefining the name.
+__multiple: true
+
+agentic_review:
+  agentic_review.enabled: true

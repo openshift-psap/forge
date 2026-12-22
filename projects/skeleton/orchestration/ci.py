@@ -28,6 +28,7 @@ from projects.core.library.export import (
     caliper_export_list_optional_vaults,
     caliper_export_list_vaults,
 )
+from projects.core.nightly.entrypoint import nightly_entrypoint
 from projects.core.orchestration.replot import caliper_replot_entrypoint
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,7 @@ def _signal_callback(sig, frame, log_file):
 @click.option("--presets", multiple=True, help="Set preset configuration before starting")
 @click.pass_context
 @ci_lib.safe_ci_function
+@agent_review_on_failure
 def main(ctx, presets):
     """Skeleton example project CI operations for FORGE."""
     ctx.ensure_object(types.SimpleNamespace)
@@ -98,16 +100,6 @@ def _catalog_vault() -> str:
 def _resolve_nightly_vault(spec: dict) -> None:
     if spec.get("pipeline") == "nightly":
         spec["secretRefs"] = list(dict.fromkeys([*spec["secretRefs"], _catalog_vault()]))
-
-
-@main.command()
-@click.pass_context
-@ci_lib.safe_ci_entrypoint
-def nightly(ctx) -> None:
-    """Check for a new RHOAI catalog and run the clusterless skeleton test."""
-    from projects.core.nightly.handler import run as run_nightly
-
-    run_nightly()
 
 
 @main.command()
@@ -174,6 +166,7 @@ def launcher(ctx) -> int:
 
 main.add_command(caliper_export_entrypoint)
 main.add_command(caliper_replot_entrypoint)
+main.add_command(nightly_entrypoint)
 
 main.add_command(
     create_fournos_resolve_entrypoint(

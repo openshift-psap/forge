@@ -23,6 +23,7 @@ from projects.core.notifications.helpers import (
 from projects.core.notifications.provider import (
     FINISH_REASON_COMPLETED,
     FINISH_REASON_COMPLETED_WITH_CENSORING,
+    FINISH_REASON_SKIPPED,
     NotificationContext,
     SlackNotificationProvider,
 )
@@ -87,7 +88,10 @@ def format_caliper_slack_message(context: NotificationContext) -> str:
     report = load_analyze_report(context)
     interesting = interesting_results(report) if report else []
 
-    if context.finish_reason not in {
+    if context.finish_reason == FINISH_REASON_SKIPPED:
+        icon = ":fast_forward:"
+        headline = f"{context.project_name} test skipped"
+    elif context.finish_reason not in {
         FINISH_REASON_COMPLETED,
         FINISH_REASON_COMPLETED_WITH_CENSORING,
     }:

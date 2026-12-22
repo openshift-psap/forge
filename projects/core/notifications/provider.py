@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 FINISH_REASON_COMPLETED = "completed"
 FINISH_REASON_COMPLETED_WITH_CENSORING = "completed with censoring"
+FINISH_REASON_SKIPPED = "skipped"
 
 
 @dataclass

@@ -8,6 +8,7 @@ status polling, and retry configuration.
 from __future__ import annotations
 
 import types
+from pathlib import Path
 
 import pytest
 
@@ -107,6 +108,71 @@ def test_wait_for_job_completion_retry_config():
     retry_cfg = m.wait_for_job_completion._retry_config
     assert retry_cfg["delay"] == 30
     assert retry_cfg["attempts"] == 3000
+
+
+# ---------------------------------------------------------------------------
+# capture_pod_logs – off by default, opt-in (the nightly launcher opts in)
+# ---------------------------------------------------------------------------
+
+
+def test_capture_pod_logs_defaults_to_off():
+    """run() must default capture_pod_logs to False: the artifact directory is public."""
+    import inspect
+
+    from projects.fournos_launcher.toolbox.submit_and_wait.main import run
+
+    default = inspect.signature(run).parameters["capture_pod_logs"].default
+    assert default is False, "pod log capture must be opt-in, not the launcher default"
+
+
+def test_capture_pod_information_skips_logs_when_disabled(monkeypatch):
+    """capture_pod_information must not fetch pod logs when capture_pod_logs=False."""
+    commands = []
+    monkeypatch.setattr(
+        shell, "run", lambda cmd, **kw: commands.append(cmd) or _make_result(stdout="")
+    )
+
+    from projects.fournos_launcher.toolbox.submit_and_wait.main import capture_pod_information
+
+    result = capture_pod_information(
+        _args(
+            namespace="fournos-jobs",
+            capture_pod_logs=False,
+            status_dest=Path("/tmp/status"),
+        ),
+        _ctx(final_job_name="test-job"),
+    )
+
+    assert "task_logs" not in " ".join(commands)
+    assert "Captured pod status" in result
+    assert not any("oc logs" in cmd for cmd in commands)
+
+
+def test_capture_pod_information_fetches_logs_when_enabled(monkeypatch):
+    """capture_pod_information fetches pod logs into task_logs/ when capture_pod_logs=True."""
+    monkeypatch.setattr(
+        shell,
+        "run",
+        lambda cmd, **kw: (
+            _make_result(stdout="test-pod-1 test-pod-2")
+            if "jsonpath" in cmd
+            else _make_result(stdout="pod log line")
+        ),
+    )
+    monkeypatch.setattr(shell, "mkdir", lambda *a, **kw: None)
+
+    from projects.fournos_launcher.toolbox.submit_and_wait.main import capture_pod_information
+
+    result = capture_pod_information(
+        _args(
+            namespace="fournos-jobs",
+            capture_pod_logs=True,
+            status_dest=Path("/tmp/status"),
+        ),
+        _ctx(final_job_name="test-job"),
+    )
+
+    assert "2 pods" in result
 
 
 # ---------------------------------------------------------------------------

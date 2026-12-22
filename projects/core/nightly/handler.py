@@ -15,6 +15,7 @@ import logging
 import os
 
 from projects.caliper.engine.kpi.dataclasses import CompletionData
+from projects.core.dsl.runtime import TaskExecutionError
 from projects.core.library import ci as ci_lib
 from projects.core.library import config, env
 from projects.core.library.config import requires
@@ -62,11 +63,19 @@ def _resolve_class(dotted_path: str):
 def _get_fjob_env(fjob_env: dict, extra_env: dict | None = None) -> dict[str, str]:
     """Build the env passed to the child FournosJob.
 
-    ``fjob_env`` (``nightly.fjob.env``) lists the env keys to pass, in
-    precedence order, mapped to their configured values (null = inherit from
-    the parent job). The first key with a value wins; a configured value beats
-    the value inherited from the parent job's environment. ``extra_env`` adds
-    other configured or inherited values alongside the selected key.
+    ``fjob_env`` (``nightly.fjob.env``) maps env keys to their configured
+    values (null = inherit from the parent job).
+
+    A configured value is an explicit selection: the first key with a value is
+    forwarded alone, beating the parent job's environment.
+
+    When no key is configured, every key set in the parent job's environment
+    is forwarded. The child then keeps the parent's resolved commit
+    (``PULL_PULL_SHA``) *and* its PR identity (``PULL_NUMBER``): the Fournos
+    bootstrap pins the child checkout on the SHA, while the PR number makes
+    the child run report its result on the parent's PR.
+
+    Apply additional configured or inherited extraEnv entries after selection.
     """
     if not isinstance(fjob_env, dict) or not fjob_env:
         raise ValueError("nightly.fjob.env must be a non-empty mapping of env keys")
@@ -91,16 +100,14 @@ def _get_fjob_env(fjob_env: dict, extra_env: dict | None = None) -> dict[str, st
     validate_env(fjob_env, "nightly.fjob.env")
     validate_env(extra_env, "nightly.fjob.extraEnv", optional=True)
 
-    selected_env = {}
     for env_key, configured in fjob_env.items():
         if configured:
             selected_env = {env_key: str(configured)}
             break
-    if not selected_env:
-        for env_key in fjob_env:
-            if inherited := os.environ.get(env_key):
-                selected_env = {env_key: inherited}
-                break
+    else:
+        selected_env = {
+            env_key: inherited for env_key in fjob_env if (inherited := os.environ.get(env_key))
+        }
 
     for env_key, configured in (extra_env or {}).items():
         if env_key in selected_env:
@@ -143,33 +150,134 @@ def _confirm_nightly(
     logger.info("Last tested version: '%s'", last_version or "<none>")
 
     image_version = image.version
-    if image_version == last_version:
+
+    if config.project.get_config("nightly.force"):
+        logger.info(
+            "nightly.force is set: ignoring the verifier verdict "
+            "(resolved version %s, last tested %s) and retriggering the child job.",
+            image_version,
+            last_version or "<none>",
+        )
+        ci_lib.add_notification_file(
+            "nightly-forced",
+            f"nightly.force is set: retriggering the child job for version {image_version} "
+            f"despite the verifier verdict (last tested: {last_version or '<none>'}).",
+        )
+    elif image_version == last_version:
         logger.info("Version %s already tested. No new run needed.", image_version)
         ci_lib.add_notification_file(
             "nightly-noop", f"Version {image_version} already tested — no-op."
         )
         (env.ARTIFACT_DIR / NIGHTLY_OUTCOME_FILE).write_text("no-op")
         return None
-
-    logger.info("New version detected: %s (previous: %s)", image_version, last_version or "<none>")
+    else:
+        logger.info(
+            "New version detected: %s (previous: %s)", image_version, last_version or "<none>"
+        )
     child_mlflow_run_metadata = _create_fournos_job(project, image, verifier_cfg, verifier)
 
     result_msg = f"FournosJob completed for {project} version {image_version}"
     ci_lib.add_notification_file("nightly-triggered", result_msg)
+    if child_mlflow_run_metadata and child_mlflow_run_metadata.get("run_url"):
+        _notify_child_job(child_mlflow_run_metadata)
     (env.ARTIFACT_DIR / NIGHTLY_OUTCOME_FILE).write_text("success")
     return child_mlflow_run_metadata
+
+
+def _notify_child_job(child_run_metadata: dict[str, str]) -> None:
+    """Report the spawned child job (name + MLflow link) as a markdown notification.
+
+    The markdown twin overrides the plain-text ``nightly-triggered``
+    notification in the rendered GitHub notification.
+    """
+    job_name = child_run_metadata.get("fjob_name", "<unknown>")
+    run_url = child_run_metadata["run_url"]
+    message = f"Spawned the child job [`{job_name}`]({run_url})."
+    ci_lib.add_notification_file("nightly-triggered", message, markdown=True)
+
+
+def _child_job_failed(verifier, job_error) -> ci_lib.CIError:
+    """Build the CIError reporting a failed child FournosJob.
+
+    A failed child job is the test verdict, not a nightly-internal error:
+    the exit category distinguishes a pipeline failure (``test_failure``)
+    from the child never producing a verdict (``infra_failure``), instead of
+    the generic ``internal_error`` the uncaught error would get.
+
+    The reported error stays short — the child job failed, with a link to its
+    MLflow run when one can be resolved. The FournosJob-level details (task
+    counts, shutdown message) stay in the task logs and FAILURE.txt through
+    the exception chain; the child run itself holds the failure cause.
+    """
+    category = (
+        ci_lib.ExitCategory.TEST_FAILURE
+        if job_error.error_type == "failure"
+        else ci_lib.ExitCategory.INFRA_FAILURE
+    )
+
+    logger.warning(
+        "Child FournosJob %s failed (%s): %s",
+        job_error.job_name,
+        job_error.error_type,
+        job_error.failure_message,
+    )
+
+    run_url = _child_run_url(verifier, job_error.job_name)
+
+    if run_url:
+        ci_lib.add_notification_file(
+            "nightly-child-failed",
+            f"The child job [`{job_error.job_name}`]({run_url}) failed.",
+            markdown=True,
+        )
+        message = f"The nightly child job failed (child run: {run_url})"
+    else:
+        ci_lib.add_notification_file(
+            "nightly-child-failed",
+            f"The child job `{job_error.job_name}` failed.",
+        )
+        message = f"The nightly child job `{job_error.job_name}` failed."
+
+    return ci_lib.CIError(message, category)
+
+
+def _child_run_url(verifier, job_name: str) -> str | None:
+    """Resolve the MLflow run URL of a child job, best-effort.
+
+    The URL enriches the failure notification; a resolution failure must not
+    mask the job failure itself, but is logged to stay visible.
+    """
+    get_job_run_metadata = getattr(verifier, "get_job_run_metadata", None)
+    if not callable(get_job_run_metadata):
+        return None
+
+    try:
+        return (get_job_run_metadata(job_name) or {}).get("run_url")
+    except Exception:
+        logger.warning(
+            "Could not resolve the MLflow run of the failed child job %s",
+            job_name,
+            exc_info=True,
+        )
+        return None
 
 
 @requires(
     cluster="nightly.fjob.cluster",
     pipeline="nightly.fjob.pipeline",
     owner="nightly.fjob.owner",
+    capture_pod_logs="nightly.fjob.capture_pod_logs",
 )
 def _create_fournos_job(
     project: str, image: ResolvedImage, verifier_cfg: dict, verifier, _cfg
 ) -> dict[str, str] | None:
     """Create a FournosJob for the full test run using the fournos_launcher toolbox."""
-    from projects.fournos_launcher.toolbox.submit_and_wait.main import run as submit_and_wait
+    from projects.fournos_launcher.toolbox.submit_and_wait.main import (
+        FournosJobFailureError,
+    )
+    from projects.fournos_launcher.toolbox.submit_and_wait.main import (
+        run as submit_and_wait,
+    )
 
     namespace = os.environ.get("FOURNOS_WORKLOAD_NAMESPACE", "fournos-workloads")
 
@@ -186,7 +294,10 @@ def _create_fournos_job(
     fjob_env = config.project.get_config("nightly.fjob.env")
     extra_fjob_env = config.project.get_config("nightly.fjob.extraEnv")
 
-    # Fournos resolves PULL_NUMBER to its latest commit before this phase.
+    # Fournos resolves PULL_NUMBER to its latest commit before this phase, so
+    # a PR-launched parent carries a PULL_PULL_SHA consistent with its
+    # PULL_NUMBER: forwarding both pins the child checkout on the same commit
+    # while keeping the PR identity.
     job_env = _get_fjob_env(fjob_env, extra_fjob_env)
 
     version = image.version
@@ -206,20 +317,38 @@ def _create_fournos_job(
         _cfg.pipeline,
     )
 
-    job_context = submit_and_wait(
-        project,
-        cluster_name=_cfg.cluster,
-        clusterless=_cfg.cluster is None,
-        args=args_list,
-        variables_overrides=overrides,
-        namespace=namespace,
-        owner=_cfg.owner,
-        display_name=f"nightly {project} {version}",
-        pipeline_name=_cfg.pipeline,
-        env=job_env,
-        exclusive=_cfg.cluster is not None,
-        wait=True,
-    )
+    try:
+        job_context = submit_and_wait(
+            project,
+            cluster_name=_cfg.cluster,
+            clusterless=_cfg.cluster is None,
+            args=args_list,
+            variables_overrides=overrides,
+            namespace=namespace,
+            owner=_cfg.owner,
+            display_name=f"nightly {project} {version}",
+            pipeline_name=_cfg.pipeline,
+            env=job_env,
+            exclusive=_cfg.cluster is not None,
+            capture_pod_logs=_cfg.capture_pod_logs,
+            wait=True,
+        )
+    except (TaskExecutionError, ExceptionGroup) as exc:
+        # submit_and_wait raises a single TaskExecutionError, or an
+        # ExceptionGroup of them when @always tasks also failed.
+        errors = exc.exceptions if isinstance(exc, ExceptionGroup) else [exc]
+        job_error = next(
+            (
+                error.__cause__
+                for error in errors
+                if isinstance(error, TaskExecutionError)
+                and isinstance(error.__cause__, FournosJobFailureError)
+            ),
+            None,
+        )
+        if job_error is None:
+            raise
+        raise _child_job_failed(verifier, job_error) from exc
 
     job_name = getattr(job_context, "final_job_name", None)
     get_job_run_metadata = getattr(verifier, "get_job_run_metadata", None)
@@ -238,6 +367,7 @@ def _create_fournos_job(
 
     if run_metadata:
         logger.info("Resolved child MLflow parent run URL for Fournos job %s", job_name)
+        run_metadata["fjob_name"] = job_name
     return run_metadata
 
 
@@ -285,8 +415,12 @@ def _create_test_metadata(
     logger.info("Wrote nightly MLflow parameters: %s", sorted(parameters))
 
 
-def run():
-    """Entrypoint for the nightly phase."""
+def run() -> str:
+    """Entrypoint for the nightly phase.
+
+    Returns the run outcome, ``"no-op"`` (no new version) or ``"success"``
+    (child job launched); error paths raise.
+    """
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
     project = config.project.get_config("project.name")
@@ -313,6 +447,11 @@ def run():
 
         try:
             child_mlflow_run_metadata = _confirm_nightly(project, image, source_name, verifier_cfg)
+        except ci_lib.CIError:
+            # Already reported with a dedicated notification file and exit
+            # category (e.g. the child job failed).
+            (env.ARTIFACT_DIR / NIGHTLY_OUTCOME_FILE).write_text("error")
+            raise
         except Exception as exc:
             logger.exception("confirm-nightly failed")
             (env.ARTIFACT_DIR / NIGHTLY_OUTCOME_FILE).write_text("error")
@@ -324,3 +463,6 @@ def run():
             raise
     finally:
         _create_test_metadata(image_version, version_parameter, child_mlflow_run_metadata)
+
+    outcome_file = env.ARTIFACT_DIR / NIGHTLY_OUTCOME_FILE
+    return outcome_file.read_text().strip() if outcome_file.exists() else "error"

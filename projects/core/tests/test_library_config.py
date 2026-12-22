@@ -7,6 +7,7 @@ import yaml
 
 import projects.core.library.config as core_config
 import projects.core.library.env as env
+from projects.core.library.ci import CIError, ExitCategory
 
 
 @pytest.fixture(autouse=True)
@@ -328,6 +329,59 @@ def _init_with_presets(tmp_path: Path, config: dict, presets: dict):
     core_config.init(orchestration_dir, apply_cluster_config=False)
 
 
+def _setup_component_presets(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    chunk_name: str,
+    chunk: dict,
+    component_presets: dict | None = None,
+    project_presets: dict | None = None,
+) -> Path:
+    """Lay out a project pulling a component's defaults, with optional presets.
+
+    The component ships `defaults.yaml` (a single `enabled: false` key) and may
+    ship `presets.yaml` next to it; the project chunk is merged on the defaults.
+    Returns the orchestration dir, for the caller to init.
+    """
+    forge_home = tmp_path / "forge"
+    _write_yaml(forge_home / "component" / "defaults.yaml", {"enabled": False})
+    if component_presets is not None:
+        _write_yaml(forge_home / "component" / "presets.yaml", component_presets)
+    monkeypatch.setattr(env, "FORGE_HOME", forge_home)
+
+    orchestration_dir = tmp_path / "orchestration"
+    _write_yaml(orchestration_dir / "config.yaml", {})
+    _write_yaml(orchestration_dir / "config.d" / f"{chunk_name}.yaml", chunk)
+    if project_presets is not None:
+        _write_yaml(
+            orchestration_dir / "presets.d" / "presets.yaml",
+            {"__multiple": True, **project_presets},
+        )
+
+    return orchestration_dir
+
+
+def _init_with_component_presets(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    chunk_name: str,
+    chunk: dict,
+    component_presets: dict | None = None,
+    project_presets: dict | None = None,
+):
+    orchestration_dir = _setup_component_presets(
+        tmp_path,
+        monkeypatch,
+        chunk_name=chunk_name,
+        chunk=chunk,
+        component_presets=component_presets,
+        project_presets=project_presets,
+    )
+    core_config.init(orchestration_dir, apply_cluster_config=False)
+
+
 def test_resolve_preset_returns_flat_overrides(tmp_path: Path) -> None:
     _init_with_presets(
         tmp_path,
@@ -343,8 +397,11 @@ def test_resolve_preset_returns_flat_overrides(tmp_path: Path) -> None:
 def test_resolve_preset_unknown_name_raises(tmp_path: Path) -> None:
     _init_with_presets(tmp_path, config={"platform": {}}, presets={})
 
-    with pytest.raises(ValueError, match="unknown_preset"):
+    with pytest.raises(CIError, match="unknown_preset") as exc_info:
         core_config.project.resolve_preset("unknown_preset")
+
+    # A missing preset is a configuration error, not an internal one
+    assert exc_info.value.category is ExitCategory.CONFIG_ERROR
 
 
 def test_resolve_preset_follows_extends_chain(tmp_path: Path) -> None:
@@ -398,3 +455,83 @@ def test_resolve_preset_matches_apply_preset_values(tmp_path: Path) -> None:
         "platform.praxis.auth_timeout": "10s",
         "test.sweep": "large",
     }
+
+
+def test_defaults_chunk_loads_component_presets(tmp_path: Path, monkeypatch) -> None:
+    """Presets shipped next to a component's defaults file land in the project registry."""
+    _init_with_component_presets(
+        tmp_path,
+        monkeypatch,
+        chunk_name="tracing",
+        chunk={"__defaults": "component/defaults.yaml"},
+        component_presets={"__multiple": True, "tracing-on": {"tracing.enabled": True}},
+    )
+
+    assert core_config.project.resolve_preset("tracing-on") == {"tracing.enabled": True}
+
+    core_config.project.apply_preset("tracing-on")
+    assert core_config.project.get_config("tracing.enabled", print=False) is True
+
+
+def test_project_presets_override_component_presets(tmp_path: Path, monkeypatch) -> None:
+    """The project's own presets.d/ wins when both define the same name."""
+    _init_with_component_presets(
+        tmp_path,
+        monkeypatch,
+        chunk_name="tracing",
+        chunk={"__defaults": "component/defaults.yaml"},
+        component_presets={"__multiple": True, "tracing-on": {"tracing.enabled": True}},
+        project_presets={"tracing-on": {"tracing.enabled": False}},
+    )
+
+    assert core_config.project.resolve_preset("tracing-on") == {"tracing.enabled": False}
+
+
+def test_include_presets_false_skips_component_presets(tmp_path: Path, monkeypatch) -> None:
+    """A chunk can decline the presets of the component its defaults come from."""
+    _init_with_component_presets(
+        tmp_path,
+        monkeypatch,
+        chunk_name="tracing",
+        chunk={"__defaults": "component/defaults.yaml", "__include_presets": False},
+        component_presets={"__multiple": True, "tracing-on": {"tracing.enabled": True}},
+    )
+
+    with pytest.raises(CIError, match="No preset found"):
+        core_config.project.resolve_preset("tracing-on")
+
+
+def test_include_presets_is_only_valid_with_defaults(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(env, "FORGE_HOME", tmp_path)
+    orchestration_dir = tmp_path / "orchestration"
+    _write_yaml(orchestration_dir / "config.yaml", {})
+    _write_yaml(orchestration_dir / "config.d" / "tracing.yaml", {"__include_presets": False})
+
+    with pytest.raises(ValueError, match="only valid in a chunk with '__defaults'"):
+        core_config.init(orchestration_dir, apply_cluster_config=False)
+
+
+def test_include_presets_must_be_a_boolean(tmp_path: Path, monkeypatch) -> None:
+    orchestration_dir = _setup_component_presets(
+        tmp_path,
+        monkeypatch,
+        chunk_name="tracing",
+        chunk={"__defaults": "component/defaults.yaml", "__include_presets": "nope"},
+    )
+
+    with pytest.raises(ValueError, match="must be a boolean"):
+        core_config.init(orchestration_dir, apply_cluster_config=False)
+
+
+def test_component_presets_file_must_declare_multiple(tmp_path: Path, monkeypatch) -> None:
+    """Without `__multiple: true`, the fixed file name would become the preset name."""
+    orchestration_dir = _setup_component_presets(
+        tmp_path,
+        monkeypatch,
+        chunk_name="tracing",
+        chunk={"__defaults": "component/defaults.yaml"},
+        component_presets={"tracing-on": {"tracing.enabled": True}},
+    )
+
+    with pytest.raises(ValueError, match="__multiple"):
+        core_config.init(orchestration_dir, apply_cluster_config=False)

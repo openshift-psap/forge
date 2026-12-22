@@ -125,6 +125,16 @@ praxis:
   # baseline (the RHCL 200ms). Can also be used as a matrix deployment_level
   # dimension (e.g. ["200ms", "2s", "5s"]).
   auth_timeout: 10s
+  # Strict post-activation gate: verify through thanos-querier that the
+  # gateway PodMonitor's envoy_server_live series are actually scraped.
+  # The check resolves the thanos-querier route and mints a prometheus-k8s
+  # token without exception retry, so a transient API server error (e.g.
+  # the 2026-12-21 nightly's ServiceUnavailable on `oc get route
+  # thanos-querier`) fails the whole maas/praxis activation on the first
+  # attempt. The nightly pipeline overrides this to false (nightly.yaml
+  # configOverrides) -- an unattended run must not die on a control-plane
+  # blip; PR-triggered runs keep the strict check.
+  verify_podmonitors: true
   # TTL (seconds) of the evaluation caches on the gateway AuthPolicy
   # (maas-gateway-auth): maas-controller ships ttl 60 on every cached rule
   # (apiKeyValidation, subscription-info) and regenerates the policy on

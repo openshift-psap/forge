@@ -42,8 +42,13 @@ def load_model_config(vault_name: str, content_name: str) -> dict:
         return yaml.safe_load(f)
 
 
-def create_llm_client(model_config: dict):
-    """Create a LangChain LLM client from vault configuration"""
+def create_llm_client(model_config: dict, max_tokens: int = None):
+    """Create a LangChain LLM client from vault configuration.
+
+    The max_tokens budget takes, in order: the explicit argument (the
+    project's `agentic_review.model.max_tokens`), the vault model config, then
+    the conservative default.
+    """
     # Check if required dependencies are available
     if not _AGENTIC_AVAILABLE:
         raise ImportError(
@@ -91,12 +96,20 @@ def create_llm_client(model_config: dict):
                 "langchain_openai package is required for agentic processing. Install with: pip install langchain_openai"
             ) from None
 
+        # The gateway accepts max_tokens up to 1048576 (max_model_len): the
+        # budget is a cost guard, not a model limit. Precedence: the explicit
+        # argument (the project's agentic_review.model.max_tokens), the vault
+        # model config, then a conservative default.
+        if max_tokens is None:
+            max_tokens = model_config.get("max_tokens", 16384)
+        logger.info(f"LLM client: max_tokens={max_tokens}")
+
         llm = ChatOpenAI(
             model=model_id,
             base_url=base_url,
             api_key=user_key,
             temperature=0.7,
-            max_tokens=4096,  # Increased for Qwen compatibility
+            max_tokens=max_tokens,
             http_client=http_client,
             # Disable streaming to match simpler request format
             streaming=False,

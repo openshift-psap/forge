@@ -91,12 +91,3 @@ caliper:
     notifications:
       enabled: true
       vault: psap-forge-notifications
-agentic_review:
-  enabled: true
-  model_key: default
-  vault_name: psap-models-corp-rh
-  vault_content: agent-models.yaml
-  failure_review:
-    enabled: true
-  config_review:
-    enabled: true

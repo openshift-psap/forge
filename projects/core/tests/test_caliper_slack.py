@@ -32,6 +32,7 @@ from projects.core.notifications.helpers import read_test_duration
 from projects.core.notifications.provider import (
     FINISH_REASON_COMPLETED,
     FINISH_REASON_COMPLETED_WITH_CENSORING,
+    FINISH_REASON_SKIPPED,
     NotificationContext,
 )
 
@@ -316,6 +317,23 @@ def test_failed_finish_reason_remains_a_failure(tmp_path: Path, fake_config):
 
     assert ":x:" in message
     assert "mcp_gateway test failed" in message
+
+
+def test_skipped_finish_reason_is_not_a_failure(tmp_path: Path, fake_config):
+    fake_config(tmp_path)
+    ctx = NotificationContext(
+        status={"success": True},
+        finish_reason=FINISH_REASON_SKIPPED,
+        project_name="ag_praxis",
+        artifact_dir=tmp_path,
+    )
+
+    message = format_caliper_slack_message(ctx)
+
+    assert ":fast_forward:" in message
+    assert "ag_praxis test skipped" in message
+    assert "test failed" not in message
+    assert CaliperSlackProvider().should_notify(ctx) is True
 
 
 def test_interesting_changes_support_nested_current_analyzer_rows():

@@ -6,6 +6,7 @@ failure analysis approach. Each query is focused on a specific aspect of
 failure investigation.
 """
 
+import logging
 import time
 import warnings
 from datetime import datetime
@@ -38,6 +39,7 @@ class FailureAnalysisQueries:
 """
         self.available_files = available_files[:10]  # Limit for prompt size
         self.requested_file_contents = {}  # Will be populated when files are read
+        self.exit_record = failure_data.get("exit_record") or {}
 
     def _smart_truncate_content(self, file_path: str, content: str, max_chars: int = 3000) -> str:
         """
@@ -142,6 +144,33 @@ IMPORTANT:
         else:
             return "balanced (60% start + 40% end)"
 
+    def _build_exit_status_section(self) -> str:
+        """Build the exit-status section for the query context, if known.
+
+        The CI framework classifies every phase exit (see
+        projects/core/library/ci.py: ExitCategory). The classification is a
+        prior for the analysis: `internal_error` means the failure was left
+        unclassified and the agent must categorize it from the evidence.
+        """
+        category = self.exit_record.get("category")
+        if not category:
+            return ""
+
+        reason = self.exit_record.get("reason") or "(no reason provided)"
+        return_code = self.exit_record.get("return_code")
+        exit_code_str = f" (exit code: `{return_code}`)" if return_code is not None else ""
+        return f"""
+## EXIT STATUS:
+The CI framework classified this failure as `{category}`{exit_code_str}: {reason}
+
+Category meanings:
+- `test_failure`: the test itself failed (assertion, benchmark result) - usually permanent
+- `infra_failure`: cluster/infrastructure issue - often transient (flake candidate)
+- `config_error`: invalid configuration - permanent until the configuration is fixed
+- `internal_error`: unclassified failure - categorize it from the evidence
+- `signal_abort`: aborted by an external signal - not a test or infrastructure defect
+"""
+
     def build_common_context(self, log_excerpt_length: int = None) -> str:
         """Build the common failure and execution log context for queries"""
         log_excerpt = self.log_content
@@ -154,7 +183,7 @@ IMPORTANT:
 {self.failure_content}
 {self.failed_tasks_section}
 ```
-
+{self._build_exit_status_section()}
 ## EXECUTION LOG:
 ```
 {log_excerpt}
@@ -445,6 +474,53 @@ IMPORTANT:
 """,
         }
 
+    def query_prognosis(self, analysis_results: dict[str, str]) -> dict[str, str]:
+        """Prognosis: will this failure reproduce if the run is repeated?"""
+
+        analysis_sections = [
+            f"- **Categorization**: {analysis_results.get('categorization', '')}",
+            f"- **Root Cause**: {analysis_results.get('root_cause', '')}",
+            f"- **Failed Step**: {analysis_results.get('failed_step', '')}",
+            f"- **Synthetic Summary**: {analysis_results.get('synthetic_summary', '')}",
+        ]
+        if analysis_results.get("detailed_file_analysis"):
+            analysis_sections.append(
+                f"- **Detailed File Analysis**: {analysis_results['detailed_file_analysis']}"
+            )
+        if analysis_results.get("synthetic_summary_final"):
+            analysis_sections.append(
+                f"- **Final Summary**: {analysis_results['synthetic_summary_final']}"
+            )
+
+        return {
+            "type": "Failure Prognosis",
+            "content": f"""
+Assess whether this FORGE test failure is permanent or a flake.
+{self._build_exit_status_section()}
+## ALL ANALYSIS RESULTS:
+
+{chr(10).join(analysis_sections)}
+
+## TASK:
+Classify the failure prognosis: will it reproduce if the same test runs again in the same conditions?
+
+- **permanent**: a deterministic defect. Example causes: code or configuration bug, assertion failure on a concrete value, missing or invalid resource.
+- **flake**: a transient condition unlikely to reproduce. Example causes: network blips, API server timeouts, node drift, pod scheduling races, intermittent infrastructure stalls.
+- **indeterminate**: the available evidence does not allow a confident call.
+
+Guidance:
+- Ground the verdict in the root cause and the detailed file analysis above, not in the failure symptom alone.
+- NEED_FILES markers in the analysis results are the analysis process requesting artifact files, NOT evidence that files are missing: when the files were found, their contents appear in the Detailed File Analysis above. Never base a verdict on the absence of analysis files.
+- A flaky test (intermittent assertion) is a flake even when the exit status is `test_failure`.
+- Do NOT force a verdict: prefer `indeterminate` over speculation.
+
+Respond in EXACTLY this format (the response is machine-parsed):
+
+VERDICT: permanent | flake | indeterminate
+JUSTIFICATION: <one or two sentences citing the evidence>
+""",
+        }
+
     def get_all_queries(self) -> list[dict[str, Any]]:
         """
         Get all queries in execution order.
@@ -505,7 +581,160 @@ IMPORTANT:
                 "description": "Final executive summary with detailed analysis",
                 "requires_files": True,
             },
+            {
+                "query_func": self.query_prognosis,
+                "dependencies": [
+                    "categorization",
+                    "root_cause",
+                    "failed_step",
+                    "synthetic_summary",
+                    "detailed_file_analysis",
+                    "synthetic_summary_final",
+                ],
+                "result_key": "prognosis",
+                "description": "Failure prognosis: permanent vs flake",
+                # Runs after the file resolution: the prognosis must see the
+                # detailed file analysis, not the first-pass NEED_FILES requests
+                "final_phase": True,
+            },
         ]
+
+
+# Query methods that take the full analysis_results dict instead of individual
+# dependency values (their dependencies are read with .get(), so keys that a
+# skipped pass left out are fine)
+_DICT_TAKING_QUERIES = [
+    "query_synthetic_summary",
+    "query_synthetic_summary_final",
+    "query_full_analysis",
+    "query_detailed_file_analysis",
+    "query_prognosis",
+]
+
+
+def _build_query_data(
+    query_def: dict[str, Any], analysis_results: dict[str, str]
+) -> dict[str, str]:
+    """Build the query payload from its definition and the results it depends on."""
+    query_func = query_def["query_func"]
+    dependencies = query_def["dependencies"]
+
+    if not dependencies:
+        return query_func()
+
+    if query_func.__name__ in _DICT_TAKING_QUERIES:
+        return query_func(analysis_results)
+
+    return query_func(*[analysis_results[dep] for dep in dependencies])
+
+
+def _strip_need_files(response_content: str) -> tuple[str, list[str]]:
+    """Split a response into its content and its NEED_FILES file requests.
+
+    The markers must not leak into the stored results: downstream prompts
+    would read them as missing-file evidence (a first-pass query may defer
+    entirely to file requests, leaving no other content). The requests are
+    replaced with an explicit, harmless note.
+    """
+    content_lines = []
+    file_requests = []
+
+    for line in response_content.split("\n"):
+        if "NEED_FILES:" not in line:
+            content_lines.append(line)
+            continue
+
+        file_request_part = line.split("NEED_FILES:", 1)[1].strip()
+        file_requests.extend(f.strip() for f in file_request_part.split(",") if f.strip())
+
+    content = "\n".join(content_lines).strip()
+    if file_requests:
+        note = f"(the analysis requested the artifact files: {', '.join(file_requests)})"
+        content = f"{content}\n\n{note}".strip() if content else note
+
+    return content, file_requests
+
+
+def _execute_query(
+    query_def: dict[str, Any],
+    llm,
+    analysis_results: dict[str, str],
+    queries_and_responses: list[dict[str, Any]],
+    verbose: bool = False,
+) -> tuple[str, list[str]]:
+    """Execute one query definition.
+
+    Stores the result under its result_key (NEED_FILES markers stripped),
+    tracks the exchange for the HTML report, and returns the response content
+    and the file requests it carried.
+
+    An empty response is retried once — a model that exhausted its token
+    budget on hidden reasoning can return nothing visible, and an empty
+    stored result silently poisons every dependent query.
+
+    The query is passed to the LLM as a plain string: langchain chat models
+    coerce it, and the module then has no langchain import — the agentic
+    dependencies are optional (see failure_review's availability guards).
+    """
+    logger = logging.getLogger(__name__)
+    logger.info(f"🤖 Executing query: {query_def['query_func'].__name__}")
+
+    if verbose:
+        print(f"\n🤖 QUERY - {query_def['query_func'].__name__.upper().replace('_', ' ')}")
+
+    query_data = _build_query_data(query_def, analysis_results)
+    query_content = query_data["content"]
+
+    # Execute query with timing and suppress SSL warnings for internal endpoints
+    start_time = time.time()
+    response_content = ""
+    for attempt in (1, 2):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", urllib3.exceptions.InsecureRequestWarning)
+            response = llm.invoke(query_content)
+        response_content = response.content.strip()
+        if response_content:
+            break
+
+        logger.error(
+            f"🤖 Empty response for '{query_def['query_func'].__name__}' (attempt {attempt})"
+        )
+    end_time = time.time()
+
+    if not response_content:
+        response_content = "(the model returned an empty response)"
+
+    content, file_requests = _strip_need_files(response_content)
+
+    # Extract token usage and other metadata from response
+    response_metadata = getattr(response, "response_metadata", {})
+    token_usage = response_metadata.get("token_usage", {})
+    prompt_tokens = token_usage.get("prompt_tokens", 0)
+    completion_tokens = token_usage.get("completion_tokens", 0)
+
+    # Store result
+    analysis_results[query_def["result_key"]] = content
+
+    # Track for HTML report with enhanced metadata
+    queries_and_responses.append(
+        {
+            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "query_type": query_data["type"],
+            "query": query_content,
+            "response": content,
+            "processing_time": end_time - start_time,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": token_usage.get("total_tokens", prompt_tokens + completion_tokens),
+            "prompt_length": len(query_content),
+            "response_length": len(content),
+        }
+    )
+
+    if verbose:
+        print(f"✅ {query_def['description']}: {content[:100]}...")
+
+    return content, file_requests
 
 
 def execute_query_sequence(
@@ -513,6 +742,15 @@ def execute_query_sequence(
 ) -> dict[str, Any]:
     """
     Execute the full sequence of failure analysis queries.
+
+    Three phases, in order:
+    1. First pass: queries that neither require files nor close the sequence.
+       Their NEED_FILES requests are collected.
+    2. Second pass: the requested files are read and the file-dependent
+       queries run with their contents.
+    3. Final phase: queries flagged ``final_phase`` always run, last, so they
+       see the file resolution — the failure prognosis must not mistake the
+       first-pass NEED_FILES requests for missing files.
 
     Args:
         queries_handler: Initialized FailureAnalysisQueries instance
@@ -523,7 +761,7 @@ def execute_query_sequence(
     Returns:
         Dictionary containing all analysis results and tracking information
     """
-    from langchain_core.messages import HumanMessage
+    logger = logging.getLogger(__name__)
 
     analysis_results = {}
     queries_and_responses = []
@@ -531,115 +769,24 @@ def execute_query_sequence(
 
     query_sequence = queries_handler.get_all_queries()
 
-    # First pass: execute queries that don't require files
-    for i, query_def in enumerate(query_sequence, 1):
-        # Skip file-dependent queries in first pass
-        if query_def.get("requires_files"):
-            continue
+    def _run(query_defs, collect_file_requests=False):
+        for query_def in query_defs:
+            _content, file_requests = _execute_query(
+                query_def, llm, analysis_results, queries_and_responses, verbose
+            )
+            if collect_file_requests:
+                requested_files.extend(file_requests)
 
-        query_func = query_def["query_func"]
-        dependencies = query_def["dependencies"]
-        result_key = query_def["result_key"]
-        description = query_def["description"]
-
-        if verbose:
-            print(f"\n🤖 QUERY {i} - {query_def['query_func'].__name__.upper().replace('_', ' ')}")
-
-        # Build query with dependencies
-        if dependencies:
-            # Check if this is a method that expects the full analysis_results dict
-            if query_func.__name__ in [
-                "query_synthetic_summary",
-                "query_synthetic_summary_final",
-                "query_full_analysis",
-                "query_detailed_file_analysis",
-            ]:
-                # Pass the full analysis_results dict
-                query_data = query_func(analysis_results)
-            else:
-                # Pass individual dependency values as separate arguments
-                dep_args = [analysis_results[dep] for dep in dependencies]
-                query_data = query_func(*dep_args)
-        else:
-            # No dependencies, call without arguments
-            query_data = query_func()
-
-        query_type = query_data["type"]
-        query_content = query_data["content"]
-
-        # Execute query with timing and suppress SSL warnings for internal endpoints
-        start_time = time.time()
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", urllib3.exceptions.InsecureRequestWarning)
-            response = llm.invoke([HumanMessage(content=query_content)])
-        end_time = time.time()
-
-        response_content = response.content.strip()
-
-        # Extract token usage and other metadata from response
-        response_metadata = getattr(response, "response_metadata", {})
-        token_usage = response_metadata.get("token_usage", {})
-
-        processing_time = end_time - start_time
-        prompt_tokens = token_usage.get("prompt_tokens", 0)
-        completion_tokens = token_usage.get("completion_tokens", 0)
-        total_tokens = token_usage.get("total_tokens", prompt_tokens + completion_tokens)
-
-        # Store result
-        analysis_results[result_key] = response_content
-
-        # Check for file requests
-        if "NEED_FILES:" in response_content:
-            lines = response_content.split("\n")
-            for line in lines:
-                if "NEED_FILES:" in line:
-                    file_request_part = line.split("NEED_FILES:", 1)[1].strip()
-                    files = [f.strip() for f in file_request_part.split(",") if f.strip()]
-                    requested_files.extend(files)
-
-        # Track for HTML report with enhanced metadata
-        queries_and_responses.append(
-            {
-                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                "query_type": query_type,
-                "query": query_content,
-                "response": response_content,
-                "processing_time": processing_time,
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": total_tokens,
-                "prompt_length": len(query_content),
-                "response_length": len(response_content),
-            }
-        )
-
-        if verbose:
-            print(f"✅ {description}: {response_content[:100]}...")
-
-    # Second pass: if files were requested, read them and run file-dependent queries
-    import logging
-
-    logger = logging.getLogger(__name__)
-
-    logger.info(f"🔍 First pass complete. Requested files found: {requested_files}")
-    logger.info(
-        f"🔍 Second pass check: requested_files={len(requested_files)}, file_reader_callback={file_reader_callback is not None}"
+    # First pass
+    _run(
+        [q for q in query_sequence if not q.get("requires_files") and not q.get("final_phase")],
+        collect_file_requests=True,
     )
 
-    if requested_files and file_reader_callback:
-        logger.info("✅ Both conditions met - entering second pass")
-    else:
-        logger.warning(
-            f"❌ Second pass skipped - requested_files: {bool(requested_files)}, file_reader_callback: {file_reader_callback is not None}"
-        )
-        return {
-            "analysis_results": analysis_results,
-            "queries_and_responses": queries_and_responses,
-            "query_count": len(queries_and_responses),
-            "files_requested": requested_files,
-        }
+    logger.info(f"🔍 First pass complete. Requested files found: {requested_files}")
 
-    if True:  # Always execute this block if we get here
+    # Second pass: read the requested files and run the file-dependent queries
+    if requested_files and file_reader_callback:
         # Remove duplicates while preserving order
         unique_files = list(dict.fromkeys(requested_files))
 
@@ -677,101 +824,15 @@ def execute_query_sequence(
                 f"\n📋 Files processed: {len(successful_files)} success, {len(failed_files)} failed"
             )
 
-        # Now run the file-dependent queries
-        logger.info(
-            f"🔄 Starting second pass: checking {len(query_sequence)} queries for requires_files=True"
+        _run([q for q in query_sequence if q.get("requires_files") and not q.get("final_phase")])
+    else:
+        logger.warning(
+            f"❌ No file-dependent pass - requested_files: {bool(requested_files)}, "
+            f"file_reader_callback: {file_reader_callback is not None}"
         )
 
-        file_queries_found = 0
-        for _i, query_def in enumerate(query_sequence, 1):
-            if query_def.get("requires_files"):
-                file_queries_found += 1
-                logger.info(f"🔍 Found file-dependent query: {query_def['query_func'].__name__}")
-
-        logger.info(f"🔄 Found {file_queries_found} file-dependent queries to execute")
-
-        for i, query_def in enumerate(query_sequence, 1):
-            if not query_def.get("requires_files"):
-                continue
-
-            logger.info(f"🤖 Executing file-dependent query: {query_def['query_func'].__name__}")
-
-            query_func = query_def["query_func"]
-            dependencies = query_def["dependencies"]
-            result_key = query_def["result_key"]
-            description = query_def["description"]
-
-            if verbose:
-                print(
-                    f"\n🤖 FILE QUERY {i} - {query_def['query_func'].__name__.upper().replace('_', ' ')}"
-                )
-
-            # Log when running detailed file analysis
-            if query_func.__name__ == "query_detailed_file_analysis":
-                import logging
-
-                logger = logging.getLogger(__name__)
-                available_files = getattr(queries_handler, "requested_file_contents", {})
-                if available_files:
-                    successful_files = [
-                        f
-                        for f, content in available_files.items()
-                        if not content.startswith(("FILE NOT FOUND", "ERROR READING"))
-                    ]
-                    logger.info(
-                        f"🔍 Running detailed analysis with {len(successful_files)} files included in context"
-                    )
-                else:
-                    logger.info("🔍 Running detailed analysis with no additional files (logs only)")
-
-            # Build query with dependencies
-            if dependencies:
-                query_data = query_func(analysis_results)
-            else:
-                query_data = query_func()
-
-            query_type = query_data["type"]
-            query_content = query_data["content"]
-
-            # Execute query with timing
-            start_time = time.time()
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", urllib3.exceptions.InsecureRequestWarning)
-                response = llm.invoke([HumanMessage(content=query_content)])
-            end_time = time.time()
-
-            response_content = response.content.strip()
-
-            # Extract metadata
-            response_metadata = getattr(response, "response_metadata", {})
-            token_usage = response_metadata.get("token_usage", {})
-
-            processing_time = end_time - start_time
-            prompt_tokens = token_usage.get("prompt_tokens", 0)
-            completion_tokens = token_usage.get("completion_tokens", 0)
-            total_tokens = token_usage.get("total_tokens", prompt_tokens + completion_tokens)
-
-            # Store result
-            analysis_results[result_key] = response_content
-
-            # Track for HTML report
-            queries_and_responses.append(
-                {
-                    "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    "query_type": query_type,
-                    "query": query_content,
-                    "response": response_content,
-                    "processing_time": processing_time,
-                    "prompt_tokens": prompt_tokens,
-                    "completion_tokens": completion_tokens,
-                    "total_tokens": total_tokens,
-                    "prompt_length": len(query_content),
-                    "response_length": len(response_content),
-                }
-            )
-
-            if verbose:
-                print(f"✅ {description}: {response_content[:100]}...")
+    # Final phase: always runs, after the file resolution
+    _run([q for q in query_sequence if q.get("final_phase")])
 
     return {
         "analysis_results": analysis_results,
