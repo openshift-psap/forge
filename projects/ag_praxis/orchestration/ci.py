@@ -10,9 +10,8 @@ import types
 from datetime import datetime
 
 import click
-import prepare_phase
-import test_phase
 
+from projects.ag_praxis.orchestration import prepare_phase, test_phase
 from projects.caliper.orchestration.export import ensure_mlflow_destination_marker
 from projects.core.agentic_review.config_review import trigger_config_review_for_ci
 from projects.core.agentic_review.failure_review import agent_review_on_failure
