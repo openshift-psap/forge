@@ -597,3 +597,35 @@ def test_scalar_two_sided_checks(settings, before, after, expected):
     config = AnalysisConfig(regression_config={"SCALAR_RELATIVE_CHANGE": settings})
     result = _run_regression_test(kpi(after), test, [(kpi(before), test)], config)
     assert result.verdict == expected
+
+
+@pytest.mark.parametrize(
+    "detector,detail,reference",
+    [
+        ("mean", "baseline_mean", 52),
+        ("median", "baseline_median", 52),
+        ("geometric_mean", "baseline_geometric_mean", 20),
+    ],
+)
+def test_explicit_scalar_detector(detector, detail, reference):
+    test = HierarchicalTestEntry(run_id="cell")
+    current = HierarchicalKpi(kpi_id="latency", value=26, higher_is_better=False)
+    history = [(HierarchicalKpi(kpi_id="latency", value=value), test) for value in (4, 100)]
+    config = AnalysisConfig(
+        regression_config={"SCALAR_RELATIVE_CHANGE": {"detector": detector, "directional": True}}
+    )
+    result = _run_regression_test(current, test, history, config)
+    assert result.details[detail] == reference
+    assert (result.verdict == Verdict.REGRESSION) == (detector == "geometric_mean")
+
+
+def test_geometric_mean_skips_zero():
+    test = HierarchicalTestEntry(run_id="cell")
+    current = HierarchicalKpi(kpi_id="latency", value=26)
+    history = [(HierarchicalKpi(kpi_id="latency", value=0), test)]
+    config = AnalysisConfig(
+        regression_config={"SCALAR_RELATIVE_CHANGE": {"detector": "geometric_mean"}}
+    )
+    result = _run_regression_test(current, test, history, config)
+    assert result.verdict == Verdict.SKIPPED
+    assert "positive finite values" in result.reason

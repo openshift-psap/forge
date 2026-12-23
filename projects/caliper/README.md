@@ -17,6 +17,24 @@ caliper --plugin-module my_package.caliper_plugin --artifacts-dir /path visualiz
 
 Install optional backends: `pip install -e '.[caliper]'`
 
+## Regression detectors
+
+Set `regression_config["SCALAR_RELATIVE_CHANGE"]["detector"]` in your plugin's
+`AnalysisConfig`. The available detectors are `mean`, `median`,
+`geometric_mean`, and `otava`. The default is `mean`. Geometric mean requires
+positive finite values. Curve KPIs use the area-under-curve comparison.
+
+Install `forge[otava]` or run `pip install -e '.[caliper,otava]'` from the
+Forge checkout to enable Otava. Caliper builds a separate series for each
+matching KPI and workload. Otava uses at least four finite, earlier observations
+with timezone-aware timestamps and can use multiple runs of the same build.
+`max_baseline_points` limits the number of previous observations.
+
+Otava finds the most recent significant change in the series through the run under
+analysis. Caliper applies the plugin's direction and threshold rules to the means
+of the segments on either side of that change. A detected regression can keep
+appearing while that change remains the most recent one in the historical window.
+
 ## Commands
 
 | Command | Purpose |

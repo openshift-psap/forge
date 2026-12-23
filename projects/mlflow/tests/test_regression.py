@@ -65,6 +65,9 @@ def test_replay_counters_and_postgres(tmp_path):
     assert record.metrics["pg_lock_contention_percent"] == 50
     assert record.metrics["pg_sql_ms_per_span"] == 0.5
     assert record.distinguishing_labels["collector_consumers"] == "24"
+    kpis, _ = plugin.ReplayPlugin().compute_kpis(SimpleNamespace(unified_result_records=[record]))
+    assert kpis
+    assert {kpi.timestamp for kpi in kpis} == {start.isoformat()}
 
 
 @pytest.mark.parametrize("mode", ["upstream", "midstream"])
@@ -145,3 +148,77 @@ def test_regression_matches_only_equivalent_cells(tmp_path, mode):
     html = generate_regression_html_from_file(output).read_text()
     assert "agents=128" in html and "agents=256" in html
     assert "-6 pp" in html
+
+
+def test_otava_uses_run_history_and_caliper_thresholds(tmp_path, monkeypatch):
+    pytest.importorskip("otava.analysis")
+    monkeypatch.setenv("MLFLOW_REGRESSION_DETECTOR", "otava")
+
+    def write_kpis(path, day, latency, memory, agents="128", changed=False):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "schema_version": "2",
+                    "tests": [
+                        {
+                            "run_id": "replay",
+                            "labels": {"image_id": "new" if changed else "old", "agents": agents},
+                            "metadata": {"timestamp": f"2026-01-{day:02d}T00:00:00Z"},
+                            "kpis": [
+                                {
+                                    "kpi_id": "mlflow_otlp_replay_p95_ms",
+                                    "value": latency,
+                                    "higher_is_better": False,
+                                },
+                                {
+                                    "kpi_id": "mlflow_memory_peak",
+                                    "value": memory,
+                                    "higher_is_better": False,
+                                },
+                                {
+                                    "kpi_id": "delivery_percent",
+                                    "value": 100,
+                                    "higher_is_better": True,
+                                },
+                            ],
+                        }
+                    ],
+                }
+            )
+        )
+
+    history = tmp_path / "history"
+    for day in (9, 6, 3, 1, 8, 2, 4, 7, 5):
+        noise = (day % 3 - 1) / 10
+        changed = day >= 7
+        write_kpis(
+            history / str(day) / "kpis.json",
+            day,
+            (150 if changed else 100) + noise,
+            (11 if changed else 10) + noise,
+            changed=changed,
+        )
+    write_kpis(history / "duplicate" / "kpis.json", 8, 150.1, 11.1, changed=True)
+    write_kpis(history / "other-cell" / "kpis.json", 8, 999, 999, agents="16")
+    write_kpis(history / "future" / "kpis.json", 11, 999, 999, changed=True)
+    current = tmp_path / "current.json"
+    write_kpis(current, 10, 150, 11, changed=True)
+    output = tmp_path / "report.json"
+
+    status, report = run_kpi_analysis(current, history, output, plugin.__name__)
+
+    assert status.regressions_detected
+    by_kpi = {result.kpi_id: result for result in report.results}
+    latency = by_kpi["mlflow_otlp_replay_p95_ms"]
+    assert latency.verdict == Verdict.REGRESSION
+    assert latency.baseline_count == 9
+    assert latency.details["algorithm"] == "OTAVA_CHANGE_POINT"
+    assert latency.details["change_point_timestamp"] == "2026-01-07T00:00:00+00:00"
+    assert latency.details["relative_change"] == pytest.approx(0.5, abs=0.001)
+    memory = by_kpi["mlflow_memory_peak"]
+    assert memory.verdict == Verdict.PASS
+    assert memory.details["segment_mean"] == pytest.approx(11)
+    assert by_kpi["delivery_percent"].details["change_point_detected"] is False
+    assert json.loads(output.read_text())["overall"]["regression_count"] == 1
+    assert generate_regression_html_from_file(output).is_file()

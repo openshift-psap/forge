@@ -2,6 +2,8 @@
 
 import csv
 import json
+import os
+from dataclasses import replace
 from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
@@ -106,11 +108,28 @@ analysis_config = AnalysisConfig(
         "max_baseline_points": 5,
         "SCALAR_RELATIVE_CHANGE": {
             "min_baseline_points": 1,
-            "use_median": True,
+            "detector": "median",
             "directional": True,
         },
     },
 )
+
+
+def get_analysis_config() -> AnalysisConfig:
+    """Select Otava for MLflow benchmark history when enabled on the analyzer."""
+    detector = os.environ.get("MLFLOW_REGRESSION_DETECTOR", "median")
+    regression_settings = analysis_config.regression_config
+    return replace(
+        analysis_config,
+        regression_config={
+            **regression_settings,
+            "max_baseline_points": 49 if detector == "otava" else 5,
+            "SCALAR_RELATIVE_CHANGE": {
+                **regression_settings["SCALAR_RELATIVE_CHANGE"],
+                "detector": detector,
+            },
+        },
+    )
 
 
 class ReplayPlugin(PostProcessingPlugin):
@@ -141,6 +160,9 @@ class ReplayPlugin(PostProcessingPlugin):
                 ),
             )
             labels.update(replay_labels(directory, node.artifact_paths, metrics))
+            replay_start = directory / "replay-start.txt"
+            if replay_start.exists():
+                metrics["replay_started_at"] = replay_start.read_text().strip()
             metrics["samples"] = read_samples(directory, node.artifact_paths, metrics, labels)
             missing = REGRESSION_THRESHOLDS.keys() - metrics.keys()
             if missing:
@@ -170,7 +192,7 @@ class ReplayPlugin(PostProcessingPlugin):
             KpiRecord(
                 kpi_id=k,
                 run_id=r.test_base_path,
-                timestamp=timestamp,
+                timestamp=r.metrics.get("replay_started_at", timestamp),
                 labels=r.distinguishing_labels,
                 higher_is_better=higher,
                 is_curve=False,
