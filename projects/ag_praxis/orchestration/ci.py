@@ -12,6 +12,7 @@ from datetime import datetime
 import click
 
 from projects.ag_praxis.orchestration import prepare_phase, test_phase
+from projects.ag_praxis.orchestration.slack_provider import PraxisSlackProvider
 from projects.caliper.orchestration.export import ensure_mlflow_destination_marker
 from projects.core.agentic_review.config_review import trigger_config_review_for_ci
 from projects.core.agentic_review.failure_review import agent_review_on_failure
@@ -130,6 +131,11 @@ def main(ctx, preset):
 
     init_vaults_for_phase(ctx.invoked_subcommand)
     ensure_mlflow_destination_marker()
+
+    # Read by the export-artifacts entrypoint (send_completion_notifications);
+    # inert for the other phases -- PraxisSlackProvider.should_notify decides
+    # at notification time whether a run warrants a Slack message.
+    ctx.obj.notification_provider = PraxisSlackProvider()
 
     # if ctx.invoked_subcommand != "export-artifacts":
     #    ensure_kubeconfig_works()
