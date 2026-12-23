@@ -67,7 +67,7 @@ Key sections:
 | `rhaiis.engine` | Active engine: `vllm` (default), `sglang`, or `trtllm` |
 | `rhaiis.engines.{vllm,sglang,trtllm}` | Per-engine images, port, and default args |
 | `rhaiis.engines.trtllm.trtllm_config` | TRT-LLM server config (KV cache, CUDA graphs, MoE) |
-| `rhaiis.deploy` | Deploy settings (replicas, CPU/memory, image_pull_secrets list, storage) |
+| `rhaiis.deploy` | Deploy settings (replicas, CPU/memory, image_pull_secrets list, storage, shared_memory_size) |
 | `rhaiis.s3` | S3 bucket, vault, and credentials for dashboard CSV and profiler trace uploads |
 | `rhaiis.agent_analysis` | Optional regression and improvement analysis using the PSAP agent, including its selected model |
 | `rhaiis.warmup` | Warmup benchmark settings applied before each selected workload |
@@ -282,7 +282,7 @@ Available configOverrides:
 | `rhaiis.cluster_tag` | Cluster identifier for dashboard grouping |
 | `rhaiis.deploy.image_pull_secrets` | List of image pull secret names |
 | `rhaiis.deploy.storage_pvc` | PVC name for model storage |
-| `rhaiis.deploy.replicas` | Number of predictor replicas |
+| `rhaiis.deploy.shared_memory_size` | `/dev/shm` emptyDir size for the predictor (e.g. `300Gi` for CPU KV offloading) |
 | `rhaiis.deploy.memory_request` | Memory request for predictor (e.g. `256Gi` for TRT-LLM) |
 | `rhaiis.deploy.node_selector` | Node selector for predictor pods (e.g. `{kubernetes.io/hostname: my-gpu-node}`) |
 | `rhaiis.engines.vllm.args.*` | vLLM CLI args (e.g. `tensor-parallel-size`, `gpu-memory-utilization`) |
@@ -533,6 +533,65 @@ GuideLLM ramp-up and a 75-second warmup pass before each selected workload.
 | `profile3` | 2048 | 128 | 1, 50, 100, 200, 300 | 275 | 35 | 75 |
 | `profile4` | 8000 | 1000 | 1, 25, 50, 75, 100 | 275 | 35 | 75 |
 
+## KV-cache CPU offloading
+
+vLLM can offload KV-cache blocks from GPU HBM to host DRAM via the
+`OffloadingConnector` (`TieringOffloadingSpec`), extending the effective KV
+cache with a CPU tier. The connector allocates the CPU tier as a shared mmap
+under `/dev/shm`, so the deployment needs a `/dev/shm` `emptyDir` larger than
+`cpu_bytes_to_use` plus headroom.
+
+Set `rhaiis.deploy.shared_memory_size` (e.g. `300Gi`) to create and mount this
+volume — regardless of GPU count. When unset, behavior is unchanged
+(64Gi for multi-GPU vLLM/SGLang, 128Gi for TRT-LLM, none for single-GPU
+vLLM/SGLang).
+
+The `kv-offload-cpu-{64g,256g,512g}` presets bundle the required engine args
+(`kv-transfer-config`, `kv-cache-metrics`, prefix caching). They mirror the
+BenchFlow offloading deployment profiles. A vLLM image shipping the
+`OffloadingConnector` is required (e.g. `vllm/vllm-openai >= v0.25`).
+
+Example FournosJob `configOverrides` for a 256 GiB CPU tier:
+
+```yaml
+configOverrides:
+  tests.rhaiis.model_key: nemotron3super-120b-fp8
+  tests.rhaiis.version: "vLLM-0.25.1-cpu-offload"
+  tests.rhaiis.workload_keys: ["profile1"]
+  rhaiis.engines.vllm.images.nvidia: vllm/vllm-openai:v0.25.1
+  rhaiis.engines.vllm.args.tensor-parallel-size: 2
+  rhaiis.deploy.shared_memory_size: "300Gi"
+  rhaiis.engines.vllm.args.kv-cache-metrics: true
+  rhaiis.engines.vllm.args.kv-transfer-config: '{"kv_connector":"OffloadingConnector","kv_role":"kv_both","kv_connector_extra_config":{"spec_name":"TieringOffloadingSpec","cpu_bytes_to_use":274877906944}}'
+```
+
+Or with the preset, via the project args (or PR `/preset` directives):
+
+```yaml
+executionEngine:
+  forge:
+    project: rhaiis
+    args: [nvidia, kv-offload-cpu-256g]
+```
+
+Equivalent PR comment directives:
+
+```
+/preset kv-offload-cpu-256g
+/var tests.rhaiis.model_key: nemotron3super-120b-fp8
+/var rhaiis.engines.vllm.images.nvidia: vllm/vllm-openai:v0.25.1
+```
+
+Notes:
+
+- The `/dev/shm` `emptyDir` (`medium: Memory`) counts against **node** RAM,
+  not the pod memory request. Size it against the GPU node's available memory
+  and keep it above `cpu_bytes_to_use` with headroom.
+- Prefix caching must stay enabled (`enable-prefix-caching: true`) for the
+  connector to serve offloaded blocks; the presets extend `prefix-cache-on`.
+- The offloading connector is a vLLM feature: with SGLang or TRT-LLM engines
+  these args are ignored (vLLM-only args are dropped by the arg translation).
+
 ## Presets
 
 Presets in `presets.d/presets.yaml` provide shortcuts for common configurations:
@@ -548,6 +607,8 @@ python3 -m projects.rhaiis.orchestration.cli test \
 #   deepseek-r1, deepseek-v3, gpt-oss
 # Workload presets: profile1, profile2, profile3, profile4
 # Accelerator presets: nvidia, amd
+# KV-cache offloading presets: kv-offload-cpu-64g, kv-offload-cpu-256g,
+#   kv-offload-cpu-512g
 ```
 
 Per-cluster presets (e.g. `presets.d/mehulvalidation.yaml`) set cluster-specific

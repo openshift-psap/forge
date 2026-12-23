@@ -21,6 +21,11 @@ engines:
       no-enable-log-requests: true
       no-enable-prefix-caching: true
       uvicorn-log-level: debug
+      # null placeholders: keys presets and configOverrides can set without
+      # touching the defaults. Unset values are not passed to the engine.
+      enable-prefix-caching: null
+      kv-cache-metrics: null
+      kv-transfer-config: null
   sglang:
     images:
       nvidia: lmsysorg/sglang:v0.5.11
@@ -64,6 +69,13 @@ deploy:
   node_selector: {}
   ready_timeout: 3600
   health_check_timeout: 120
+  # Size (quantity string, e.g. "300Gi") of the /dev/shm emptyDir mounted in the
+  # predictor container. Required by workloads that allocate a large shared
+  # mmap in /dev/shm, such as vLLM KV-cache CPU offloading
+  # (TieringOffloadingSpec cpu_bytes_to_use). null keeps the engine defaults
+  # (64Gi for multi-GPU vLLM/SGLang, 128Gi for TRT-LLM) and no mount for
+  # single-GPU vLLM/SGLang.
+  shared_memory_size: null
 
 env_vars: {}
 

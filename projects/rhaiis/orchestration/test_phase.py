@@ -395,6 +395,7 @@ def _run_test(
             image_pull_secrets=deploy_cfg.get("image_pull_secrets") or [],
             env_vars=env_vars,
             trtllm_config=runtime_config.get_trtllm_config() if engine == "trtllm" else None,
+            shared_memory_size=deploy_cfg.get("shared_memory_size"),
         )
         # Apply tracing instrumentation to the vLLM ServingRuntime (off by
         # default; a no-op when disabled). Unsupported engines are rejected here,

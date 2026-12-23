@@ -20,8 +20,15 @@ def build_servingruntime(
     image_pull_secrets: list[str] | None = None,
     env_vars: dict | None = None,
     trtllm_config: dict | None = None,
+    shared_memory_size: str | None = None,
 ) -> dict[str, Any]:
-    """Build a KServe ServingRuntime manifest dict."""
+    """Build a KServe ServingRuntime manifest dict.
+
+    Args:
+        shared_memory_size: Size of the /dev/shm emptyDir (e.g. "300Gi").
+            When set, the volume is created and mounted regardless of the GPU
+            count, for workloads such as vLLM KV-cache CPU offloading.
+    """
     env_vars_list = [{"name": k, "value": str(v)} for k, v in (env_vars or {}).items()]
 
     manifest: dict[str, Any] = {
@@ -57,7 +64,10 @@ def build_servingruntime(
             trtllm_config=trtllm_config,
         )
         manifest["spec"]["volumes"] = [
-            {"name": "shared-memory", "emptyDir": {"medium": "Memory", "sizeLimit": "128Gi"}},
+            {
+                "name": "shared-memory",
+                "emptyDir": {"medium": "Memory", "sizeLimit": shared_memory_size or "128Gi"},
+            },
         ]
     else:
         container = _build_vllm_sglang_container(
@@ -69,8 +79,16 @@ def build_servingruntime(
             storage_source=storage_source,
             gpu_count=gpu_count,
             env_vars_list=env_vars_list,
+            shared_memory_size=shared_memory_size,
         )
-        if gpu_count > 1:
+        if shared_memory_size is not None:
+            manifest["spec"]["volumes"] = [
+                {
+                    "name": "shared-memory",
+                    "emptyDir": {"medium": "Memory", "sizeLimit": str(shared_memory_size)},
+                },
+            ]
+        elif gpu_count > 1:
             manifest["spec"]["volumes"] = [
                 {"name": "shared-memory", "emptyDir": {"medium": "Memory", "sizeLimit": "64Gi"}},
             ]
@@ -226,6 +244,7 @@ def _build_vllm_sglang_container(
     storage_source: str,
     gpu_count: int,
     env_vars_list: list[dict],
+    shared_memory_size: str | None = None,
 ) -> dict[str, Any]:
     if engine == "sglang":
         command = ["sglang", "serve"]
@@ -241,6 +260,8 @@ def _build_vllm_sglang_container(
             args = ["--model=/mnt/models", f"--served-model-name={model_id}", "--port=8080"]
 
     for key, val in (engine_args or {}).items():
+        if val is None:
+            continue
         if isinstance(val, bool):
             if val:
                 args.append(f"--{key}")
@@ -291,7 +312,7 @@ def _build_vllm_sglang_container(
         "ports": [{"containerPort": engine_port, "protocol": "TCP"}],
     }
 
-    if gpu_count > 1:
+    if gpu_count > 1 or shared_memory_size is not None:
         container["volumeMounts"] = [{"name": "shared-memory", "mountPath": "/dev/shm"}]
 
     return container
@@ -326,6 +347,8 @@ def _build_trtllm_launch_script(
 
     for key, val in (engine_args or {}).items():
         if key == "trtllm-config":
+            continue
+        if val is None:
             continue
         if isinstance(val, bool):
             if val:
