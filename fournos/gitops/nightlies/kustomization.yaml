@@ -10,6 +10,7 @@ resources:
   - skeleton-nightly-status.yaml
   - ag-praxis-rhoai-3.7-nightly.yaml
   - llm-d-epp-nightly.yaml
+  - mlflow-upstream-nightly.yaml
 
 commonLabels:
   app.kubernetes.io/name: forge-on-fournos
