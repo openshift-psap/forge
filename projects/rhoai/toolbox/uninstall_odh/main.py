@@ -38,6 +38,91 @@ MAAS_RESOURCE_TYPES = [
     "llminferenceserviceconfig",
 ]
 
+# Operator-owned top-level CRs: deleting them makes the operator tear down its
+# operands, so they get their own graceful, bounded deletes further down. The
+# finalizer-stripping passes skip them until the operator is gone.
+UMBRELLA_RESOURCE_TYPES = [
+    "monitorings.services.platform.opendatahub.io",
+    "platforms.config.opendatahub.io",
+    "datascienceclusters.datasciencecluster.opendatahub.io",
+    "dscinitializations.dscinitialization.opendatahub.io",
+]
+
+
+def _odh_resource_types(include_umbrellas: bool) -> list[str]:
+    """List the ODH-owned resource types present on the cluster.
+
+    Discovered from the installed CRDs (anything under opendatahub.io) plus
+    the KServe serving types of the MaaS stack, so new RHOAI components are
+    cleaned up without maintaining a hardcoded list. The top-level operator
+    CRs are only included on request: they get their own graceful deletes
+    while the operator is up, and are force-deleted once it is gone.
+    """
+    result = oc("get", "crd", "-o", "name", check=False, log_stdout=True)
+    discovered = []
+    if result.returncode == 0:
+        for line in result.stdout.strip().splitlines():
+            resource = line.split("/", 1)[-1]
+            if resource.endswith("opendatahub.io"):
+                discovered.append(resource)
+
+    resource_types = list(dict.fromkeys([*MAAS_RESOURCE_TYPES, *discovered]))
+    if include_umbrellas:
+        # Included unconditionally, not only when discovered, so a failed CRD
+        # listing never silently skips the catch-all sweep below.
+        resource_types = list(dict.fromkeys([*resource_types, *UMBRELLA_RESOURCE_TYPES]))
+    else:
+        resource_types = [t for t in resource_types if t not in UMBRELLA_RESOURCE_TYPES]
+    return resource_types
+
+
+def _force_delete_stuck_resources(resource_types: list[str]) -> int:
+    """Strip the finalizers of the surviving instances, then delete them.
+
+    Anything still listed is blocked on a finalizer — usually held by a
+    controller that is already gone or about to be — and would block every
+    deletion that waits on it.
+    """
+    deleted_count = 0
+    for resource_type in resource_types:
+        result = oc(
+            "get",
+            resource_type,
+            "-A",
+            "-o",
+            'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name}{"\\n"}{end}',
+            check=False,
+            log_stdout=True,
+        )
+        if result.returncode != 0 or not result.stdout.strip():
+            continue
+
+        for entry in result.stdout.strip().splitlines():
+            ns, name = entry.split("/", 1)
+            # Cluster-scoped resources (Platform, DSC, ...) have an empty namespace.
+            namespace_args = ["-n", ns] if ns else []
+            location = f"{resource_type}/{name} in {ns}" if ns else f"{resource_type}/{name}"
+            best_effort_oc(
+                "patch",
+                resource_type,
+                name,
+                *namespace_args,
+                "--type=merge",
+                '-p={"metadata":{"finalizers":null}}',
+                description=f"Remove finalizers from {location}",
+            )
+            best_effort_oc(
+                "delete",
+                resource_type,
+                name,
+                *namespace_args,
+                "--ignore-not-found",
+                description=f"Delete {location}",
+            )
+            deleted_count += 1
+
+    return deleted_count
+
 
 @task
 def delete_maas_resources(args, ctx):
@@ -51,6 +136,40 @@ def delete_maas_resources(args, ctx):
             description=f"Delete all {resource_type}",
         )
     return f"Deleted MaaS/KServe resources: {', '.join(MAAS_RESOURCE_TYPES)}"
+
+
+@task
+def delete_component_resources(args, ctx):
+    """Delete all ODH component resources, cluster-wide.
+
+    Runs before the Platform-level deletions: the Platform/DataScienceCluster
+    finalizers wait on the resources they own, so a component stuck on a
+    finalizer blocks them forever. Fire-and-forget; the force-delete pass
+    right after removes whatever does not go away on its own.
+    """
+    for resource_type in _odh_resource_types(include_umbrellas=False):
+        best_effort_oc(
+            "delete",
+            resource_type,
+            "--all",
+            "-A",
+            "--wait=false",
+            description=f"Delete all {resource_type}",
+        )
+    return "Requested deletion of all ODH component resources"
+
+
+@task
+def force_delete_component_resources(args, ctx):
+    """Remove finalizers from component CRs that survived deletion, then delete them.
+
+    Runs before the Platform-level deletions so those finalizers have nothing
+    left to wait on.
+    """
+    deleted_count = _force_delete_stuck_resources(_odh_resource_types(include_umbrellas=False))
+    if not deleted_count:
+        return "No stuck component resources found"
+    return f"Force-deleted {deleted_count} stuck component resources"
 
 
 @task
@@ -100,13 +219,13 @@ def delete_datasciencecluster(args, ctx):
 def delete_datascienceinitialization(args, ctx):
     best_effort_oc(
         "delete",
-        "datascienceinitialization",
+        "dscinitialization",
         "--all",
         "--wait=true",
         "--timeout=120s",
-        description="Delete all DataScienceInitializations",
+        description="Delete all DSCInitializations",
     )
-    return "Deleted DataScienceInitializations"
+    return "Deleted DSCInitializations"
 
 
 @task
@@ -205,44 +324,14 @@ def delete_odh_webhooks(args, ctx):
 
 @task
 def force_delete_stuck_resources(args, ctx):
-    """Remove finalizers and delete resources that block namespace deletion."""
-    deleted_count = 0
-    for resource_type in MAAS_RESOURCE_TYPES:
-        result = oc(
-            "get",
-            resource_type,
-            "-A",
-            "-o",
-            'jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name}{"\\n"}{end}',
-            check=False,
-            log_stdout=True,
-        )
-        if result.returncode != 0 or not result.stdout.strip():
-            continue
+    """Remove finalizers from CRs that survived deletion, then delete them.
 
-        for entry in result.stdout.strip().splitlines():
-            ns, name = entry.split("/", 1)
-            best_effort_oc(
-                "patch",
-                resource_type,
-                name,
-                "-n",
-                ns,
-                "--type=merge",
-                '-p={"metadata":{"finalizers":null}}',
-                description=f"Remove finalizers from {resource_type}/{name} in {ns}",
-            )
-            best_effort_oc(
-                "delete",
-                resource_type,
-                name,
-                "-n",
-                ns,
-                "--ignore-not-found",
-                description=f"Delete {resource_type}/{name} in {ns}",
-            )
-            deleted_count += 1
-
+    Runs after the operator removal: anything still listed here is blocked on
+    a finalizer held by a controller that is already gone, and would block the
+    namespace and CRD deletions below. Includes the Platform-level CRs whose
+    bounded deletes timed out.
+    """
+    deleted_count = _force_delete_stuck_resources(_odh_resource_types(include_umbrellas=True))
     if not deleted_count:
         return "No stuck resources found"
     return f"Force-deleted {deleted_count} stuck resources"
