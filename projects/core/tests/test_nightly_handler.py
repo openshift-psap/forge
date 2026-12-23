@@ -326,11 +326,9 @@ def test_child_pipeline_failure_reports_test_failure(monkeypatch):
     error = nightly_handler._child_job_failed(_LinkVerifier(), job_error)
 
     assert error.category == ExitCategory.TEST_FAILURE
-    assert str(error) == (
-        "The nightly child job failed "
-        "(child run: https://mlflow.example/#/experiments/17/runs/forge-ag-praxis-20261221-191919)"
-    )
+    assert str(error) == "The nightly child job `forge-ag-praxis-20261221-191919` failed."
     assert "Tasks Completed" not in str(error)
+    assert "https://" not in str(error)
 
 
 def test_child_failure_notification_links_child_run(monkeypatch):
@@ -349,10 +347,8 @@ def test_child_failure_notification_links_child_run(monkeypatch):
     assert kwargs.get("markdown")
     assert "forge-ag-praxis-20261221-191919" in message
     assert "https://mlflow.example/#/experiments/17/runs/forge-ag-praxis-20261221-191919" in message
-    # the exit reason also carries the link, so it reaches exit_status.yaml
-    assert "https://mlflow.example/#/experiments/17/runs/forge-ag-praxis-20261221-191919" in str(
-        error
-    )
+    # the exit reason stays short: the job name only, the link is not carried
+    assert str(error) == "The nightly child job `forge-ag-praxis-20261221-191919` failed."
 
 
 def test_child_failure_notification_without_run_url(monkeypatch):
