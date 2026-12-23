@@ -15,8 +15,10 @@ from pathlib import Path
 import yaml
 
 import projects.core.library.env as env
+from projects.core import sitemap
 from projects.core.library.run import SignalInterrupt
 
+from . import user_notification
 from .context import create_task_parameters
 from .control_flow import EarlyReturn
 from .log import (
@@ -159,6 +161,11 @@ def execute_tasks(function_args: dict = None):
 
         # Track if @always tasks were executed after failure for log splitting
         always_executed = False
+
+        # Initialized before the try so the finally block can tell whether the
+        # command failed even when the failure predates the task loop
+        execution_error = None
+        always_task_exceptions = []
 
         script_manager = None
         try:
@@ -329,6 +336,22 @@ def execute_tasks(function_args: dict = None):
             # Split @always task logs to separate file after handler is closed
             if always_executed:
                 _split_always_task_logs(env.ARTIFACT_DIR)
+
+            # Write the artifact sitemap — last, so every framework file exists.
+            # Runs on success and on failure; a sitemap failure must not mask the
+            # original execution error, hence the logged-and-kept exception, but it
+            # is still surfaced as a user notification.
+            try:
+                sitemap.flush(
+                    env.ARTIFACT_DIR, task_failed=bool(execution_error or always_task_exceptions)
+                )
+            except Exception:
+                logger.exception("Failed to write the artifact sitemap")
+                user_notification.error(
+                    "sitemap-flush-failed",
+                    "Failed to write the artifact sitemap of the command — "
+                    "see the task log for details.",
+                )
 
 
 def _execute_single_task(task_info, args, shared_context, start_time=None):
