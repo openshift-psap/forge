@@ -48,6 +48,7 @@ from projects.caliper.orchestration.postprocess_outcome import (
 from projects.caliper.orchestration.step_logging import (
     cleanup_step_logging,
 )
+from projects.core.library.postprocess_outcome import PostprocessTestPhase
 
 # Import step result dataclasses
 from projects.caliper.public.postprocess_models import (
@@ -1325,7 +1326,10 @@ class CaliperPostprocessOrchestrator:
             )
             return
 
-        if self.test_outcome.phase == "FAILED" and not self.config.analyze.run_on_test_failure:
+        if (
+            self.test_outcome.phase == PostprocessTestPhase.FAILED
+            and not self.config.analyze.run_on_test_failure
+        ):
             self._add_step(
                 "analyse_kpis",
                 KpiAnalysisStepResult(
