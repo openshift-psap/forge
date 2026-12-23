@@ -19,8 +19,14 @@ from click.testing import CliRunner
 from projects.ag_praxis.orchestration import ci as praxis
 from projects.core.ci_entrypoint import fournos_resolve
 from projects.ibmcloud_cluster.orchestration import ci as ibmcloud
+from projects.ibmcloud_cluster.toolbox.public import ClusterConfig
 
 WORKFLOWS = Path(__file__).resolve().parents[3] / "fournos/gitops/base/workflows"
+ORCHESTRATION_D = Path(praxis.__file__).parent
+CONFIG_D = ORCHESTRATION_D / "config.d"
+CORE_NIGHTLY_BASE_CONFIG = (
+    Path(praxis.__file__).parents[3] / "projects/core/nightly/base_config.yaml"
+)
 PIPELINE_STEPS = [
     "ibmcloud-create",
     "prepare",
@@ -29,6 +35,20 @@ PIPELINE_STEPS = [
     "ibmcloud-destroy",
     "export-artifacts",
 ]
+
+
+def _nightly_chunk() -> dict:
+    chunk = yaml.safe_load((CONFIG_D / "nightly.yaml").read_text())
+    return {key: value for key, value in chunk.items() if not key.startswith("__")}
+
+
+def _project_presets() -> dict:
+    presets = {}
+    for preset_file in sorted((ORCHESTRATION_D / "presets.d").glob("*.yaml")):
+        for key, value in yaml.safe_load(preset_file.read_text()).items():
+            if not key.startswith("__"):
+                presets[key] = value
+    return presets
 
 
 def test_ci_registers_the_shared_ibmcloud_commands():
@@ -110,3 +130,102 @@ def test_lifecycle_phase_skips_project_vault_init(tmp_path, monkeypatch):
     mlflow_marker.assert_not_called()
     praxis.init.assert_called_once()
     ibmcloud.create_cluster.assert_called_once_with()
+
+
+def test_nightly_default_child_targets_the_persistent_cluster():
+    """Without a variant preset, the child targets the cluster pinned in the chunk.
+
+    The pipeline is absent from the chunk: it inherits the default from the
+    core nightly base config, and no ephemeral-cluster preset rides in the
+    child args.
+    """
+    chunk = _nightly_chunk()
+    fjob = chunk["fjob"]
+
+    assert fjob["cluster"]  # a pinned cluster: the child is not clusterless
+    assert "pipeline" not in fjob
+    assert "kpouget-llmd-shape" not in chunk["forge"]["args"]
+
+
+def test_nightly_target_presets():
+    """The two target presets select the child job's cluster and pipeline.
+
+    The relations are checked against their single sources: the default
+    target comes from the nightly chunk (config.d/nightly.yaml) and the
+    base pipeline from the core nightly base config, so the presets cannot
+    drift from them.
+    """
+    presets = _project_presets()
+    chunk = _nightly_chunk()
+    base_config = yaml.safe_load(CORE_NIGHTLY_BASE_CONFIG.read_text())
+
+    # `nightly-llmd` restates the default target: the chunk's cluster and
+    # the base config's pipeline.
+    llmd = presets["nightly-llmd"]
+    assert llmd["nightly.fjob.cluster"] == chunk["fjob"]["cluster"]
+    assert llmd["nightly.fjob.pipeline"] == base_config["fjob"]["pipeline"]
+
+    # `nightly-ibmcloud` switches to a clusterless cloud-cluster child job;
+    # cluster: null makes the nightly handler submit it clusterless, which
+    # the pipeline's validate_spec requires, and the resolver then requests
+    # the ibmcloud-ipi vault (see
+    # test_resolver_adds_ibm_vault_only_for_provisioned_pipeline).
+    ibm = presets["nightly-ibmcloud"]
+    assert ibm["nightly.fjob.cluster"] is None
+    assert ibm["nightly.fjob.pipeline"] == ibmcloud.PIPELINE
+    # the child args are the default args plus the ephemeral-cluster profile
+    assert ibm["nightly.forge.args"] == [*chunk["forge"]["args"], "kpouget-llmd-shape"]
+
+
+def test_nightly_ibmcloud_preset_switches_the_child_target(tmp_path, monkeypatch):
+    """End-to-end through the config machinery, as the parent nightly run applies it.
+
+    write_variables_override + config.init is what a parent job does with its
+    presets; the nightly handler then reads nightly.fjob.* (its @requires)
+    and submits the child accordingly.
+    """
+    from projects.core.library import config, env
+
+    monkeypatch.setattr(config, "project", config.project)  # restored after the test
+
+    with env.TempArtifactDir(tmp_path):
+        config.write_variables_override(presets=["nightly-ibmcloud"])
+        config.init(ORCHESTRATION_D)
+
+        ibm = _project_presets()["nightly-ibmcloud"]
+        assert config.project.get_config("nightly.fjob.cluster") is None
+        assert config.project.get_config("nightly.fjob.pipeline") == ibmcloud.PIPELINE
+        assert config.project.get_config("nightly.forge.args") == ibm["nightly.forge.args"]
+
+
+def test_nightly_ibmcloud_child_settings_validate(tmp_path, monkeypatch):
+    """The provisioning settings of the nightly-ibmcloud child must validate.
+
+    Simulates the child run: its project.args are the forge.args the
+    `nightly-ibmcloud` preset passes, so the `kpouget-llmd-shape` preset
+    applies on top of the component defaults
+    (projects/ibmcloud_cluster/defaults.yaml) merged into the project's
+    config.d/ibmcloud.yaml chunk.
+
+    The shape values live only in the preset — this test does not restate
+    them. It checks the wiring delivers a complete, self-consistent
+    ClusterConfig: every provisioning value the create toolbox requires is
+    filled (the machine shape by the preset, base_domain and the release
+    payload by the component defaults), and ClusterConfig enforces the
+    region/zones consistency, the machine types, and the digest-pinned
+    payload.
+    """
+    from projects.core.library import config, env
+
+    monkeypatch.setattr(config, "project", config.project)  # restored after the test
+    child_args = _project_presets()["nightly-ibmcloud"]["nightly.forge.args"]
+
+    with env.TempArtifactDir(tmp_path):
+        config.write_variables_override(presets=child_args)
+        config.init(ORCHESTRATION_D)
+
+        # raises unless every required value is present and consistent
+        cluster = ClusterConfig.model_validate(config.project.get_config("ibmcloud"))
+
+    assert cluster.base_domain  # from the component defaults
+    assert cluster.release.image  # ditto

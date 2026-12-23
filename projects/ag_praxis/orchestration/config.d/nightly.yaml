@@ -4,9 +4,12 @@
 # The clusterless `nightly` run resolves the latest
 # quay.io/rhoai/rhoai-fbc-fragment:rhoai-3.7-nightly digest, compares it
 # against the last tested version in the `nightly-rhoai-ag-praxis` MLflow
-# experiment, and — when a new version is detected — creates a forge-full
-# child FournosJob on the forge-smoke-testing cluster running the ag_praxis
-# full pipeline against it.
+# experiment, and — when a new version is detected — creates a child
+# FournosJob running the ag_praxis full pipeline against the kpouget-llmd
+# cluster. The `nightly-ibmcloud` preset (presets.d/presets.yaml) switches
+# the child to a clusterless forge-cloud-cluster job that provisions an
+# ephemeral IBM Cloud cluster shaped like kpouget-llmd instead
+# (projects/ibmcloud_cluster).
 __defaults: projects/core/nightly/base_config.yaml
 
 source: quay
@@ -24,7 +27,15 @@ sources:
       missing_experiment_is_empty: true
 
 fjob:
-  cluster: forge-smoke-testing
+  # Default target: kpouget-llmd (16-vCPU bx3d-16x80 workers) — the auth
+  # chain holds the full nightly sweep there. forge-smoke-testing (fournos-fg)
+  # has 4-vCPU bx3d-4x20 workers and the authorino auth hop saturates from
+  # ~256 concurrent users (all-500 cliff at the 10s AUTH_SERVICE_TIMEOUT, run
+  # 41b6b3e7).
+  # The `nightly-ibmcloud` preset switches this to a clusterless
+  # forge-cloud-cluster child job that provisions an ephemeral IBM Cloud
+  # cluster with the same shape (see presets.d/presets.yaml).
+  cluster: kpouget-llmd
   owner: kpouget
 
 forge:
