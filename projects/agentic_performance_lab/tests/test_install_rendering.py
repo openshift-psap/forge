@@ -271,6 +271,11 @@ def test_install_inventory_separates_cluster_scope_and_namespaced_objects(tmp_pa
         (tmp_path / "review/values/gateway-values.yaml").read_text(encoding="utf-8")
     )
     assert gateway_values["server"]["sandboxNamespace"] == "aharush-tandem-lab01-os"
+    sandbox_image = gateway_values["sandbox"]["image"]
+    assert (
+        f"{sandbox_image['repository']}@{sandbox_image['digest']}"
+        == (PLATFORM_IMAGES["openshell_default_sandbox"])
+    )
     assert "openshell.gateway" in gateway_values["gatewayConfig"]
     assert "gateway" not in gateway_values["gatewayConfig"].get("openshell", {})
     post_renderer = Path(inventory["files"]["gateway_post_renderer"])

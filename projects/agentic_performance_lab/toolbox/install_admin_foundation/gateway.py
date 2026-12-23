@@ -100,7 +100,12 @@ def _gateway_values(
     ):
         if image_key not in platform_images:
             raise InstallRenderError(f"missing pinned platform image: {image_key}")
-        values[section] = {"image": _helm_image_values(platform_images[image_key])}
+        image = _helm_image_values(platform_images[image_key])
+        if section == "sandbox":
+            # The chart's sandboxImage helper uses repository without joining a registry field.
+            registry = image.pop("registry")
+            image["repository"] = f"{registry}/{image['repository']}"
+        values[section] = {"image": image}
 
     if auth_mode == "oidc":
         issuer = gateway_auth.get("issuer")
