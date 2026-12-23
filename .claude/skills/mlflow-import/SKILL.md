@@ -29,7 +29,7 @@ Example:
 ```bash
 ./bin/caliper artifacts import \
   --output-dir .artifacts/d66dbfdf \
-  --from-mlflow-url 'https://mlflow.apps.psap-automation.ibm.rhperfscale.org/#/experiments/493/runs/d66dbfdf62b74db0809b933e83eaa7ab/artifacts/01__test/002__test?workspace=forge-sandbox'
+  --from-mlflow-url 'https://mlflow.apps..../#/experiments/493/runs/d66dbfdf62b74db0809b933e83eaa7ab/artifacts/01__test/002__test?workspace=forge-sandbox'
 ```
 
 For large runs, raise the download timeout with `MLFLOW_HTTP_REQUEST_TIMEOUT` — this is

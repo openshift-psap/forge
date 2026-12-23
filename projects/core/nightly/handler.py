@@ -202,8 +202,9 @@ def _child_job_failed(verifier, job_error) -> ci_lib.CIError:
     from the child never producing a verdict (``infra_failure``), instead of
     the generic ``internal_error`` the uncaught error would get.
 
-    The reported error stays short — the child job failed, with a link to its
-    MLflow run when one can be resolved. The FournosJob-level details (task
+    The reported error stays short — the child job name only. The link to the
+    child MLflow run, when one can be resolved, lives in the failure
+    notification, not in the exit reason. The FournosJob-level details (task
     counts, shutdown message) stay in the task logs and FAILURE.txt through
     the exception chain; the child run itself holds the failure cause.
     """
@@ -228,15 +229,13 @@ def _child_job_failed(verifier, job_error) -> ci_lib.CIError:
             f"The child job [`{job_error.job_name}`]({run_url}) failed.",
             markdown=True,
         )
-        message = f"The nightly child job failed (child run: {run_url})"
     else:
         ci_lib.add_notification_file(
             "nightly-child-failed",
             f"The child job `{job_error.job_name}` failed.",
         )
-        message = f"The nightly child job `{job_error.job_name}` failed."
 
-    return ci_lib.CIError(message, category)
+    return ci_lib.CIError(f"The nightly child job `{job_error.job_name}` failed.", category)
 
 
 def _child_run_url(verifier, job_name: str) -> str | None:
