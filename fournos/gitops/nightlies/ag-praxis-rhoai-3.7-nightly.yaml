@@ -21,6 +21,9 @@ metadata:
   name: ag-praxis-rhoai-3.7-nightly
 spec:
   schedule: "0 0 * * *" # every day at 00:00 UTC (01:00 CET)
+  # TTL of the child FournosJobs spawned on every cron tick — the recurring
+  # template itself is never garbage-collected by it.
+  ttl: "12h"
   owner: kpouget
   displayName: ag_praxis nightly on RHOAI 3.7
   clusterless: true
