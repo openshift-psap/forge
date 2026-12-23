@@ -142,16 +142,15 @@ profiles:
   # Prefix caching is enabled by default in deployments.defaults.vllm_extra.args
   # and is required for the offloading connector to be effective.
   #
-  # The offloading connector ships in vLLM >= v0.25; the pinned serving image
-  # guarantees a known-good baseline (override per job with
-  # deployments.defaults.serving_image).
+  # The offloading connector ships in vLLM >= v0.25; the deployment-kv-offload-cpu-*
+  # presets set deployments.defaults.serving_image to a known-good baseline, which
+  # job configOverrides and profile-level serving_image entries can override.
   #
   # GPU topology comes from the model preset (runtime.model_topology) so the
   # same profile serves every model.
   kv-offload-cpu-64g:
     scheduler_manifest: {} # llm-d scheduler: intelligent routing
     topology_from_model: true
-    serving_image: vllm/vllm-openai:v0.27.0
     shmem:
       size: 200Gi
     resources:
@@ -170,7 +169,6 @@ profiles:
   kv-offload-cpu-256g:
     scheduler_manifest: {} # llm-d scheduler: intelligent routing
     topology_from_model: true
-    serving_image: vllm/vllm-openai:v0.27.0
     shmem:
       size: 300Gi
     resources:
@@ -189,7 +187,6 @@ profiles:
   kv-offload-cpu-512g:
     scheduler_manifest: {} # llm-d scheduler: intelligent routing
     topology_from_model: true
-    serving_image: vllm/vllm-openai:v0.27.0
     shmem:
       size: 600Gi
     resources:

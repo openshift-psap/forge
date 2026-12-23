@@ -11,12 +11,19 @@ deployment-distributed-default:
 
 deployment-kv-offload-cpu-64g:
   runtime.deployment_profile: kv-offload-cpu-64g
+  # Known-good baseline image shipping the OffloadingConnector (vLLM >= v0.25).
+  # Job configOverrides can override this via deployments.defaults.serving_image
+  # (overrides are applied after presets), and profiles via a profile-level
+  # serving_image entry.
+  deployments.defaults.serving_image: vllm/vllm-openai:v0.27.0
 
 deployment-kv-offload-cpu-256g:
   runtime.deployment_profile: kv-offload-cpu-256g
+  deployments.defaults.serving_image: vllm/vllm-openai:v0.27.0
 
 deployment-kv-offload-cpu-512g:
   runtime.deployment_profile: kv-offload-cpu-512g
+  deployments.defaults.serving_image: vllm/vllm-openai:v0.27.0
 
 smoke-base:
   runtime.model_name: Qwen/Qwen3-0.6B

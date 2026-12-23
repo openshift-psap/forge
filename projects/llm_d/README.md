@@ -101,8 +101,11 @@ Each profile is an intelligent-routing deployment (llm-d scheduler) that:
 - passes `--kv-cache-metrics` and
   `--kv-transfer-config={"kv_connector":"OffloadingConnector","kv_role":"kv_both",...}`
   via `VLLM_ADDITIONAL_ARGS` (rendered from the profile's `vllm_extra.kv_transfer_config`)
-- pins `serving_image: vllm/vllm-openai:v0.27.0` — the connector ships in vLLM >= v0.25;
-  override with `deployments.defaults.serving_image` or a profile-level `serving_image`
+- defaults `deployments.defaults.serving_image` to `vllm/vllm-openai:v0.27.0` via the
+  `deployment-kv-offload-cpu-*` presets — the connector ships in vLLM >= v0.25; job
+  `configOverrides` on `deployments.defaults.serving_image` win over the preset value
+  (overrides are applied after presets), and a profile-level `serving_image` entry wins
+  over both. Selecting a profile directly (without its preset) sets no image at all.
 - keeps prefix caching enabled (the `deployments.defaults` default) — required for the
   connector to serve offloaded blocks
 - takes GPU topology from the model preset (`runtime.model_topology` via
@@ -117,7 +120,9 @@ Example:
 ```
 
 The tier sizes can also be combined per job through `configOverrides` instead of the
-presets:
+presets. Without the model preset the default model cache (15 Gi) cannot hold the
+Nemotron weights, so the standalone example sets the capacity explicitly — and without
+the deployment preset it also picks the serving image itself:
 
 ```yaml
 configOverrides:
@@ -125,7 +130,9 @@ configOverrides:
   runtime.model_topology:
     replicas: 1
     tensor_parallelism: 2
+  model_cache.pvc.size: 200Gi
   runtime.deployment_profile: kv-offload-cpu-256g
+  deployments.defaults.serving_image: vllm/vllm-openai:v0.27.0
   runtime.benchmark_key: concurrent-8k-1k
 ```
 

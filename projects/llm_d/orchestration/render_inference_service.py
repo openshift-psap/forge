@@ -479,8 +479,9 @@ def _render_standard_deployment(
     )
 
     # Add shared memory volume if configured (same volume layout as the P/D
-    # path): an emptyDir backed by node memory, sized via shmem.size.
-    shmem_size = deployment_profile.get("shmem", {}).get("size")
+    # path): an emptyDir backed by node memory, sized via shmem.size. The
+    # `or {}` keeps an explicit `shmem: null` override (disabled) working.
+    shmem_size = (deployment_profile.get("shmem") or {}).get("size")
     if shmem_size:
         logger.info(f"Adding shared memory volume with size: {shmem_size}")
 

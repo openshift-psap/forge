@@ -126,6 +126,48 @@ def test_kv_offload_profile_requires_model_topology() -> None:
         runtime_config.get_deployment_profile()
 
 
+def test_job_serving_image_override_wins_over_preset_baseline() -> None:
+    """deployments.defaults.serving_image from a job override beats the preset baseline."""
+    _init_project_config()
+    core_config.project.apply_preset("nemotron3super-120b-fp8")
+    core_config.project.apply_preset("deployment-kv-offload-cpu-256g")
+    core_config.project.set_config("model_cache.enabled", False)
+    core_config.project.set_config("deployments.defaults.serving_image", "example/custom:v1")
+
+    manifest = _render_manifest()
+
+    assert _serving_container(manifest)["image"] == "example/custom:v1"
+
+
+def test_null_shmem_override_renders_no_shm_volume() -> None:
+    """An explicit `deployments.defaults.shmem: null` disables the volume without crashing."""
+    _init_project_config()
+    core_config.project.apply_preset("deployment-approximate-prefix-cache")
+    core_config.project.set_config("model_cache.enabled", False)
+    core_config.project.set_config("deployments.defaults.shmem", None)
+
+    manifest = _render_manifest()
+
+    volumes = manifest["spec"]["template"].get("volumes", [])
+    assert not any(vol.get("name") == "shm" for vol in volumes)
+
+
+def test_shmem_defaults_apply_to_profiles_without_shmem() -> None:
+    """deployments.defaults.shmem.size mounts /dev/shm on any standard profile."""
+    _init_project_config()
+    core_config.project.apply_preset("deployment-approximate-prefix-cache")
+    core_config.project.set_config("model_cache.enabled", False)
+    core_config.project.set_config("deployments.defaults.shmem", {"size": "64Gi"})
+
+    manifest = _render_manifest()
+
+    volumes = manifest["spec"]["template"]["volumes"]
+    shm_volume = next(vol for vol in volumes if vol["name"] == "shm")
+    assert shm_volume["emptyDir"] == {"medium": "Memory", "sizeLimit": "64Gi"}
+    mounts = _serving_container(manifest)["volumeMounts"]
+    assert {"name": "shm", "mountPath": "/dev/shm"} in mounts
+
+
 def test_standard_profile_without_shmem_renders_no_shm_volume() -> None:
     _init_project_config()
     core_config.project.apply_preset("deployment-approximate-prefix-cache")
