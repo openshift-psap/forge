@@ -9,6 +9,15 @@ deployment-precise-prefix-cache:
 deployment-distributed-default:
   runtime.deployment_profile: distributed-default
 
+deployment-kv-offload-cpu-64g:
+  runtime.deployment_profile: kv-offload-cpu-64g
+
+deployment-kv-offload-cpu-256g:
+  runtime.deployment_profile: kv-offload-cpu-256g
+
+deployment-kv-offload-cpu-512g:
+  runtime.deployment_profile: kv-offload-cpu-512g
+
 smoke-base:
   runtime.model_name: Qwen/Qwen3-0.6B
   runtime.smoke_request_key: default

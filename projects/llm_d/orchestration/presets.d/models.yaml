@@ -29,3 +29,11 @@ gemma-4-26b-fp8:
     enable_auto_tool_choice: true
   model_cache.pvc.size: 100Gi
   runtime.smoke_request_key: default
+
+nemotron3super-120b-fp8:
+  runtime.model_name: nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-FP8
+  runtime.model_topology:
+    replicas: 1
+    tensor_parallelism: 2
+  model_cache.pvc.size: 200Gi
+  runtime.smoke_request_key: default
