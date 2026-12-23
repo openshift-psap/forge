@@ -162,6 +162,14 @@ def test_destroy_without_installation_reports_skip(tmp_path, monkeypatch):
     )
 
 
+def _ibmcloud_settings(chunk_path: Path) -> dict:
+    """The project's `ibmcloud` section: chunk merged on the component defaults."""
+    from projects.core.library.config import _apply_chunk_defaults
+
+    merged, _ = _apply_chunk_defaults(chunk_path, yaml.safe_load(chunk_path.read_text()))
+    return merged
+
+
 def test_create_hands_off_private_kubeconfig_and_workload_uses_it(tmp_path, monkeypatch, caplog):
     credential_marker = "test-only-private-kubeconfig-content"
     public = tmp_path / "public"
@@ -179,7 +187,7 @@ def test_create_hands_off_private_kubeconfig_and_workload_uses_it(tmp_path, monk
     monkeypatch.setenv("FJOB_NAME", "mcp-gateway-ibmcloud-smoke")
     monkeypatch.setenv("KUBECONFIG", "hub")
     config_dir = Path(__file__).resolve().parents[1] / "orchestration/config.d"
-    settings = yaml.safe_load((config_dir / "ibmcloud.yaml").read_text())
+    settings = _ibmcloud_settings(config_dir / "ibmcloud.yaml")
     settings["base_domain"] = "test.example.com"
     settings["release"]["image"] = "quay.example.com/ocp/release@sha256:" + "a" * 64
     config_values = {"ibmcloud": settings, "ci_job.owner": "owner"}
