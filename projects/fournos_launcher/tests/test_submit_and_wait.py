@@ -187,3 +187,73 @@ def test_check_early_return_noop_when_wait_true():
     result = check_early_return(_args(wait=True), _ctx(final_job_name="test-job"))
     assert result
     assert not isinstance(result, EarlyReturn)
+
+
+def test_job_template_renders_optional_priority():
+    """job.yaml.j2 includes spec.priority only when args.priority is set."""
+    import jinja2
+    import yaml
+
+    from projects.fournos_launcher.toolbox.submit_and_wait import main as m
+
+    template_path = Path(m.__file__).parent / "templates" / "job.yaml.j2"
+    env = jinja2.Environment()
+    env.filters["toyaml"] = lambda v: yaml.safe_dump(v, default_flow_style=False).rstrip()
+    tmpl = env.from_string(template_path.read_text())
+
+    base_args = dict(
+        namespace="psap-automation",
+        ci_label=None,
+        annotations={},
+        ttl="24h",
+        owner="Harshith-umesh",
+        display_name="nightly job",
+        clusterless=False,
+        cluster_name="zeus",
+        exclusive=False,
+        pipeline_name="forge-full",
+        gpu_count=2,
+        gpu_type="h200",
+        project="rhaiis",
+        args=["nvidia", "vllm", "zeus", "llama-70b"],
+        variables_overrides={"tests.rhaiis.version": "vLLM-0.35.0"},
+        env={},
+    )
+    ctx = _ctx(final_job_name="rhaiis-nightly-test")
+
+    with_priority = yaml.safe_load(
+        tmpl.render(args=_args(**base_args, priority="nightly"), ctx=ctx)
+    )
+    assert with_priority["spec"]["priority"] == "nightly"
+    assert with_priority["spec"]["exclusive"] is False
+    assert with_priority["spec"]["hardware"] == {"gpuCount": 2, "gpuType": "h200"}
+
+    numeric_priority = yaml.safe_load(tmpl.render(args=_args(**base_args, priority="123"), ctx=ctx))
+    assert numeric_priority["spec"]["priority"] == "123"
+    assert isinstance(numeric_priority["spec"]["priority"], str)
+
+    without_priority = yaml.safe_load(tmpl.render(args=_args(**base_args, priority=""), ctx=ctx))
+    assert "priority" not in without_priority["spec"]
+    assert "annotations" not in without_priority["metadata"]
+
+    with_annotations = yaml.safe_load(
+        tmpl.render(
+            args=_args(
+                **{
+                    **base_args,
+                    "annotations": {
+                        "fournos.dev/cpt-run-id": "run-123",
+                        "fournos.dev/cpt-pipeline-key": "cpt-rhaiis-3.6-h200",
+                        "fournos.dev/cpt-run-metadata": '{"version_label":"vLLM-0.35.0","workloads":["profile1"]}',
+                    },
+                },
+                priority="nightly",
+            ),
+            ctx=ctx,
+        )
+    )
+    assert with_annotations["metadata"]["annotations"] == {
+        "fournos.dev/cpt-run-id": "run-123",
+        "fournos.dev/cpt-pipeline-key": "cpt-rhaiis-3.6-h200",
+        "fournos.dev/cpt-run-metadata": '{"version_label":"vLLM-0.35.0","workloads":["profile1"]}',
+    }

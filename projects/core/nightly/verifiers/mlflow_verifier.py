@@ -29,6 +29,15 @@ MAX_ATTEMPTS = 3
 RETRY_DELAY_SECONDS = 15
 
 
+def _quote_mlflow_literal(value: str) -> str:
+    """Quote a string value for MLflow's search_runs filter grammar without escaping."""
+    if "'" not in value:
+        return f"'{value}'"
+    if '"' not in value:
+        return f'"{value}"'
+    raise ValueError("MLflow required_params values cannot contain both single and double quotes")
+
+
 class CaliperMLflowVerifier(NightlyVerifier):
     """Check MLflow experiment runs for the last tested version.
 
@@ -58,6 +67,17 @@ class CaliperMLflowVerifier(NightlyVerifier):
         self.missing_experiment_is_empty = verifier_config.get("missing_experiment_is_empty", False)
         if not isinstance(self.missing_experiment_is_empty, bool):
             raise ValueError("The selected verifier's missing_experiment_is_empty must be boolean")
+        required_params = verifier_config.get("required_params") or {}
+        if not isinstance(required_params, dict) or not all(
+            isinstance(k, str) and k.strip() and "`" not in k and isinstance(v, str)
+            for k, v in required_params.items()
+        ):
+            raise ValueError(
+                "The selected verifier's required_params must be a mapping of string keys to string values"
+            )
+        for value in required_params.values():
+            _quote_mlflow_literal(value)
+        self.required_params = dict(required_params)
 
     def get_last_tested_version(self) -> str | None:
         connection = self._load_connection()
@@ -158,11 +178,20 @@ class CaliperMLflowVerifier(NightlyVerifier):
                 "Create the experiment first or check the configuration."
             )
 
-        runs = client.search_runs(
-            experiment_ids=[experiment.experiment_id],
-            order_by=["start_time DESC"],
-            max_results=1,
-        )
+        search_kwargs: dict = {
+            "experiment_ids": [experiment.experiment_id],
+            "order_by": ["start_time DESC"],
+            "max_results": 1,
+        }
+        required_params = getattr(self, "required_params", None) or {}
+        if required_params:
+            clauses = [
+                f"params.`{key}` = {_quote_mlflow_literal(value)}"
+                for key, value in required_params.items()
+            ]
+            search_kwargs["filter_string"] = " and ".join(clauses)
+
+        runs = client.search_runs(**search_kwargs)
 
         if not runs:
             logger.info("No runs found in MLflow experiment '%s'.", self.experiment)

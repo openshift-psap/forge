@@ -1,0 +1,25 @@
+# Recurring FournosJob running the RHAIIS vLLM major-release nightly check.
+#
+# Each cron tick runs the clusterless `nightly` pipeline with the
+# `nightly-status` preset: it resolves the newest major release tag (vX.Y.0)
+# of docker.io/vllm/vllm-openai, compares it against the last successful
+# nightly launch in the `rhaiis-vllm-nightly-status` MLflow experiment, and —
+# when a new major release is detected — expands `cpt-rhaiis-3.6-h200` into
+# per-model FournosJobs on `zeus` at `nightly` priority.
+apiVersion: fournos.dev/v1
+kind: FournosJob
+metadata:
+  name: rhaiis-vllm-nightly
+spec:
+  displayName: RHAIIS vLLM major-release nightly
+  owner: Harshith-umesh
+  schedule: "0 2 * * *" # Every day at 02:00 UTC.
+  ttl: "2h"
+  clusterless: true
+  exclusive: false
+  pipeline: nightly
+  executionEngine:
+    forge:
+      project: rhaiis
+      args:
+        - nightly-status

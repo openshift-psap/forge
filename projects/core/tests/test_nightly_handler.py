@@ -100,6 +100,7 @@ def test_base_config_defines_the_nightly_schema():
     assert set(base["forge"]) == {"args", "configOverrides", "version_key"}
     assert set(base["fjob"]) == {
         "cluster",
+        "priority",
         "pipeline",
         "owner",
         "env",
@@ -111,6 +112,7 @@ def test_base_config_defines_the_nightly_schema():
     for key in ("args", "configOverrides", "version_key"):
         assert base["forge"][key] is None, key
     assert base["fjob"]["cluster"] is None
+    assert base["fjob"]["priority"] is None
     assert base["fjob"]["env"] == {"PULL_PULL_SHA": None, "PULL_NUMBER": None}
     assert base["fjob"]["extraEnv"] is None
     assert base["fjob"]["capture_pod_logs"] is True, "pod log capture defaults to on"
@@ -443,3 +445,65 @@ def test_child_run_url_resolution_failure_stays_visible(monkeypatch):
     assert str(error) == "The nightly child job `job` failed."
     name, message, kwargs = notifications[-1]
     assert not kwargs.get("markdown")
+
+
+def test_confirm_nightly_delegates_to_custom_launcher(monkeypatch, tmp_path):
+    """When a source defines a launcher plugin, _confirm_nightly invokes it
+    instead of the default single-job _create_fournos_job."""
+    from projects.core.nightly.base_receiver import ResolvedImage
+
+    class _Verifier:
+        def __init__(self, cfg):
+            pass
+
+        def get_last_tested_version(self):
+            return "vLLM-0.34.0"
+
+    launched = []
+
+    class _Launcher:
+        def __init__(self, cfg):
+            self.cfg = cfg
+
+        def launch(self, *, project, image, last_version, verifier_cfg, verifier):
+            launched.append((project, image.version, last_version, self.cfg))
+            return {"test_experiment": "rhaiis-vllm-nightly"}
+
+    class_map = {
+        "fake.Verifier": _Verifier,
+        "fake.Launcher": _Launcher,
+    }
+    monkeypatch.setattr(nightly_handler, "_resolve_class", lambda path: class_map[path])
+    monkeypatch.setattr(
+        nightly_handler,
+        "_create_fournos_job",
+        lambda *a, **k: pytest.fail("_create_fournos_job must not be called when launcher is set"),
+    )
+    monkeypatch.setattr(nightly_handler.env, "ARTIFACT_DIR", tmp_path)
+    monkeypatch.setattr(nightly_handler.ci_lib, "add_notification_file", lambda *a, **k: None)
+
+    class _Cfg:
+        def get_config(self, key, *args, **kwargs):
+            assert key == "nightly.force"
+            return False
+
+    monkeypatch.setattr(nightly_handler.config, "project", _Cfg())
+
+    metadata = nightly_handler._confirm_nightly(
+        "rhaiis",
+        ResolvedImage(version="vLLM-0.35.0", overrides={}),
+        "vllm_dockerhub",
+        {"class": "fake.Verifier"},
+        {"class": "fake.Launcher", "cpt_pipeline": "cpt-rhaiis-3.6-h200"},
+    )
+
+    assert metadata == {"test_experiment": "rhaiis-vllm-nightly"}
+    assert launched == [
+        (
+            "rhaiis",
+            "vLLM-0.35.0",
+            "vLLM-0.34.0",
+            {"class": "fake.Launcher", "cpt_pipeline": "cpt-rhaiis-3.6-h200"},
+        )
+    ]
+    assert (tmp_path / "nightly_outcome.txt").read_text() == "success"

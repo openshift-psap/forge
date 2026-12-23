@@ -28,6 +28,9 @@ class RhaiisSlackProvider(SlackNotificationProvider):
     def should_notify(self, context: NotificationContext) -> bool:
         from projects.core.library import config
 
+        if context.finish_reason == "skipped":
+            return False
+
         failed = context.finish_reason in ("failed", "export failed", "aborted")
         if failed:
             return True
