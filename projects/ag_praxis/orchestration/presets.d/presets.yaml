@@ -109,9 +109,8 @@ nightly:
 # AUTH_SERVICE_TIMEOUT, run 41b6b3e7). The project defaults
 # (config.d/ibmcloud.yaml) keep the generic 3x bxf-8x32 / 3x bxf-16x64 shape.
 # base_domain and the release payload are not overridden here: the component
-# defaults (projects/ibmcloud_cluster/defaults.yaml) pin them to the
-# kpouget-llmd payload, and a FournosJob configOverride still beats them for
-# one-off runs.
+# defaults (projects/ibmcloud_cluster/defaults.yaml) provide them, and a
+# FournosJob configOverride still beats them for one-off runs.
 kpouget-llmd-shape:
   ibmcloud.region: eu-gb
   ibmcloud.zones: [eu-gb-1]

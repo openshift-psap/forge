@@ -3,8 +3,8 @@
 # under the 'ibmcloud' config key; see projects/ibmcloud_cluster/README.md.
 #
 # The generic shape (3x bxf-8x32 control plane, 3x bxf-16x64 workers), the
-# base domain, the digest-pinned OpenShift payload, and the pinned
-# openshift/release scripts revision come from the component-owned defaults
+# base domain, the OpenShift payload, and the openshift/release scripts
+# revision come from the component-owned defaults
 # (projects/ibmcloud_cluster/defaults.yaml); define here only what this
 # project overrides.
 #

@@ -212,8 +212,8 @@ def test_nightly_ibmcloud_child_settings_validate(tmp_path, monkeypatch):
     ClusterConfig: every provisioning value the create toolbox requires is
     filled (the machine shape by the preset, base_domain and the release
     payload by the component defaults), and ClusterConfig enforces the
-    region/zones consistency, the machine types, and the digest-pinned
-    payload.
+    region/zones consistency, the machine types, and the payload selection
+    (digest pin or `{version}-{arch}` tag).
     """
     from projects.core.library import config, env
 
@@ -228,4 +228,4 @@ def test_nightly_ibmcloud_child_settings_validate(tmp_path, monkeypatch):
         cluster = ClusterConfig.model_validate(config.project.get_config("ibmcloud"))
 
     assert cluster.base_domain  # from the component defaults
-    assert cluster.release.image  # ditto
+    assert cluster.ocp.pullspec()  # ditto

@@ -34,14 +34,15 @@ spec:
       args: [praxis]
       configOverrides:
         ibmcloud.base_domain: clusters.example.com
-        ibmcloud.release.image: "quay.io/openshift-release-dev/ocp-release@sha256:REPLACE_ME"
 ```
 
-Set a domain configured in IBM CIS and a digest-pinned OpenShift payload. The
-provisioning defaults (eu-gb, 3 `bxf-8x32` control-plane nodes, 3 `bxf-16x64`
-workers) are in `orchestration/config.d/ibmcloud.yaml` and can be overridden
+Set a domain configured in IBM CIS. The provisioning defaults (eu-gb, 3
+`bxf-8x32` control-plane nodes, 3 `bxf-16x64` workers, and the OpenShift
+payload) come from `projects/ibmcloud_cluster/defaults.yaml` through the
+project's `orchestration/config.d/ibmcloud.yaml` chunk and can be overridden
 through the normal `configOverrides` (`ibmcloud.region`, `ibmcloud.zones`,
-`ibmcloud.control_plane.count`, ...). The RHOAI/MaaS platform is installed
+`ibmcloud.control_plane.count`, `ibmcloud.ocp.version`, `ibmcloud.ocp.sha`,
+...). The RHOAI/MaaS platform is installed
 from scratch by the prepare phase, exactly as on a pinned cluster; a
 `cluster_ibmcloud` preset can be added later if the ephemeral clusters ever
 need cluster-specific platform settings.
