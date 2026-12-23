@@ -104,7 +104,11 @@ analysis_config = AnalysisConfig(
     regression_config={
         "kpis": REGRESSION_THRESHOLDS,
         "max_baseline_points": 5,
-        "SCALAR_RELATIVE_CHANGE": {"min_baseline_points": 1, "use_median": True},
+        "SCALAR_RELATIVE_CHANGE": {
+            "min_baseline_points": 1,
+            "use_median": True,
+            "directional": True,
+        },
     },
 )
 

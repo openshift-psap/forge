@@ -140,7 +140,7 @@ def test_no_matching_image(registry):
 def test_invalid_digest(registry, headers):
     _, head = registry
     head.return_value.headers = headers
-    with pytest.raises(ValueError, match="valid SHA-256 manifest digest"):
+    with pytest.raises(ValueError, match="valid SHA-256 digest"):
         configured_receiver("mlflow", "midstream").resolve()
 
 
@@ -160,3 +160,19 @@ def test_ghcr_retries_unsupported_head_with_get(registry):
     assert receiver.resolve().version == DIGEST
     assert get.call_args.args == head.call_args.args
     assert get.call_args.kwargs["headers"] == head.call_args.kwargs["headers"]
+
+
+def test_get_fallback_skips_missing_candidate(registry):
+    get, head = registry
+    head.return_value = response(status=405)
+    get.side_effect = [response({"token": "fixture-token"}), response(status=404)]
+    with pytest.raises(RuntimeError, match="No matching image"):
+        configured_receiver("mlflow", "midstream").resolve()
+
+
+def test_missing_token_stops_before_manifest_lookup(registry):
+    get, head = registry
+    get.return_value = response({})
+    with pytest.raises(ValueError, match="did not return a registry token"):
+        configured_receiver("mlflow", "midstream").resolve()
+    head.assert_not_called()

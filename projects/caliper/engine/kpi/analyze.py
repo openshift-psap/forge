@@ -56,6 +56,9 @@ class AnalysisConfig:
     regression_config["kpis"]: Optional allowlist mapping KPI IDs to threshold overrides.
         max_absolute_regression uses native units instead of a relative threshold.
     regression_config["max_baseline_points"]: Limit to the newest distinct versions per KPI.
+    directional: Set per algorithm to flag only unfavorable changes according to
+        higher_is_better. The default checks both directions.
+    two_sided_kpis: KPI IDs that still check both directions in directional mode.
     SCALAR_RELATIVE_CHANGE.use_median: Use the median instead of the mean.
     """
 
@@ -381,34 +384,40 @@ def _run_regression_test(
 def _score_change(
     base: RegressionTestResult, current: float, baseline: float, settings: dict, details: dict
 ) -> RegressionTestResult:
-    """Apply the same one-sided tolerance to scalar values and curve areas."""
+    """Use two-sided checks by default, with opt-in directional scoring."""
     delta = current - baseline
-    deterioration = -delta if base.higher_is_better else delta
-    direction = "decrease" if base.higher_is_better else "increase"
-    relative = delta / abs(baseline) if baseline else (0.0 if delta == 0 else None)
+    direction = "decrease" if delta < 0 else "increase"
+    directional = settings.get("directional", False)
+    two_sided = not directional or base.kpi_id in settings.get("two_sided_kpis", [])
+    deterioration = abs(delta) if two_sided else (-delta if base.higher_is_better else delta)
+    relative = delta / abs(baseline) if baseline else 0.0
+
     if "max_absolute_regression" in settings:
         threshold = abs(settings["max_absolute_regression"])
-        tolerance = threshold
+        regression = deterioration > threshold
         reason = f"{direction} of {deterioration:g} exceeds absolute threshold {threshold:g}"
         limits = {"max_absolute_regression": threshold}
     else:
         threshold = abs(settings.get("max_relative_regression", 0.1))
-        tolerance = abs(baseline) * threshold
         limits = {"max_relative_regression": threshold}
-        if relative is None:
+        # Legacy two-sided checks ignore changes from a zero baseline.
+        if not baseline:
+            regression = directional and deterioration > 0
             reason = f"{direction} from zero baseline to {current:g}"
         else:
+            # Ignore floating-point noise at the directional threshold.
+            epsilon = 1e-12 if directional else 0.0
+            regression = deterioration / abs(baseline) - threshold > epsilon
             reason = (
                 f"relative {direction} of {abs(relative):.1%} exceeds threshold {threshold:.0%}"
             )
 
-    regression = deterioration > tolerance
     base.verdict = Verdict.REGRESSION if regression else Verdict.PASS
     base.reason = reason if regression else None
     base.details = {
         **details,
         "absolute_change": delta,
-        "relative_change": round(relative, 6) if relative is not None else None,
+        "relative_change": None if directional and not baseline and delta else round(relative, 6),
         "config": limits,
     }
     return base
@@ -420,7 +429,7 @@ def _scalar_relative_change_regression(
     baseline_values_list: list[dict[str, Any]],
     regression_config: dict[str, Any],
 ) -> RegressionTestResult:
-    """Compare a scalar against the configured baseline and one-sided threshold."""
+    """Compare a scalar against the configured baseline and threshold."""
 
     relative_change_config = regression_config.get(Algorithm.SCALAR_RELATIVE_CHANGE, {})
     min_baseline_points = relative_change_config.get("min_baseline_points", 1)

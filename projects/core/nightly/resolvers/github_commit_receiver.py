@@ -5,7 +5,7 @@ from urllib.parse import quote
 
 import requests
 
-from projects.core.dsl.utils.registry import registry_session
+from projects.core.library.oci_registry import registry_session
 from projects.core.nightly.base_receiver import ImageReceiver, ResolvedImage
 
 

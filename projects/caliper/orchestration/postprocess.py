@@ -63,6 +63,7 @@ from projects.caliper.public.postprocess_models import (
     VisualizeStepResult,
 )
 from projects.core.library import env
+from projects.core.library.postprocess_outcome import PostprocessTestPhase
 
 logger = logging.getLogger(__name__)
 
@@ -1325,6 +1326,20 @@ class CaliperPostprocessOrchestrator:
             )
             return
 
+        if (
+            self.test_outcome.phase == PostprocessTestPhase.FAILED
+            and not self.config.analyze.run_on_test_failure
+        ):
+            self._add_step(
+                "analyse_kpis",
+                KpiAnalysisStepResult(
+                    status=StepStatus.SKIPPED,
+                    completed_at=time.time(),
+                    reason="test failed and analyze.run_on_test_failure is false",
+                ),
+            )
+            return
+
         if self.artifacts_to_kpis_failed:
             logger.info("Skipping 'analyse_kpis' step: artifacts_to_kpis failed")
             self._add_step(
@@ -1412,6 +1427,17 @@ class CaliperPostprocessOrchestrator:
                     status=StepStatus.DISABLED,
                     completed_at=time.time(),
                     reason="s3_export disabled",
+                ),
+            )
+            return
+
+        if self.test_outcome.phase == "FAILED" and not self.config.s3.export.run_on_test_failure:
+            self._add_step(
+                "s3_export",
+                S3StepResult(
+                    status=StepStatus.SKIPPED,
+                    completed_at=time.time(),
+                    reason="test failed and s3.export.run_on_test_failure is false",
                 ),
             )
             return

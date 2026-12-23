@@ -10,11 +10,20 @@ import requests
 from projects.core.dsl import entrypoint, execute_tasks, task
 from projects.core.dsl.log import logger
 from projects.core.dsl.utils import write_yaml
-from projects.core.dsl.utils.registry import QUAY, registry_session, validated_digest
+from projects.core.library.oci_registry import (
+    get_manifest,
+    get_pull_token,
+    platform_digests,
+    registry_get,
+    registry_session,
+    validate_sha256_digest,
+)
 
 # A session belongs to one invocation. Keep its bearer token out of DSL args,
 # task context, restart scripts and generated artifacts.
 _session: ContextVar[requests.Session] = ContextVar("quay_session")
+
+QUAY = "https://quay.io"
 
 
 @entrypoint
@@ -43,19 +52,6 @@ def _quay_session():
             _session.reset(token)
 
 
-def _get(operation: str, url: str, **kwargs) -> requests.Response:
-    # Log the original registry URL only. Redirects can contain signed URLs.
-    logger.info("Quay %s: GET %s", operation, url)
-    try:
-        response = _session.get().get(url, timeout=30, **kwargs)
-    except requests.RequestException as exc:
-        raise RuntimeError(f"Quay {operation} failed ({type(exc).__name__})") from None
-    if not response.ok:
-        raise RuntimeError(f"Quay {operation} failed (HTTP {response.status_code})")
-    logger.info("Quay %s succeeded (HTTP %d)", operation, response.status_code)
-    return response
-
-
 @task
 def write_query(args, ctx):
     """Record the resolve query; the credentials never leave their file."""
@@ -64,7 +60,7 @@ def write_query(args, ctx):
         query_file,
         {
             "query": {
-                "registry": f"https://{QUAY.host}",
+                "registry": QUAY,
                 "repository": args.repository,
                 "tag": args.tag,
                 "product_version_prefix": args.product_version_prefix,
@@ -86,29 +82,38 @@ def authenticate(args, ctx):
     if not username or not password:
         raise ValueError("Expected non-empty username and password in the catalog pull secret")
 
-    logger.info("Quay authentication: GET https://%s%s", QUAY.host, QUAY.token_path)
-    QUAY.authenticate(_session.get(), args.repository, auth=(username, password))
+    scope = f"repository:{args.repository}:pull"
+    logger.info("Using HTTP Basic authentication with service=quay.io and scope=%s", scope)
+    session = _session.get()
+    token = get_pull_token(
+        session,
+        f"{QUAY}/v2/auth",
+        service="quay.io",
+        repository=args.repository,
+        auth=(username, password),
+    )
+    session.headers["Authorization"] = f"Bearer {token}"
 
 
 @task
 def resolve_tag(args, ctx):
     """Pin the catalog tag to the top-level image or index digest."""
-    ctx.base_url = f"https://{QUAY.host}/v2/{args.repository}"
-    manifest = QUAY.manifest(_session.get(), args.repository, args.tag)
-    ctx.digest = validated_digest(manifest.headers.get("Docker-Content-Digest", ""))
-    ctx.image = QUAY.pinned_image(args.repository, ctx.digest)
+    ctx.base_url = f"{QUAY}/v2/{args.repository}"
+    manifest = get_manifest(_session.get(), ctx.base_url, args.tag, operation="tag manifest")
+    ctx.digest = validate_sha256_digest(manifest.headers.get("Docker-Content-Digest"))
+    ctx.image = f"quay.io/{args.repository}@{ctx.digest}"
     descriptor = manifest.json()
     if "manifests" not in descriptor:
-        ctx.config_digest = validated_digest(descriptor["config"]["digest"])
+        ctx.config_digest = validate_sha256_digest(descriptor["config"]["digest"])
         ctx.platform_digest = None
         return ctx.image
 
-    for item in descriptor["manifests"]:
-        platform = item.get("platform", {})
-        if platform.get("os") == "linux" and platform.get("architecture") == "amd64":
-            ctx.platform_digest = validated_digest(item["digest"])
-            return ctx.image
-    raise ValueError("The Quay catalog index has no linux/amd64 manifest")
+    try:
+        digest = next(platform_digests(descriptor, os="linux", architecture="amd64"))
+    except StopIteration:
+        raise ValueError("The Quay catalog index has no linux/amd64 manifest") from None
+    ctx.platform_digest = validate_sha256_digest(digest)
+    return ctx.image
 
 
 @task
@@ -117,14 +122,18 @@ def resolve_platform_manifest(args, ctx):
     if ctx.platform_digest is None:
         return "Single-platform image, using the tag manifest directly"
 
-    manifest = QUAY.manifest(_session.get(), args.repository, ctx.platform_digest)
-    ctx.config_digest = validated_digest(manifest.json()["config"]["digest"])
+    manifest = get_manifest(
+        _session.get(), ctx.base_url, ctx.platform_digest, operation="platform manifest"
+    )
+    ctx.config_digest = validate_sha256_digest(manifest.json()["config"]["digest"])
 
 
 @task
 def resolve_product_version(args, ctx):
     """Read the product version label or use the image creation time in UTC."""
-    image_config = _get("image configuration download", f"{ctx.base_url}/blobs/{ctx.config_digest}")
+    image_config = registry_get(
+        _session.get(), "image configuration download", f"{ctx.base_url}/blobs/{ctx.config_digest}"
+    )
     ctx.product_version = _product_version(image_config.json(), args.product_version_prefix)
     return f"Resolved catalog image {ctx.image} ({ctx.product_version})"
 

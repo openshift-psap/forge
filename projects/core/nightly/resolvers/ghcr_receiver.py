@@ -1,6 +1,6 @@
 """GitHub Container Registry nightly images."""
 
-from projects.core.dsl.utils.registry import GHCR
+from projects.core.library.oci_registry import GHCR
 from projects.core.nightly.resolvers.registry_receiver import RegistryReceiver
 
 

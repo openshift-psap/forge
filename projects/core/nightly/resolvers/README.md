@@ -33,7 +33,7 @@ repository and `repository` for the image path.
 
 The RHOAI catalog receiver keeps the authenticated toolbox tasks for reading
 product metadata. Both the toolbox and the public receivers use the registry
-helpers in `projects.core.dsl.utils.registry`.
+helpers in `projects.core.library.oci_registry`.
 
 For a source build with no registry lookup, use
 `projects.core.nightly.resolvers.github_commit_receiver.GitHubCommitReceiver`

@@ -15,6 +15,16 @@ sources:
       experiment: nightly-rhoai-simulator
       version_parameter: rhoai_catalog_digest
       missing_experiment_is_empty: true
+  ghcr:
+    receiver:
+      class: projects.llm_d.nightly_resolvers.ghcr_receiver.GHCREppReceiver
+      repository: llm-d/llm-d-router-endpoint-picker-dev
+      tag: main
+    verifier:
+      class: projects.core.nightly.verifiers.mlflow_verifier.CaliperMLflowVerifier
+      experiment: llm-d-nightly-upstream
+      version_parameter: epp_image_digest
+      missing_experiment_is_empty: true
 
 fjob:
   cluster: kpouget-llmd

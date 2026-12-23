@@ -39,6 +39,7 @@ from projects.caliper.orchestration.export_config import (
     CaliperOrchestrationExportConfig,
 )
 from projects.caliper.orchestration.mlflow_credentials import load_mlflow_connection
+from projects.caliper.orchestration.postprocess import POSTPROCESS_STATUS_FILENAME
 from projects.core.library import env
 from projects.core.library.config import requires
 from projects.core.library.export_notifications import ExportStatus
@@ -174,6 +175,20 @@ def resolve_run_names(
     return result
 
 
+def _collect_postprocess_mlflow_parameters(artifact_root: Path) -> dict[str, Any]:
+    """Read parameters supplied by completed steps in their Caliper status files."""
+    parameters = {}
+    for status_file in sorted(artifact_root.rglob(f"status_files/{POSTPROCESS_STATUS_FILENAME}")):
+        status = yaml.safe_load(status_file.read_text(encoding="utf-8"))
+        if not isinstance(status, dict):
+            continue
+        for key, value in (status.get("extra_mlflow_parameters") or {}).items():
+            if key in parameters and parameters[key] != value:
+                raise ValueError(f"Conflicting extra MLflow parameter {key!r} in {status_file}")
+            parameters[key] = value
+    return parameters
+
+
 def run_from_orchestration_config(
     caliper_cfg: dict[str, Any] | None,
     disable_censoring: bool = False,
@@ -231,6 +246,12 @@ def run_from_orchestration_config(
         mlflow_config_data = copy.deepcopy(raw_cfg)
     else:
         mlflow_config_data = load_mlflow_config_yaml(Path(raw_cfg).expanduser().resolve())
+
+    extra_parameters = _collect_postprocess_mlflow_parameters(from_path)
+    if extra_parameters:
+        mlflow_config_data = mlflow_config_data or {}
+        parameters = mlflow_config_data.get("parameters") or {}
+        mlflow_config_data["parameters"] = {**parameters, **extra_parameters}
 
     trace_export = _build_trace_export_context(export_cfg)
 

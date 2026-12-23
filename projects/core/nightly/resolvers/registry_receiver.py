@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable
 
-from projects.core.dsl.utils.registry import Registry, registry_session, validated_digest
+from projects.core.library.oci_registry import Registry, registry_session
 from projects.core.nightly.base_receiver import ImageReceiver, ResolvedImage
 
 
@@ -34,10 +34,9 @@ class RegistryReceiver(ImageReceiver):
         with registry_session() as session:
             self.registry.authenticate(session, self.repository)
             for tag in self.candidate_tags():
-                manifest = self.registry.manifest(session, self.repository, tag, head_only=True)
-                if manifest is None:
+                digest = self.registry.candidate_digest(session, self.repository, tag)
+                if digest is None:
                     continue
-                digest = validated_digest(manifest.headers.get("Docker-Content-Digest", ""))
                 return self.build_result(tag, digest)
         raise RuntimeError(
             f"No matching image published for {self.registry.host}/{self.repository}"

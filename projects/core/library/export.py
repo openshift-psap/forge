@@ -240,6 +240,7 @@ def _inject_fournos_job_tags():
 def run_caliper_orchestration_export(
     *, artifact_dir: Path, disable_censoring: bool = False, disable_file_export: bool = False
 ):
+
     # Use FJOB_NAME as fallback for mlflow run_name if not configured
     run_name = config.project.get_config(
         "caliper.export.backend.mlflow.config.run_name", None, print=False, warn=False
@@ -380,6 +381,19 @@ def caliper_export_entrypoint(
                 status.job_shutdown = JobShutdown.from_dict(shutdown_status)
                 logger.info(f"Added job shutdown status to dry run mock status: {shutdown_status}")
         else:
+            prepare_artifact_export = getattr(_ctx.obj, "prepare_artifact_export", None)
+            if not prepare_artifact_export:
+                logger.info("No prepare_artifact_export hook configured")
+            else:
+                hook_name = (
+                    f"{prepare_artifact_export.__module__}.{prepare_artifact_export.__qualname__}"
+                )
+                logger.info("Found prepare_artifact_export hook: %s", hook_name)
+                if disable_file_export:
+                    logger.info("Skipping prepare_artifact_export because file export is disabled")
+                else:
+                    logger.info("Running prepare_artifact_export for %s", artifact_dir)
+                    prepare_artifact_export(artifact_dir)
             status = run_caliper_orchestration_export(
                 artifact_dir=artifact_dir,
                 disable_censoring=disable_censoring,
