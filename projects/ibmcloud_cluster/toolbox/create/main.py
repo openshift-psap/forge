@@ -14,7 +14,7 @@ from projects.core.dsl import always, entrypoint, execute_tasks, task
 
 from .. import common
 from ..common import run_step_command, state_directory
-from ..public import ClusterConfig, validate_vault_directory
+from ..public import ClusterConfig, ocp_pullspec, validate_vault_directory
 
 SENSITIVE_ENV_NAME_PATTERN = re.compile(
     r"API[_-]?KEY|CREDENTIAL|PASSWORD|PASSWD|PRIVATE[_-]?KEY|SECRET|SSH[_-]?KEY|TOKEN", re.I
@@ -192,6 +192,7 @@ def prepare_install_environment(
     elif len(name_prefix) > 14:
         name_prefix = f"{name_prefix[:8].rstrip('-')}-{name_prefix[-5:].lstrip('-')}"
     unique_hash = uuid.uuid4().hex[:12]
+    pullspec = ocp_pullspec(settings["ocp"])
     install_env = common.release_environment_defaults(state_dir / "release")
     install_env.update(
         {
@@ -215,9 +216,9 @@ def prepare_install_environment(
             "SIZE_VARIANT": "compact" if settings["workers"]["count"] == 0 else "default",
             "ZONES_COUNT": str(len(settings["zones"])),
             "PUBLISH": "External",
-            "RELEASE_IMAGE_LATEST": settings["release"]["image"],
-            "OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE": settings["release"]["image"],
-            "CUSTOM_OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE": settings["release"]["image"],
+            "RELEASE_IMAGE_LATEST": pullspec,
+            "OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE": pullspec,
+            "CUSTOM_OPENSHIFT_INSTALL_RELEASE_IMAGE_OVERRIDE": pullspec,
             "OPENSHIFT_INSTALL_PROMTAIL_ON_BOOTSTRAP": "false",
             "OPENSHIFT_INSTALL_GATHER_BOOTSTRAP": "false",
             "KUBECONFIG": "/dev/null",

@@ -45,7 +45,8 @@ class ReleaseTests(unittest.TestCase):
             base_domain="example.com",
             resource_group="test",
         )
-        self.settings["release"]["image"] = "quay.io/test/release@sha256:" + "a" * 64
+        self.settings["ocp"]["image"] = "quay.io/test/release"
+        self.settings["ocp"]["sha"] = "a" * 64
         self.vault_dir = self.root / "vault_dir"
         self.vault_dir.mkdir()
         definition = yaml.safe_load((env.FORGE_HOME / "vaults/ibmcloud-ipi.yaml").read_text())
