@@ -18,9 +18,9 @@
 --       register_maas_model, unregister_maas_model, create_maas_token,
 --       capture_maas_praxis, capture_cluster_state (reached from orchestration)
 --     - toolbox/ deploy_praxis, teardown_praxis, add_gateway_route,
---       setup_maas_external_models, teardown_maas_external_models,
---       maas_sim_test (present but NOT reached from orchestration; modelled in
---       a separate section so they are not mistaken for test coverage)
+--       setup_maas_external_models, teardown_maas_external_models
+--       (present but NOT reached from orchestration; modelled in a separate
+--       section so they are not mistaken for test coverage)
 --   Excludes:
 --     - orchestration/poc/ (untracked scratch work)
 --     - postprocess/ (result parsing / plotting)
@@ -1324,7 +1324,7 @@ open question "Should the harness verify token metering before relying on the Ma
 open question "Should there be an oversized-body probe (>10Mi rejected; no unbounded body) and a GRPC_MAX_RECV_MSG_SIZE check? The largest synthetic payload is ~4000 prompt tokens."
 open question "Should there be a spoofed X-Gateway-Model-Name test? The unreached setup_maas_external_models and the unused httproute.yaml.j2 template route on a caller-supplied value of that header, which conflicts with the PR's stripping."
 open question "Should Prometheus capture include a praxis/ExtProc metrics group and a check that the controller's ServiceMonitor and metrics ClusterRoleBindings exist and are scraped?"
-open question "Are deploy_praxis, teardown_praxis, add_gateway_route, setup/teardown_maas_external_models and maas_sim_test (which runs an untracked-directory poc script) still meant to be part of the harness, or dead code to remove?"
+open question "Are deploy_praxis, teardown_praxis, add_gateway_route and setup/teardown_maas_external_models still meant to be part of the harness, or dead code to remove?"
 -- Resolved: platform.praxis.version and platform.praxis.replicas were removed from
 -- the project config; deploy_praxis takes praxis_version/replicas as command
 -- parameters instead. The operator-delivered praxis ExtProc image is not pinned
