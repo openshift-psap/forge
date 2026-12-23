@@ -59,15 +59,6 @@ maas:
   # infra namespace: odh -> odh-ai-gateway-infra, rhoai ->
   # redhat-ai-gateway-infra).
   infra_namespace: redhat-ai-gateway-infra
-  # Namespace of the ext_proc operator chain (ai-gateway-operator,
-  # ai-gateway-controller). enable_maas_praxis restores it on every run and
-  # scales it to zero for extproc_max_requests above the controller ceiling
-  # (the budget is then hand-patched into the rendered EnvoyFilter).
-  operator_namespace: redhat-ods-applications
-  # Namespace of the RHOAI operator (rhods-operator), the outermost reverter
-  # of that chain: it reconciles the Platform CR owning ai-gateway-operator.
-  # Joins the chain on hard-budget runs (snapshotted replicas restored).
-  rhoai_operator_namespace: redhat-ods-operator
   maas_gateway_label: maas-gateway
   llmisvc_name: sim-llm-maas
   # Token quota on the MaaSSubscription registered for the sim model. Deliberately
@@ -117,17 +108,9 @@ praxis:
   # set via the maas.opendatahub.io/experimental-extproc-max-requests annotation on
   # the MaasTenantConfig). The operator default is 8 (ai-gateway-controller PR #217
   # hardening): above 8 concurrent in-flight ext_proc calls, the gateway sheds
-  # requests with an instant empty HTTP 500 before auth. Valid annotation range
-  # 1-1024; out-of-range values silently fall back to 8. Values ABOVE 1024 take
-  # the hard path: the operator chain (rhods-operator in
-  # maas.rhoai_operator_namespace, then ai-gateway-operator and
-  # ai-gateway-controller in maas.operator_namespace) is scaled to zero after
-  # the praxis render and the budget is hand-patched into the rendered
-  # EnvoyFilter -- nothing reverts it while the chain is down, but model
-  # registration of ExternalModels and anything else the controllers own cannot
-  # run until the chain is restored (the next non-hard run restores it, at the
-  # snapshotted replica counts). The effective limits are verified against the
-  # gateway's live Envoy config after activation.
+  # requests with an instant empty HTTP 500 before auth. Valid range 1-1024;
+  # out-of-range values silently fall back to 8. The effective limits are verified
+  # against the gateway's live Envoy config after activation.
   extproc_max_requests: 1024
   # Identity-metrics toggle for the maas-gateway-auth AuthPolicy (the `metrics`
   # field of the identity response filter, hardcoded true by maas-controller's

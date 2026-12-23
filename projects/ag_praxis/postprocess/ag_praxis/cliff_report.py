@@ -327,26 +327,15 @@ def _render_k8s_state(state: PraxisK8sState) -> str:
         annotation_txt = f"invalid value {ext['annotation_invalid']!r}"
     else:
         annotation_txt = "absent → operator default (8)"
-    if ext.get("hard_override") is not None:
-        annotation_txt += " (clamped; hard override below)"
     rows.append(("ExtProc budget — annotated", annotation_txt))
-    hard_override = ext.get("hard_override")
-    if hard_override is not None:
-        rows.append(
-            (
-                "ExtProc budget — hard override",
-                f"{hard_override} (operator chain scaled down, EnvoyFilter hand-patched)",
-            )
-        )
     rows.append(("ExtProc budget — effective", _format_effective_budget(ext)))
     if ext.get("consistent") is False:
         rows.append(
             (
                 "Budget consistency",
                 "MISMATCH — the gateway did not enforce the annotated budget "
-                "(silent out-of-range fallback to the operator default, a "
-                "reverted patch, or a stale hard override). Trust the effective "
-                "value.",
+                "(silent out-of-range fallback to the operator default, or a "
+                "reverted patch). Trust the effective value.",
             )
         )
 

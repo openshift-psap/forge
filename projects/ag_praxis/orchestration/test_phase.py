@@ -529,8 +529,6 @@ def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
             tenant_namespace=maas_cfg["tenant_namespace"],
             ingress_namespace=maas_cfg["gateway"]["namespace"],
             gateway_name=maas_cfg["gateway"]["name"],
-            operator_namespace=maas_cfg["operator_namespace"],
-            rhoai_operator_namespace=maas_cfg["rhoai_operator_namespace"],
         )
         return
 
@@ -546,8 +544,6 @@ def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
             extproc_max_requests=praxis_cfg.get("extproc_max_requests"),
             auth_timeout=praxis_cfg.get("auth_timeout"),
             verify_podmonitors=praxis_cfg.get("verify_podmonitors", True),
-            operator_namespace=maas_cfg["operator_namespace"],
-            rhoai_operator_namespace=maas_cfg["rhoai_operator_namespace"],
         )
     elif ep_name == "maas/ipp":
         logger.info("Deactivating praxis for endpoint %s", ep_name)
@@ -556,8 +552,6 @@ def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
             tenant_namespace=maas_cfg["tenant_namespace"],
             ingress_namespace=maas_cfg["gateway"]["namespace"],
             gateway_name=maas_cfg["gateway"]["name"],
-            operator_namespace=maas_cfg["operator_namespace"],
-            rhoai_operator_namespace=maas_cfg["rhoai_operator_namespace"],
         )
 
 
@@ -1347,22 +1341,6 @@ def _run_cleanup(test_namespace, maas_cfg, primary_exc):
                 logger.exception("Failed to capture GW LLMInferenceService state before cleanup")
                 if primary_exc is None:
                     finalizer_exc = finalizer_exc or sys.exc_info()
-
-    # Outside the skip_finalizers gate: this restarts what a hard-budget run
-    # stopped, it does not capture anything -- leaving the controllers down
-    # must not be an opt-out side effect of skipping captures.
-    if has_maas:
-        from projects.ag_praxis.toolbox.restart_extproc_operators import (
-            main as restart_extproc_operators_command,
-        )
-
-        _safe_finalizer(
-            "restarting the ext_proc operator chain",
-            restart_extproc_operators_command.run,
-            tenant_namespace=maas_cfg["tenant_namespace"],
-            operator_namespace=maas_cfg["operator_namespace"],
-            rhoai_operator_namespace=maas_cfg["rhoai_operator_namespace"],
-        )
 
     # reuse_deployment implies skip_cleanup: the deployment was created by a
     # previous run and must outlive this one
