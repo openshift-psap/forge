@@ -365,7 +365,11 @@ def add_notification_file(
     """
     extension = ".md" if markdown else ".txt"
     try:
-        metadata_dir = get_ci_metadata_dir_location()
+        if base_ci_dir is None:
+            metadata_dir = get_ci_metadata_dir_location()
+        else:
+            metadata_dir = Path(base_ci_dir) / "000__ci_metadata"
+            metadata_dir.mkdir(parents=True, exist_ok=True)
         notifications_dir = metadata_dir / "notifications"
         notifications_dir.mkdir(parents=True, exist_ok=True)
 
