@@ -11,10 +11,14 @@ from unittest.mock import patch
 
 import yaml
 
-from projects.agentic_performance_lab.toolbox.installer import (
-    _write_post_renderer,
+from projects.agentic_performance_lab.toolbox.install_admin_foundation import gateway
+from projects.agentic_performance_lab.toolbox.install_admin_foundation.inventory import (
+    write_install_inventory,
+)
+from projects.agentic_performance_lab.toolbox.install_admin_foundation.manifests import (
+    INSTALLATION_LABEL,
+    namespace_manifest,
     prefix_agent_sandbox_manifest,
-    render_install_diff,
 )
 
 PLATFORM_IMAGES = {
@@ -109,9 +113,6 @@ def test_prefixes_agent_sandbox_controller_but_preserves_global_crd() -> None:
     assert INSTALLATION_LABEL not in crd["metadata"].get("labels", {})
 
 
-INSTALLATION_LABEL = "forge.openshift.io/installation"
-
-
 def _create_asset(path: Path, contents: str) -> Path:
     path.write_text(contents, encoding="utf-8")
     return path
@@ -169,7 +170,53 @@ def _create_gateway_chart(path: Path) -> Path:
     return path
 
 
-def test_render_install_diff_separates_cluster_scope_and_namespaced_objects(tmp_path: Path) -> None:
+def _render_install_inventory(
+    manifest: Path,
+    chart: Path,
+    output_dir: Path,
+    *,
+    apply_requested: bool = False,
+    storage_class: str | None = "local-path",
+):
+    installation_id = "aharush-tandem-lab01"
+    namespace = "aharush-tandem-lab01-os"
+    controller = prefix_agent_sandbox_manifest(
+        manifest.read_text(encoding="utf-8"),
+        installation_id=installation_id,
+        controller_namespace="aharush-tandem-lab01-controller",
+        controller_image=PLATFORM_IMAGES["agent_sandbox_controller"],
+        controller_resources=CONTROLLER_RESOURCES,
+    )
+    rendered = gateway.render_gateway(
+        chart=chart,
+        output_dir=output_dir,
+        installation_id=installation_id,
+        namespace=namespace,
+        workspace_size="2Gi",
+        storage_class=storage_class,
+        resources={
+            "requests": {"cpu": "250m", "memory": "512Mi"},
+            "limits": {"cpu": "2", "memory": "2Gi"},
+        },
+        gateway_auth={"mode": "mtls"},
+        platform_images=PLATFORM_IMAGES,
+    )
+    return write_install_inventory(
+        output_dir=output_dir,
+        installation_id=installation_id,
+        agent_sandbox_manifest=manifest,
+        gateway_chart=chart,
+        gateway=rendered,
+        documents=[
+            namespace_manifest(namespace, installation_id),
+            *controller,
+            *rendered.documents,
+        ],
+        apply_requested=apply_requested,
+    )
+
+
+def test_install_inventory_separates_cluster_scope_and_namespaced_objects(tmp_path: Path) -> None:
     manifest = _create_asset(tmp_path / "sandbox.yaml", AGENT_SANDBOX_MANIFEST)
     gateway_chart = _create_gateway_chart(tmp_path / "helm-chart-0.1.8.tgz")
     rendered_gateway = textwrap.dedent("""
@@ -187,29 +234,16 @@ def test_render_install_diff_separates_cluster_scope_and_namespaced_objects(tmp_
       name: aharush-tandem-lab01-node-reader
     rules: []
     """)
-    with patch(
-        "projects.agentic_performance_lab.toolbox.installer.subprocess.run",
+    with patch.object(
+        gateway,
+        "_run",
         side_effect=[
-            subprocess.CompletedProcess([], 0, rendered_gateway, ""),
-            subprocess.CompletedProcess([], 0, rendered_rbac, ""),
+            rendered_gateway,
+            rendered_rbac,
         ],
     ) as run:
-        inventory = render_install_diff(
-            agent_sandbox_manifest=manifest,
-            gateway_chart=gateway_chart,
-            output_dir=tmp_path / "review",
-            installation_id="aharush-tandem-lab01",
-            run_namespace="aharush-tandem-lab01-run",
-            gateway_namespace="aharush-tandem-lab01-os",
-            controller_namespace="aharush-tandem-lab01-controller",
-            workspace_size="2Gi",
-            storage_class="local-path",
-            gateway_requests={"cpu": "250m", "memory": "512Mi"},
-            gateway_limits={"cpu": "2", "memory": "2Gi"},
-            gateway_auth={"mode": "mtls"},
-            platform_images=PLATFORM_IMAGES,
-            controller_resources=CONTROLLER_RESOURCES,
-            apply_requested=True,
+        inventory = _render_install_inventory(
+            manifest, gateway_chart, tmp_path / "review", apply_requested=True
         )
 
     assert run.call_count == 2
@@ -254,29 +288,15 @@ def test_admin_diff_does_not_create_workload_namespace(tmp_path: Path) -> None:
       namespace: aharush-tandem-lab01-os
     spec: {}
     """)
-    with patch(
-        "projects.agentic_performance_lab.toolbox.installer.subprocess.run",
+    with patch.object(
+        gateway,
+        "_run",
         side_effect=[
-            subprocess.CompletedProcess([], 0, gateway_output, ""),
-            subprocess.CompletedProcess([], 0, "", ""),
+            gateway_output,
+            "",
         ],
     ) as run:
-        inventory = render_install_diff(
-            agent_sandbox_manifest=manifest,
-            gateway_chart=gateway_chart,
-            output_dir=tmp_path / "review",
-            installation_id="aharush-tandem-lab01",
-            run_namespace="aharush-tandem-lab01-run",
-            gateway_namespace="aharush-tandem-lab01-os",
-            controller_namespace="aharush-tandem-lab01-controller",
-            workspace_size="2Gi",
-            storage_class="local-path",
-            gateway_requests={"cpu": "250m", "memory": "512Mi"},
-            gateway_limits={"cpu": "2", "memory": "2Gi"},
-            gateway_auth={"mode": "mtls"},
-            platform_images=PLATFORM_IMAGES,
-            controller_resources=CONTROLLER_RESOURCES,
-        )
+        inventory = _render_install_inventory(manifest, gateway_chart, tmp_path / "review")
 
     assert run.call_count == 2
     namespaced_docs = list(yaml.safe_load_all((tmp_path / "review/namespaced.yaml").read_text()))
@@ -299,28 +319,16 @@ def test_renderer_redacts_secret_payloads_and_records_secret_names(tmp_path: Pat
         "apiVersion: v1\nkind: Secret\nmetadata:\n  name: rendered-secret\n"
         "  namespace: aharush-tandem-lab01-os\ndata:\n  key: never-write-this\n"
     )
-    with patch(
-        "projects.agentic_performance_lab.toolbox.installer.subprocess.run",
+    with patch.object(
+        gateway,
+        "_run",
         side_effect=[
-            subprocess.CompletedProcess([], 0, secret_output, ""),
-            subprocess.CompletedProcess([], 0, "", ""),
+            secret_output,
+            "",
         ],
     ):
-        inventory = render_install_diff(
-            agent_sandbox_manifest=manifest,
-            gateway_chart=gateway_chart,
-            output_dir=tmp_path / "review",
-            installation_id="aharush-tandem-lab01",
-            run_namespace="aharush-tandem-lab01-run",
-            gateway_namespace="aharush-tandem-lab01-os",
-            controller_namespace="aharush-tandem-lab01-controller",
-            workspace_size="2Gi",
-            storage_class=None,
-            gateway_requests={"cpu": "250m", "memory": "512Mi"},
-            gateway_limits={"cpu": "2", "memory": "2Gi"},
-            gateway_auth={"mode": "mtls"},
-            platform_images=PLATFORM_IMAGES,
-            controller_resources=CONTROLLER_RESOURCES,
+        inventory = _render_install_inventory(
+            manifest, gateway_chart, tmp_path / "review", storage_class=None
         )
     cluster_manifest = (tmp_path / "review/cluster-scoped.yaml").read_text(encoding="utf-8")
     namespaced_manifest = (tmp_path / "review/namespaced.yaml").read_text(encoding="utf-8")
@@ -337,7 +345,7 @@ def test_renderer_redacts_secret_payloads_and_records_secret_names(tmp_path: Pat
 
 def test_post_renderer_labels_resources_sets_namespace_and_budgets_certgen(tmp_path: Path) -> None:
     renderer = tmp_path / "post-renderer.py"
-    _write_post_renderer(renderer, "aharush-tandem-lab01", "aharush-tandem-lab01-os")
+    gateway.write_post_renderer(renderer, "aharush-tandem-lab01", "aharush-tandem-lab01-os")
     rendered = subprocess.run(
         [str(renderer)],
         input=textwrap.dedent(
@@ -376,14 +384,14 @@ def test_post_renderer_labels_resources_sets_namespace_and_budgets_certgen(tmp_p
         check=True,
     )
     documents = list(yaml.safe_load_all(rendered.stdout))
-    job, gateway, role, sandbox_role, sandbox_binding = documents
+    job, gateway_statefulset, role, sandbox_role, sandbox_binding = documents
     assert job["metadata"]["namespace"] == "aharush-tandem-lab01-os"
     assert job["metadata"]["labels"][INSTALLATION_LABEL] == "aharush-tandem-lab01"
     assert job["spec"]["template"]["spec"]["containers"][0]["resources"] == {
         "requests": {"cpu": "100m", "memory": "128Mi"},
         "limits": {"cpu": "500m", "memory": "512Mi"},
     }
-    assert gateway["spec"]["template"]["spec"]["hostUsers"] is False
+    assert gateway_statefulset["spec"]["template"]["spec"]["hostUsers"] is False
     assert "namespace" not in role["metadata"]
     assert role["metadata"]["labels"][INSTALLATION_LABEL] == "aharush-tandem-lab01"
     assert sandbox_role["kind"] == "Role"

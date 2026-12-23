@@ -8,7 +8,6 @@ from typing import Any
 
 import yaml
 
-from projects.agentic_performance_lab.toolbox import installer
 from projects.agentic_performance_lab.toolbox.install_admin_foundation.foundation import (
     PROJECT_ROOT,
     AdminFoundationError,
@@ -18,6 +17,9 @@ from projects.agentic_performance_lab.toolbox.install_admin_foundation.foundatio
     _read_json,
     _run,
     _source_revision,
+)
+from projects.agentic_performance_lab.toolbox.install_admin_foundation.manifests import (
+    INSTALLATION_LABEL,
 )
 
 KIND_TO_API_RESOURCE = {
@@ -99,7 +101,7 @@ def _verify_target(
         except json.JSONDecodeError as exc:
             raise AdminFoundationError("namespace inventory returned invalid JSON") from exc
         labels = document.get("metadata", {}).get("labels") or {}
-        if labels.get(installer.INSTALLATION_LABEL) != installation_id:
+        if labels.get(INSTALLATION_LABEL) != installation_id:
             raise AdminFoundationError(
                 f"refusing to reuse namespace not owned by this installation: {namespace}"
             )

@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from projects.agentic_performance_lab.toolbox import installer
+from projects.agentic_performance_lab.toolbox.install_admin_foundation.assets import (
+    AGENT_SANDBOX_ASSET,
+    OPENSHELL_CHART_ASSET,
+    fetch_pinned_install_assets,
+)
 from projects.agentic_performance_lab.toolbox.install_admin_foundation.foundation import (
     AdminFoundationError,
     FoundationPlan,
@@ -19,31 +22,18 @@ from projects.agentic_performance_lab.toolbox.install_admin_foundation.foundatio
     _sha256,
     _write_json,
 )
+from projects.agentic_performance_lab.toolbox.install_admin_foundation.gateway import render_gateway
+from projects.agentic_performance_lab.toolbox.install_admin_foundation.inventory import (
+    write_install_inventory,
+)
+from projects.agentic_performance_lab.toolbox.install_admin_foundation.manifests import (
+    namespace_manifest,
+    prefix_agent_sandbox_manifest,
+    write_manifests,
+)
 from projects.agentic_performance_lab.toolbox.install_admin_foundation.validation import (
     _verify_install_permissions,
 )
-
-
-def _write_yaml(path: Path, documents: list[dict[str, Any]]) -> None:
-    payload = "---\n".join(yaml.safe_dump(item, sort_keys=False) for item in documents)
-    path.write_text(payload, encoding="utf-8")
-    os.chmod(path, 0o600)
-
-
-def _make_namespace(name: str, installation_id: str) -> dict[str, Any]:
-    return {
-        "apiVersion": "v1",
-        "kind": "Namespace",
-        "metadata": {
-            "name": name,
-            "labels": {
-                installer.INSTALLATION_LABEL: installation_id,
-                "pod-security.kubernetes.io/enforce": "restricted",
-                "pod-security.kubernetes.io/audit": "restricted",
-                "pod-security.kubernetes.io/warn": "restricted",
-            },
-        },
-    }
 
 
 def _resource_names(path: Path) -> list[dict[str, str]]:
@@ -111,43 +101,43 @@ def render_install_plan(target: FoundationTarget) -> FoundationPlan:
     config = target.configuration
     installation_id = target.installation_id
     namespaces = target.namespaces
-    storage_class = target.storage_class
-
-    assets = installer.fetch_pinned_install_assets(arguments.assets_dir)
-    controller_resources = config["resources"]["agent_sandbox_controller"]
-    controller_documents = installer.prefix_agent_sandbox_manifest(
-        assets["agent-sandbox-v1.0.2.yaml"].read_text(encoding="utf-8"),
+    assets = fetch_pinned_install_assets(arguments.assets_dir)
+    agent_sandbox_manifest = assets[AGENT_SANDBOX_ASSET]
+    gateway_chart = assets[OPENSHELL_CHART_ASSET]
+    controller_documents = prefix_agent_sandbox_manifest(
+        agent_sandbox_manifest.read_text(encoding="utf-8"),
         installation_id=installation_id,
         controller_namespace=namespaces["controller"],
         controller_image=config["images"]["platform"]["agent_sandbox_controller"],
-        controller_resources=controller_resources,
+        controller_resources=config["resources"]["agent_sandbox_controller"],
     )
+    gateway_namespace = namespace_manifest(namespaces["gateway"], installation_id)
     output_dir = arguments.output_dir
     output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     controller_path = output_dir / "controller-install.yaml"
-    _write_yaml(controller_path, controller_documents)
     namespace_path = output_dir / "foundation-namespaces.yaml"
-    _write_yaml(
-        namespace_path,
-        [
-            _make_namespace(namespaces["gateway"], installation_id),
-        ],
-    )
-    install_inventory = installer.render_install_diff(
-        agent_sandbox_manifest=assets["agent-sandbox-v1.0.2.yaml"],
-        gateway_chart=assets["helm-chart-0.1.8.tgz"],
-        output_dir=output_dir / "rendered-install-diff",
+    write_manifests(controller_path, controller_documents)
+    write_manifests(namespace_path, [gateway_namespace])
+
+    review_dir = output_dir / "rendered-install-diff"
+    gateway = render_gateway(
+        chart=gateway_chart,
+        output_dir=review_dir,
         installation_id=installation_id,
-        run_namespace=namespaces["run"],
-        gateway_namespace=namespaces["gateway"],
-        controller_namespace=namespaces["controller"],
+        namespace=namespaces["gateway"],
         workspace_size=config["sandbox"]["workspace"]["size"],
-        storage_class=storage_class,
-        gateway_requests=config["resources"]["gateway"]["requests"],
-        gateway_limits=config["resources"]["gateway"]["limits"],
+        storage_class=target.storage_class,
+        resources=config["resources"]["gateway"],
         gateway_auth=config["gateway_auth"],
         platform_images=config["images"]["platform"],
-        controller_resources=controller_resources,
+    )
+    install_inventory = write_install_inventory(
+        output_dir=review_dir,
+        installation_id=installation_id,
+        agent_sandbox_manifest=agent_sandbox_manifest,
+        gateway_chart=gateway_chart,
+        gateway=gateway,
+        documents=[gateway_namespace, *controller_documents, *gateway.documents],
         apply_requested=arguments.apply,
     )
     diff_files = {
@@ -185,7 +175,7 @@ def render_install_plan(target: FoundationTarget) -> FoundationPlan:
             "git_commit": target.source_commit,
             "working_tree_clean": target.source_tree_clean,
         },
-        "resolved_storage_class": storage_class,
+        "resolved_storage_class": target.storage_class,
         "pinned_assets": install_inventory["versions"],
         "resource_names": names,
         "diff_files": diff_files,

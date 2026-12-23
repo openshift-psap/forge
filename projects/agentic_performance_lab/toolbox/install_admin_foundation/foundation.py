@@ -18,6 +18,10 @@ class AdminFoundationError(RuntimeError):
     """The admin foundation could not be installed or verified."""
 
 
+class InstallRenderError(AdminFoundationError):
+    """Pinned installation inputs could not be rendered safely."""
+
+
 @dataclass(frozen=True)
 class AdminInstallArguments:
     """Explicit target and output settings for one foundation install."""

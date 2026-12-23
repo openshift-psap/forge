@@ -1,0 +1,29 @@
+rbac:
+  create: false
+  clusterScoped:
+    create: false
+serviceAccount:
+  create: true
+agentSandbox:
+  preflight:
+    enabled: true
+workspaceResources:
+  enabled: false
+server:
+  dataStorageSize: 2Gi
+  drivers:
+    kubernetes:
+      workspaceMode: shared
+      allowDriverConfig: false
+      resourceAdmission:
+        enabled: true
+gatewayConfig:
+  openshell.gateway:
+    compute_driver: kubernetes
+    mtls_auth:
+      operator_enabled: false
+  openshell.drivers.kubernetes:
+    allow_driver_config: false
+global:
+  image:
+    tag: ""

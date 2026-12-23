@@ -16,7 +16,6 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from projects.agentic_performance_lab.toolbox import installer
 from projects.agentic_performance_lab.toolbox.install_admin_foundation import (
     foundation as admin_foundation,
 )
@@ -26,6 +25,16 @@ from projects.agentic_performance_lab.toolbox.install_admin_foundation import (
 from projects.agentic_performance_lab.toolbox.install_admin_foundation import (
     readiness,
     validation,
+)
+from projects.agentic_performance_lab.toolbox.install_admin_foundation.assets import (
+    AGENT_SANDBOX_ASSET,
+    OPENSHELL_CHART_ASSET,
+)
+from projects.agentic_performance_lab.toolbox.install_admin_foundation.gateway import (
+    RenderedGateway,
+)
+from projects.agentic_performance_lab.toolbox.install_admin_foundation.manifests import (
+    namespace_manifest,
 )
 
 
@@ -191,7 +200,7 @@ def test_verify_install_permissions_fails_before_apply_when_required_verb_is_mis
 
 
 def test_namespace_manifest_is_restricted_and_installation_owned() -> None:
-    namespace = plan_tools._make_namespace("aharush-tandem-lab01-os", "aharush-tandem-lab01")
+    namespace = namespace_manifest("aharush-tandem-lab01-os", "aharush-tandem-lab01")
 
     assert namespace["metadata"]["labels"] == {
         "forge.openshift.io/installation": "aharush-tandem-lab01",
@@ -403,41 +412,43 @@ def test_resolve_storage_class_requires_a_single_default() -> None:
             validation._resolve_storage_class(["oc"], "auto")
 
 
-def test_admin_foundation_dry_run_never_applies_resources(tmp_path: Path) -> None:
-    assets = {
-        name: tmp_path / name
-        for name in (
-            "agent-sandbox-v1.0.2.yaml",
-            "helm-chart-0.1.8.tgz",
-        )
-    }
+def _pinned_assets_fixture(directory: Path) -> dict[str, Path]:
+    assets = {name: directory / name for name in (AGENT_SANDBOX_ASSET, OPENSHELL_CHART_ASSET)}
     for path in assets.values():
-        path.write_text("placeholder", encoding="utf-8")
+        path.write_text("pinned input", encoding="utf-8")
+    return assets
 
-    def fake_render(**kwargs):
-        output = kwargs["output_dir"]
-        output.mkdir(parents=True, exist_ok=True)
-        files = {}
-        for name in (
-            "cluster_scoped",
-            "namespaced",
-            "gateway_values",
-            "gateway_rbac_values",
-            "gateway_post_renderer",
-            "patched_gateway_chart",
-            "gateway_chart_patch_manifest",
-        ):
-            path = output / name
-            if name == "patched_gateway_chart":
-                path.mkdir()
-            else:
-                path.write_text("placeholder", encoding="utf-8")
-            files[name] = str(path)
-        return {
-            "versions": {},
-            "files": files,
-        }
 
+def _gateway_fixture(output_dir: Path, namespace: str) -> RenderedGateway:
+    chart = output_dir / "patched-gateway-chart" / "helm-chart"
+    chart.mkdir(parents=True)
+    (chart.parent / "forge-patch.json").write_text("{}", encoding="utf-8")
+    values = output_dir / "gateway-values.yaml"
+    rbac_values = output_dir / "gateway-rbac-values.yaml"
+    post_renderer = output_dir / "gateway-post-renderer.py"
+    for path in (values, rbac_values, post_renderer):
+        path.write_text("reviewed", encoding="utf-8")
+    return RenderedGateway(
+        chart=chart,
+        values=values,
+        rbac_values=rbac_values,
+        post_renderer=post_renderer,
+        documents=(
+            {"kind": "Service", "metadata": {"name": "gateway", "namespace": namespace}},
+            {
+                "kind": "Secret",
+                "metadata": {"name": "openshell-server-tls", "namespace": namespace},
+            },
+        ),
+    )
+
+
+def _fake_render_gateway(**kwargs) -> RenderedGateway:
+    return _gateway_fixture(kwargs["output_dir"], kwargs["namespace"])
+
+
+def test_admin_foundation_dry_run_never_applies_resources(tmp_path: Path) -> None:
+    assets = _pinned_assets_fixture(tmp_path)
     arguments = admin_foundation.AdminInstallArguments(
         kubeconfig=Path("/secure/target.kubeconfig"),
         context="target",
@@ -455,9 +466,9 @@ def test_admin_foundation_dry_run_never_applies_resources(tmp_path: Path) -> Non
         ),
         patch.object(validation, "_verify_install_permissions"),
         patch.object(validation, "_resolve_storage_class", return_value="local-path"),
-        patch.object(installer, "fetch_pinned_install_assets", return_value=assets),
-        patch.object(installer, "prefix_agent_sandbox_manifest", return_value=[]),
-        patch.object(installer, "render_install_diff", side_effect=fake_render),
+        patch.object(plan_tools, "fetch_pinned_install_assets", return_value=assets),
+        patch.object(plan_tools, "prefix_agent_sandbox_manifest", return_value=[]),
+        patch.object(plan_tools, "render_gateway", side_effect=_fake_render_gateway),
     ):
         target = validation.preflight_target(arguments=arguments)
         plan = plan_tools.render_install_plan(target)
@@ -474,47 +485,7 @@ def test_admin_foundation_preflights_permissions_before_applying(tmp_path: Path)
             encoding="utf-8"
         )
     )
-    assets = {
-        name: tmp_path / name for name in ("agent-sandbox-v1.0.2.yaml", "helm-chart-0.1.8.tgz")
-    }
-    for path in assets.values():
-        path.write_text("pinned input", encoding="utf-8")
-
-    def fake_render(**kwargs):
-        output = kwargs["output_dir"]
-        output.mkdir(parents=True, exist_ok=True)
-        files = {}
-        file_names = (
-            "cluster_scoped",
-            "namespaced",
-            "gateway_values",
-            "gateway_rbac_values",
-            "gateway_post_renderer",
-            "patched_gateway_chart",
-            "gateway_chart_patch_manifest",
-        )
-        for name in file_names:
-            path = output / name
-            if name == "patched_gateway_chart":
-                path.mkdir()
-            else:
-                content = ""
-                if name == "cluster_scoped":
-                    content = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: test\n"
-                elif name == "namespaced":
-                    content = (
-                        "apiVersion: v1\nkind: Service\nmetadata:\n"
-                        "  name: gateway\n  namespace: aharush-tandem-lab01-os\n"
-                    )
-                path.write_text(content or "reviewed", encoding="utf-8")
-            files[name] = str(path)
-        return {
-            "versions": {"agent_sandbox_manifest_sha256": "asset-hash"},
-            "files": files,
-            "secrets_created_by_helm": [
-                {"namespace": "aharush-tandem-lab01-os", "name": "openshell-server-tls"}
-            ],
-        }
+    assets = _pinned_assets_fixture(tmp_path)
 
     controller_documents = [
         {
@@ -549,13 +520,13 @@ def test_admin_foundation_preflights_permissions_before_applying(tmp_path: Path)
             return_value=(arguments.expected_api_server, "system:admin"),
         ),
         patch.object(validation, "_resolve_storage_class", return_value="local-path"),
-        patch.object(installer, "fetch_pinned_install_assets", return_value=assets),
+        patch.object(plan_tools, "fetch_pinned_install_assets", return_value=assets),
         patch.object(
-            installer,
+            plan_tools,
             "prefix_agent_sandbox_manifest",
             return_value=controller_documents,
-        ),
-        patch.object(installer, "render_install_diff", side_effect=fake_render),
+        ) as render_controller,
+        patch.object(plan_tools, "render_gateway", side_effect=_fake_render_gateway),
         patch.object(
             plan_tools,
             "_verify_install_permissions",
@@ -572,6 +543,12 @@ def test_admin_foundation_preflights_permissions_before_applying(tmp_path: Path)
             allow_auto_apply=True,
         )
 
+    render_controller.assert_called_once()
     assert events == ["permissions"]
+    namespaced = plan.report["resource_names"]["namespaced"]
+    assert any(
+        item["kind"] == "Deployment" and item["name"].endswith("-controller") for item in namespaced
+    )
+    assert all(item["kind"] != "Secret" for item in namespaced)
     assert plan.report["status"] == "INSTALLING"
     assert plan.report["target"]["context"] == "explicit-target"

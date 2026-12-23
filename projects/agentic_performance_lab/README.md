@@ -8,13 +8,11 @@ certificates. It creates only the controller and Gateway namespaces.
 The command requires an explicit kubeconfig, context and expected HTTPS API
 server, with `oc`, `helm` and `openssl` available on `PATH`. It installs only
 pinned assets and writes readiness evidence under the FORGE artifact directory.
-The asset versions and checksums are pinned in `toolbox/installer.py`.
-The prepare phase delegates deployment to the task-based
-`toolbox/install_admin_foundation` command; `toolbox/installer.py` supplies its
-asset and rendering helpers.
-Within that command, `main.py` sequences the Forge tasks, `validation.py` checks
-configuration, target and permissions, `plan.py` renders and reviews manifests,
-`install.py` applies resources, and `readiness.py` verifies the checkpoint.
+The prepare phase delegates to the task based `toolbox/install_admin_foundation`
+command. The pinned releases are defined in `assets.py`. The controller and
+Gateway renderers live in `manifests.py` and `gateway.py`. The Gateway values
+and Helm post renderer are kept in `templates/`. The plan reuses the rendered
+manifests to write the review inventory.
 Cluster scoped installation is enabled by
 `deployment.cluster_scoped_install_authorized` in the project configuration.
 `deployment.apply` selects install (`true`) or render-only review (`false`), and

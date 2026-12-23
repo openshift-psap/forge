@@ -1,0 +1,68 @@
+#!${python}
+import sys
+import yaml
+
+installation_id = ${installation_id}
+certgen_resources = ${certgen_resources}
+cluster_scoped_kinds = ${cluster_scoped_kinds}
+default_namespace = ${namespace}
+documents = list(yaml.safe_load_all(sys.stdin.read()))
+sandbox_reader_role = f"{installation_id}-gateway-sandbox-reader"
+documents.extend(
+    [
+        {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "Role",
+            "metadata": {"name": sandbox_reader_role},
+            "rules": [
+                {
+                    "apiGroups": ["agents.x-k8s.io"],
+                    "resources": ["sandboxes"],
+                    "verbs": ["get", "list", "watch"],
+                }
+            ],
+        },
+        {
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "RoleBinding",
+            "metadata": {"name": sandbox_reader_role},
+            "subjects": [
+                {
+                    "kind": "ServiceAccount",
+                    "name": f"{installation_id}-gateway",
+                    "namespace": default_namespace,
+                }
+            ],
+            "roleRef": {
+                "apiGroup": "rbac.authorization.k8s.io",
+                "kind": "Role",
+                "name": sandbox_reader_role,
+            },
+        },
+    ]
+)
+for document in documents:
+    if not isinstance(document, dict):
+        continue
+    kind = document.get("kind")
+    metadata = document.setdefault("metadata", {})
+    if kind not in cluster_scoped_kinds and kind != "Namespace":
+        metadata.setdefault("namespace", default_namespace)
+    if kind != "CustomResourceDefinition":
+        metadata.setdefault("labels", {})[${installation_label}] = installation_id
+    spec = document.get("spec") or {}
+    if kind == "Job":
+        pod = ((spec.get("template") or {}).get("spec") or {})
+    elif kind in {"Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "ReplicationController"}:
+        pod = ((spec.get("template") or {}).get("spec") or {})
+    elif kind == "Pod":
+        pod = spec
+    else:
+        continue
+    if kind == "StatefulSet" and metadata.get("name") == f"{installation_id}-os-openshell":
+        pod["hostUsers"] = False
+    for container_kind in ("initContainers", "containers", "ephemeralContainers"):
+        for container in pod.get(container_kind, []):
+            if container.get("name") == "certgen" and not container.get("resources"):
+                container["resources"] = certgen_resources
+sys.stdout.write("---\n".join(yaml.safe_dump(item, sort_keys=False) for item in documents if item))
