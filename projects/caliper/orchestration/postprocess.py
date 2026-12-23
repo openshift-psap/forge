@@ -48,8 +48,6 @@ from projects.caliper.orchestration.postprocess_outcome import (
 from projects.caliper.orchestration.step_logging import (
     cleanup_step_logging,
 )
-from projects.core.library.postprocess_outcome import PostprocessTestPhase
-
 # Import step result dataclasses
 from projects.caliper.public.postprocess_models import (
     AiDataStepResult,
@@ -64,6 +62,7 @@ from projects.caliper.public.postprocess_models import (
     VisualizeStepResult,
 )
 from projects.core.library import env
+from projects.core.library.postprocess_outcome import PostprocessTestPhase
 
 logger = logging.getLogger(__name__)
 
