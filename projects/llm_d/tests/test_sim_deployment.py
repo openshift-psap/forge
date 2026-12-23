@@ -57,14 +57,14 @@ def test_smoke_sim_preset_selects_simulator_profile() -> None:
     assert runtime_config.get_deployment_profile_name() == "sim-x2"
     assert runtime_config.is_sim_deployment()
     assert runtime_config.get_model_name() == "Qwen/Qwen3-0.6B"
-    assert runtime_config.get_benchmark_keys() == ["short"]
+    assert runtime_config.get_benchmark_keys() == ["smoke"]
 
     # GPU-less, cache-less by design
     assert core_config.project.get_config("platform.cluster.skip_gpu_readiness", print=False)
     assert not core_config.project.get_config("model_cache.enabled", print=False)
 
     run_specs = runtime_config.get_run_specs()
-    assert [spec.artifact_dirname for spec in run_specs] == ["llmd__short__sim-x2"]
+    assert [spec.artifact_dirname for spec in run_specs] == ["llmd__smoke__sim-x2"]
 
 
 def test_sim_template_replicas_come_from_profile_name() -> None:

@@ -480,7 +480,8 @@ def _render_standard_deployment(
         manifest["spec"]["router"].pop("scheduler", None)
     else:
         # Configure scheduler for intelligent routing
-        manifest["spec"]["router"]["scheduler"] = copy.deepcopy(scheduler)
+        scheduler = copy.deepcopy(scheduler)
+        manifest["spec"]["router"]["scheduler"] = scheduler
 
         # Set router container image (deployment profile specific or default)
         router_image = deployment_profile.get("router_image")
@@ -490,9 +491,9 @@ def _render_standard_deployment(
                 "deployments.defaults.router_image", default_value=None
             )
         if router_image:
-            manifest["spec"]["router"]["scheduler"]["template"]["containers"][0]["image"] = (
-                router_image
-            )
+            scheduler["template"]["containers"][0]["image"] = router_image
+        if pull_policy := deployment_profile.get("router_image_pull_policy"):
+            scheduler["template"]["containers"][0]["imagePullPolicy"] = pull_policy
 
     return manifest
 

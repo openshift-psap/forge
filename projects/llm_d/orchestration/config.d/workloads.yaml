@@ -30,6 +30,13 @@ benchmarks:
   smoke:
     timeout_seconds: 300
     benchconf: psap-inference/smoke
+    burnin_enabled: false
+
+  nightly-llm-d:
+    timeout_seconds: 600
+    vllm_args: {}  # Let vLLM derive the context limit from the model config.
+    benchconf: psap-inference/nightly-llm-d
+    burnin_enabled: false
 
   concurrent-1k-1k:
     timeout_seconds: 3600

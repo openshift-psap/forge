@@ -346,9 +346,13 @@ def wait_for_download(args, ctx):
     return (False, f"Download job {job_name} still running, retrying...")
 
 
+@always
 @task
 def capture_download_artifacts(args, ctx):
-    """Capture download job artifacts (logs, pod YAML, etc.)"""
+    """Capture download job artifacts (logs, pod YAML/descriptions, etc.)"""
+
+    if not hasattr(ctx, "cache_spec"):
+        return "No cache spec built - nothing to capture"
 
     cache_spec = ctx.cache_spec
     artifact_dir = args.artifact_dir / "artifacts" / "model-cache"
@@ -395,7 +399,7 @@ def capture_download_artifacts(args, ctx):
         stdout_dest=artifact_dir / "job.yaml",
     )
 
-    # Capture pod logs and YAML to files (not console)
+    # Capture pod logs, YAML, and descriptions to files (not console)
     for pod_name in job_pod_names(cache_spec["download_job_name"], cache_spec["namespace"]):
         # Get pod YAML to file
         oc(
@@ -410,6 +414,18 @@ def capture_download_artifacts(args, ctx):
             check=False,
             log_stdout=False,
             stdout_dest=artifact_dir / f"{pod_name}.yaml",
+        )
+
+        # Get pod description (with events, e.g. FailedScheduling reasons) to file
+        oc(
+            "describe",
+            "pod",
+            pod_name,
+            "-n",
+            cache_spec["namespace"],
+            check=False,
+            log_stdout=False,
+            stdout_dest=artifact_dir / f"{pod_name}.describe.txt",
         )
 
         # Get pod logs to file

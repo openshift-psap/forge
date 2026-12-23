@@ -4,6 +4,7 @@ LLM-D Project CI Operations
 
 """
 
+import json
 import logging
 import signal
 import types
@@ -12,11 +13,21 @@ from pathlib import Path
 
 import click
 
-from projects.caliper.orchestration.export import ensure_mlflow_destination_marker
+from projects.caliper.orchestration.export import (
+    PARAMETERS_FILE,
+    discover_run_dirs,
+    ensure_mlflow_destination_marker,
+)
+from projects.caliper.orchestration.postprocess import POSTPROCESS_STATUS_FILENAME
 from projects.caliper.orchestration.postprocess_outcome import TestPhaseOutcome
+from projects.caliper.public.postprocess_models import (
+    PostprocessStatus,
+    save_postprocess_status_yaml,
+)
 from projects.core.agentic_review.config_review import trigger_config_review_for_ci
 from projects.core.agentic_review.failure_review import agent_review_on_failure
 from projects.core.ci_entrypoint.fournos_resolve import create_fournos_resolve_entrypoint
+from projects.core.dsl.utils import write_json
 from projects.core.library import ci as ci_lib
 from projects.core.library import config, env, run, vault
 from projects.core.library.ci import ExitCategory, ensure_kubeconfig_works
@@ -41,6 +52,8 @@ from projects.llm_d.orchestration.prepare_sequence import run_prepare_sequence
 from projects.rhoai.library.deploy import list_mandatory_vaults as rhoai_list_mandatory_vaults
 
 logger = logging.getLogger(__name__)
+
+EPP_DIGEST_PARAMETER = "epp_image_digest"
 
 
 def init(presets=None):
@@ -111,6 +124,13 @@ def main(ctx, preset):
 
     init_vaults_for_phase(ctx.invoked_subcommand)
     ensure_mlflow_destination_marker()
+
+    if ctx.invoked_subcommand == "export-artifacts":
+        ctx.obj.prepare_artifact_export = _remove_epp_digest_from_kpi_parameters
+        if config.project.get_config("notifications.slack.channel_id"):
+            from projects.llm_d.orchestration.nightly_slack import EppNightlySlackProvider
+
+            ctx.obj.notification_provider = EppNightlySlackProvider()
 
     if ctx.invoked_subcommand not in ("export-artifacts", "replot", "nightly"):
         ensure_kubeconfig_works()
@@ -187,6 +207,20 @@ def test(ctx) -> int:
         if max_exit_code == 0 and dashboard_csv.is_enabled():
             _sync_dashboard_csv()
 
+        if max_exit_code == 0 and status.get("base_directory"):
+            digest = config.project.get_config("runtime.requested_epp_digest")
+            if digest:
+                postprocess_status = PostprocessStatus.from_orchestration_result(status)
+                postprocess_status.extra_mlflow_parameters[EPP_DIGEST_PARAMETER] = digest
+                status_path = (
+                    Path(postprocess_status.base_directory)
+                    / "status_files"
+                    / POSTPROCESS_STATUS_FILENAME
+                )
+                pending_path = status_path.with_suffix(".tmp")
+                save_postprocess_status_yaml(postprocess_status, pending_path)
+                pending_path.replace(status_path)
+
     except Exception as e:
         exit_msg = f"Test failed: {e}"
         logger.exception(e)
@@ -234,7 +268,24 @@ def post_cleanup(ctx) -> int:
 
 
 def _nightly_catalog_vaults() -> list[str]:
+    if config.project.get_config("nightly.source") != "quay":
+        return []
     return [config.project.get_config("platform.rhoai.custom_catalog.pull_secret.vault.name")]
+
+
+def _remove_epp_digest_from_kpi_parameters(artifact_root: Path) -> None:
+    if not config.project.get_config("runtime.requested_epp_digest"):
+        return
+
+    # The digest in kpis.json identifies the measured image. Only the final
+    # test status should supply the MLflow parameter that the checker reads.
+    for run_dir in discover_run_dirs(artifact_root):
+        path = run_dir / PARAMETERS_FILE
+        if path.is_file():
+            parameters = json.loads(path.read_text(encoding="utf-8"))
+            if EPP_DIGEST_PARAMETER in parameters:
+                del parameters[EPP_DIGEST_PARAMETER]
+                write_json(path, parameters)
 
 
 def _resolve_spec_defaults(spec: dict) -> None:

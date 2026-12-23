@@ -130,6 +130,32 @@ class TestBuildBaselineIndex:
 
 
 class TestRegressionTest:
+    @pytest.mark.parametrize(
+        ("before", "after", "higher_is_better", "verdict"),
+        [
+            (100, 85, False, Verdict.PASS),
+            (100, 115, False, Verdict.REGRESSION),
+            (100, 85, True, Verdict.REGRESSION),
+            (100, 115, True, Verdict.PASS),
+            (0.5, 0.55, False, Verdict.PASS),
+            (0, 2, False, Verdict.REGRESSION),
+            (0, 2, True, Verdict.PASS),
+            (0, 0, False, Verdict.PASS),
+            (0.5, 0, False, Verdict.PASS),
+        ],
+    )
+    def test_directional_rule(self, before, after, higher_is_better, verdict):
+        current = HierarchicalKpi(kpi_id="metric", value=after, higher_is_better=higher_is_better)
+        baseline = HierarchicalKpi(kpi_id="metric", value=before)
+        rule = AnalysisConfig(regression_config={"SCALAR_RELATIVE_CHANGE": {"directional": True}})
+        result = _run_regression_test(
+            current,
+            HierarchicalTestEntry(run_id="current"),
+            [(baseline, HierarchicalTestEntry(run_id="previous"))],
+            rule,
+        )
+        assert result.verdict == verdict
+
     def test_no_regression_higher_is_better(self):
         current_kpi = HierarchicalKpi(kpi_id="throughput", value=100.0, higher_is_better=True)
         current_test = HierarchicalTestEntry(run_id="test", metadata=_TestMetadata())
