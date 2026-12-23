@@ -53,3 +53,5 @@ fjob:
   env:
     PULL_PULL_SHA: null
     PULL_NUMBER: null
+  # These values override matching env entries. Null inherits from the parent if set.
+  extraEnv: null

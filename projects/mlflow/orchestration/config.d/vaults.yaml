@@ -1,0 +1,7 @@
+all: []
+all-optional:
+  - psap-forge-mlflow-export
+  - psap-forge-aws-s3-export
+  - psap-forge-notifications
+prepare: []
+test: []

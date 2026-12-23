@@ -12,8 +12,8 @@ from projects.core.nightly.handler import _get_fjob_env
 BASE_CONFIG = pathlib.Path(nightly_handler.__file__).parent / "base_config.yaml"
 
 
-def _job_env(env_cfg):
-    return _get_fjob_env(env_cfg)
+def _job_env(env_cfg, extra_env=None):
+    return _get_fjob_env(env_cfg, extra_env)
 
 
 def test_first_configured_value_wins(monkeypatch):
@@ -97,18 +97,53 @@ def test_base_config_defines_the_nightly_schema():
     # every key the project chunks may set must be declared here — exactly these
     assert set(base) == {"source", "sources", "forge", "fjob", "force"}
     assert set(base["forge"]) == {"args", "configOverrides", "version_key"}
-    assert set(base["fjob"]) == {"cluster", "pipeline", "owner", "env", "capture_pod_logs"}
+    assert set(base["fjob"]) == {
+        "cluster",
+        "pipeline",
+        "owner",
+        "env",
+        "capture_pod_logs",
+        "extraEnv",
+    }
     for key in ("source", "sources"):
         assert base[key] is None, key
     for key in ("args", "configOverrides", "version_key"):
         assert base["forge"][key] is None, key
     assert base["fjob"]["cluster"] is None
     assert base["fjob"]["env"] == {"PULL_PULL_SHA": None, "PULL_NUMBER": None}
+    assert base["fjob"]["extraEnv"] is None
     assert base["fjob"]["capture_pod_logs"] is True, "pod log capture defaults to on"
     assert base["force"] is False, "the nightly run must stay version-gated by default"
     # non-null defaults: any non-empty string is a valid value
     assert isinstance(base["fjob"]["pipeline"], str) and base["fjob"]["pipeline"]
     assert isinstance(base["fjob"]["owner"], str) and base["fjob"]["owner"]
+
+
+@pytest.mark.parametrize("override", [588, "new", 0, ""])
+def test_extra_env_overrides_configured_value(override):
+    assert _job_env({"CUSTOM": "old"}, {"CUSTOM": override}) == {"CUSTOM": str(override)}
+
+
+def test_extra_env_overrides_inherited_value(monkeypatch):
+    monkeypatch.setenv("PULL_NUMBER", "582")
+    assert _job_env({"PULL_NUMBER": None}, {"PULL_NUMBER": 588}) == {"PULL_NUMBER": "588"}
+
+
+def test_null_extra_env_overrides_only_when_parent_has_value(monkeypatch):
+    monkeypatch.setenv("CUSTOM", "parent")
+    assert _job_env({"CUSTOM": "configured"}, {"CUSTOM": None}) == {"CUSTOM": "parent"}
+    monkeypatch.delenv("CUSTOM")
+    assert _job_env({"CUSTOM": "configured"}, {"CUSTOM": None}) == {"CUSTOM": "configured"}
+
+
+def test_extra_child_environment_is_forwarded_alongside_both_pull_identifiers(monkeypatch):
+    monkeypatch.setenv("PULL_PULL_SHA", "parent-sha")
+    monkeypatch.setenv("PULL_NUMBER", "582")
+
+    assert _job_env(
+        {"PULL_PULL_SHA": None, "PULL_NUMBER": None},
+        {"PSAP_FORGE_WAIT_DURATION": "1200"},
+    ) == {"PULL_PULL_SHA": "parent-sha", "PULL_NUMBER": "582", "PSAP_FORGE_WAIT_DURATION": "1200"}
 
 
 def test_noop_nightly_exits_skipped():

@@ -13,7 +13,7 @@ source: quay
 sources:
   quay:
     receiver:
-      class: projects.core.nightly.resolvers.quay_receiver.QuayCatalogReceiver
+      class: projects.rhoai.nightly_resolvers.catalog_receiver.QuayCatalogReceiver
       repository: rhoai/rhoai-fbc-fragment
       tag: rhoai-3.7-nightly
       product_version_prefix: RHOAI-3.7.0-nightly

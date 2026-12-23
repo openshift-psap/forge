@@ -8,7 +8,10 @@ from projects.core.dsl.utils.k8s import (
     oc,
     oc_apply,
 )
-from projects.rhoai.toolbox.apply_datasciencecluster.utils import render_datasciencecluster
+from projects.rhoai.toolbox.apply_datasciencecluster.utils import (
+    render_datasciencecluster,
+    supported_dsc_components,
+)
 
 
 @entrypoint
@@ -108,6 +111,7 @@ def apply_datasciencecluster(args, ctx):
         datasciencecluster_name=args.datasciencecluster_name,
         namespace=args.namespace,
         components=args.components,
+        supported_components=supported_dsc_components(),
     )
 
     # Ensure the src directory exists

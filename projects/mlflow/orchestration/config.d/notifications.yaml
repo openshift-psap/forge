@@ -1,0 +1,4 @@
+slack:
+  channel_id: C0BEBS6929L
+  dimension: agents
+  always_send: true

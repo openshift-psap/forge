@@ -1,0 +1,3 @@
+repo_url: https://github.com/opendatahub-io/mlflow-operator.git
+repo_ref: main
+overlay: config/overlays/openshift

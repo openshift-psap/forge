@@ -1,11 +1,11 @@
 import gzip
 import subprocess
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from projects.cluster.toolbox.capture_prometheus_db import main as capture
+from projects.core.dsl.utils import k8s
 
 
 def _make_context(tmp_path):
@@ -20,24 +20,29 @@ def _make_context(tmp_path):
     )
 
 
-def _mock_pod(monkeypatch, dumped):
-    """Mock oc_exec (dump, gzip -t, stat) and oc_cp_from_pod."""
+def _mock_pod(monkeypatch, dumped, short_copies=0):
+    """Mock the dump, validation and binary copy pod commands."""
+
+    copies = []
 
     def fake_oc_exec(*command, **kwargs):
         if command[:2] == ("gzip", "-t"):
             return SimpleNamespace(returncode=0, stdout="")
         if command[:2] == ("stat", "-c"):
             return SimpleNamespace(returncode=0, stdout=f"{len(dumped)}\n")
-        assert command[:2] == ("sh", "-c"), command
-        assert "| gzip >" in command[2], command
+        if command[0] == "dd":
+            assert "bs=16777216" in command
+            copies.append(command)
+            kwargs["stdout_dest"].write_bytes(
+                dumped[:-1] if len(copies) <= short_copies else dumped
+            )
+            return SimpleNamespace(returncode=0)
+        assert command[:2] == ("sh", "-c") and "| gzip >" in command[2]
         return SimpleNamespace(returncode=0, stdout="")
 
-    def fake_oc_cp_from_pod(remote_path, local_path, **kwargs):
-        Path(local_path).write_bytes(dumped)
-        return SimpleNamespace(returncode=0)
-
     monkeypatch.setattr(capture, "oc_exec", fake_oc_exec)
-    monkeypatch.setattr(capture, "oc_cp_from_pod", fake_oc_cp_from_pod)
+    monkeypatch.setattr(k8s, "oc_exec", fake_oc_exec)
+    return copies
 
 
 def test_capture_publishes_corrected_gzip(tmp_path, monkeypatch):
@@ -58,21 +63,7 @@ def test_capture_publishes_corrected_gzip(tmp_path, monkeypatch):
 def test_capture_dumps_to_pod_file_and_retries_short_transfer(tmp_path, monkeypatch):
     original = b"# EOF\n"
     dumped = gzip.compress(original)
-    # First transfer comes up 5 bytes short, second one succeeds.
-    copies = []
-
-    def fake_oc_exec(*command, **kwargs):
-        if command[:2] == ("stat", "-c"):
-            return SimpleNamespace(returncode=0, stdout=f"{len(dumped)}\n")
-        return SimpleNamespace(returncode=0, stdout="")
-
-    def fake_oc_cp_from_pod(remote_path, local_path, **kwargs):
-        copies.append(remote_path)
-        Path(local_path).write_bytes(dumped[: len(dumped) - 5] if len(copies) == 1 else dumped)
-        return SimpleNamespace(returncode=0)
-
-    monkeypatch.setattr(capture, "oc_exec", fake_oc_exec)
-    monkeypatch.setattr(capture, "oc_cp_from_pod", fake_oc_cp_from_pod)
+    copies = _mock_pod(monkeypatch, dumped, short_copies=1)
 
     context = _make_context(tmp_path)
     capture.dump_metrics.__wrapped__(SimpleNamespace(head_only=True), context)
@@ -84,20 +75,7 @@ def test_capture_dumps_to_pod_file_and_retries_short_transfer(tmp_path, monkeypa
 def test_capture_raises_after_exhausting_transfer_retries(tmp_path, monkeypatch):
     original = b"# EOF\n"
     dumped = gzip.compress(original)
-    copies = []
-
-    def fake_oc_exec(*command, **kwargs):
-        if command[:2] == ("stat", "-c"):
-            return SimpleNamespace(returncode=0, stdout=f"{len(dumped)}\n")
-        return SimpleNamespace(returncode=0, stdout="")
-
-    def fake_oc_cp_from_pod(remote_path, local_path, **kwargs):
-        copies.append(remote_path)
-        Path(local_path).write_bytes(dumped[:-1])  # always one byte short
-        return SimpleNamespace(returncode=0)
-
-    monkeypatch.setattr(capture, "oc_exec", fake_oc_exec)
-    monkeypatch.setattr(capture, "oc_cp_from_pod", fake_oc_cp_from_pod)
+    copies = _mock_pod(monkeypatch, dumped, short_copies=3)
 
     with pytest.raises(RuntimeError, match="3 attempts"):
         capture.dump_metrics.__wrapped__(SimpleNamespace(head_only=True), _make_context(tmp_path))
