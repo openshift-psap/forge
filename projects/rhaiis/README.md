@@ -546,10 +546,21 @@ volume — regardless of GPU count. When unset, behavior is unchanged
 (64Gi for multi-GPU vLLM/SGLang, 128Gi for TRT-LLM, none for single-GPU
 vLLM/SGLang).
 
+The `/dev/shm` `emptyDir` (`medium: Memory`) counts against **node** RAM and
+is not covered by the predictor's default memory request: raise
+`rhaiis.deploy.memory_request` to (at least) the `/dev/shm` budget so the
+scheduler reserves the RAM. The `kv-offload-cpu-*` presets do this.
+
 The `kv-offload-cpu-{64g,256g,512g}` presets bundle the required engine args
-(`kv-transfer-config`, `kv-cache-metrics`, prefix caching). They mirror the
-BenchFlow offloading deployment profiles. A vLLM image shipping the
-`OffloadingConnector` is required (e.g. `vllm/vllm-openai >= v0.25`).
+(`kv-transfer-config`, `kv-cache-metrics`, prefix caching) and the memory
+request. They mirror the BenchFlow offloading deployment profiles. A vLLM
+image shipping the `OffloadingConnector` is required (e.g.
+`vllm/vllm-openai >= v0.25`).
+
+Note: the default engine config disables prefix caching
+(`--no-enable-prefix-caching`). Offloading needs it enabled, so any
+config-only offloading setup must set `enable-prefix-caching: true` (the
+presets do this via `prefix-cache-on`).
 
 Example FournosJob `configOverrides` for a 256 GiB CPU tier:
 
@@ -560,7 +571,9 @@ configOverrides:
   tests.rhaiis.workload_keys: ["profile1"]
   rhaiis.engines.vllm.images.nvidia: vllm/vllm-openai:v0.25.1
   rhaiis.engines.vllm.args.tensor-parallel-size: 2
+  rhaiis.engines.vllm.args.enable-prefix-caching: true
   rhaiis.deploy.shared_memory_size: "300Gi"
+  rhaiis.deploy.memory_request: "320Gi"
   rhaiis.engines.vllm.args.kv-cache-metrics: true
   rhaiis.engines.vllm.args.kv-transfer-config: '{"kv_connector":"OffloadingConnector","kv_role":"kv_both","kv_connector_extra_config":{"spec_name":"TieringOffloadingSpec","cpu_bytes_to_use":274877906944}}'
 ```
@@ -584,11 +597,15 @@ Equivalent PR comment directives:
 
 Notes:
 
-- The `/dev/shm` `emptyDir` (`medium: Memory`) counts against **node** RAM,
-  not the pod memory request. Size it against the GPU node's available memory
-  and keep it above `cpu_bytes_to_use` with headroom.
+- The `/dev/shm` `emptyDir` (`medium: Memory`) counts against **node** RAM and
+  is not covered by the predictor's default memory request. Keep it above
+  `cpu_bytes_to_use` with headroom, size it against the GPU node's available
+  memory, and raise `rhaiis.deploy.memory_request` accordingly so the
+  scheduler reserves the RAM (the presets do this).
 - Prefix caching must stay enabled (`enable-prefix-caching: true`) for the
   connector to serve offloaded blocks; the presets extend `prefix-cache-on`.
+  A config-only setup must set the flag explicitly: the default engine config
+  disables prefix caching.
 - The offloading connector is a vLLM feature: with SGLang or TRT-LLM engines
   these args are ignored (vLLM-only args are dropped by the arg translation).
 

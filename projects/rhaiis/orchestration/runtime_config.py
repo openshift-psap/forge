@@ -166,20 +166,36 @@ def _resolve_boolean_flag_conflicts(args: dict) -> dict:
     A config override can add one without clearing the other's default.
     Keeping only the later-set key matches argparse's last-flag-wins
     behavior for these paired CLI flags.
+
+    A None value marks an unset placeholder (see _filter_unset): it never
+    counts as a conflict, so the paired flag keeps its explicit value.
     """
     keys_in_order = list(args.keys())
     losers = set()
     for key in keys_in_order:
         if not key.startswith("no-"):
             continue
+        if args[key] is None:
+            continue
         positive_key = key[len("no-") :]
-        if positive_key not in args:
+        if args.get(positive_key) is None:
             continue
         earlier_key = (
             key if keys_in_order.index(key) < keys_in_order.index(positive_key) else positive_key
         )
         losers.add(earlier_key)
     return {key: value for key, value in args.items() if key not in losers}
+
+
+def _filter_unset(args: dict) -> dict:
+    """Drop keys with a None value.
+
+    Null placeholders in config chunks (e.g. ``rhaiis.engines.vllm.args``)
+    mark "not configured": they must not clobber model/workload values when
+    the layers are merged, and must not reach the flag-conflict resolver or
+    the container renderer.
+    """
+    return {k: v for k, v in args.items() if v is not None}
 
 
 def merge_engine_args(
@@ -209,8 +225,10 @@ def merge_engine_args(
     else:
         wl = dict(wl_args)
 
+    base = _filter_unset(base)
+    wl = _filter_unset(wl)
     base.update(wl)
-    base.update(overrides)
+    base.update(_filter_unset(overrides))
     return _resolve_boolean_flag_conflicts(base)
 
 

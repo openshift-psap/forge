@@ -6,8 +6,11 @@ __multiple: true
 # tier as a shared mmap under /dev/shm, so rhaiis.deploy.shared_memory_size
 # must stay larger than cpu_bytes_to_use plus some headroom.
 #
-# The emptyDir backing /dev/shm uses node memory: size it against the GPU
-# node's available RAM, not the pod memory request.
+# The emptyDir backing /dev/shm uses node memory, and the pod's default
+# memory request (16Gi) does not cover it: each preset therefore also raises
+# rhaiis.deploy.memory_request to the /dev/shm budget plus headroom, so the
+# scheduler reserves the RAM instead of admitting the pod against a much
+# smaller request.
 #
 # Prefix caching is required for the offloading connector to be effective,
 # hence the extends on prefix-cache-on.
@@ -18,17 +21,20 @@ __multiple: true
 kv-offload-cpu-64g:
   extends: [prefix-cache-on]
   rhaiis.deploy.shared_memory_size: "200Gi"
+  rhaiis.deploy.memory_request: "220Gi"
   rhaiis.engines.vllm.args.kv-cache-metrics: true
   rhaiis.engines.vllm.args.kv-transfer-config: '{"kv_connector":"OffloadingConnector","kv_role":"kv_both","kv_connector_extra_config":{"spec_name":"TieringOffloadingSpec","cpu_bytes_to_use":68719476736}}'
 
 kv-offload-cpu-256g:
   extends: [prefix-cache-on]
   rhaiis.deploy.shared_memory_size: "300Gi"
+  rhaiis.deploy.memory_request: "320Gi"
   rhaiis.engines.vllm.args.kv-cache-metrics: true
   rhaiis.engines.vllm.args.kv-transfer-config: '{"kv_connector":"OffloadingConnector","kv_role":"kv_both","kv_connector_extra_config":{"spec_name":"TieringOffloadingSpec","cpu_bytes_to_use":274877906944}}'
 
 kv-offload-cpu-512g:
   extends: [prefix-cache-on]
   rhaiis.deploy.shared_memory_size: "600Gi"
+  rhaiis.deploy.memory_request: "620Gi"
   rhaiis.engines.vllm.args.kv-cache-metrics: true
   rhaiis.engines.vllm.args.kv-transfer-config: '{"kv_connector":"OffloadingConnector","kv_role":"kv_both","kv_connector_extra_config":{"spec_name":"TieringOffloadingSpec","cpu_bytes_to_use":549755813888}}'
