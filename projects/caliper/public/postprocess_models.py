@@ -173,6 +173,7 @@ class PostprocessStatus:
     base_directory: str
     test_phase: PostprocessTestPhaseInfo
     steps: list[dict[str, Any]] = field(default_factory=list)
+    extra_mlflow_parameters: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_orchestration_result(cls, result: dict[str, Any]) -> PostprocessStatus:
@@ -191,11 +192,12 @@ class PostprocessStatus:
             base_directory=result["base_directory"],
             test_phase=test_phase,
             steps=result.get("steps", []),
+            extra_mlflow_parameters=result.get("extra_mlflow_parameters") or {},
         )
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for YAML serialization."""
-        return {
+        result = {
             "final_status": self.final_status.value,
             "success": self.success,
             "base_directory": self.base_directory,
@@ -205,6 +207,9 @@ class PostprocessStatus:
             },
             "steps": self.steps,
         }
+        if self.extra_mlflow_parameters:
+            result["extra_mlflow_parameters"] = self.extra_mlflow_parameters
+        return result
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PostprocessStatus:
@@ -223,6 +228,7 @@ class PostprocessStatus:
             base_directory=data["base_directory"],
             test_phase=test_phase,
             steps=data.get("steps", []),
+            extra_mlflow_parameters=data.get("extra_mlflow_parameters") or {},
         )
 
     def get_step_result(self, step_name: str) -> dict[str, Any] | None:

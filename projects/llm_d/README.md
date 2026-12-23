@@ -170,9 +170,10 @@ Configuration is in [`orchestration/config.d/burnin.yaml`](./orchestration/confi
 |---------|---------|-------------|
 | `burnin.enabled` | `true` | Enable/disable burn-in phase |
 | `burnin.rate` | `200` | Concurrent streams during burn-in |
-| `burnin.max_seconds` | `200` | Duration of burn-in in seconds |
+| `burnin.max_seconds` | `60` | Duration of burn-in in seconds |
 
-Burn-in automatically skips for `smoke` tests (functional checks don't need warming).
+The smoke presets use `psap-inference/smoke` from BenchConf. That workload skips burn-in.
+Other workloads use their BenchConf or inline GuideLLM data for burn-in.
 
 To disable burn-in for a specific run:
 ```text

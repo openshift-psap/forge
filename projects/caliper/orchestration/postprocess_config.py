@@ -127,6 +127,10 @@ class CaliperOrchestrationAnalyzeSection(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = False
+    run_on_test_failure: bool = Field(
+        default=False,
+        description="Whether to compare KPIs when the test phase failed.",
+    )
     skip_kpi_analysis: bool = Field(
         default=False,
         description=(
@@ -199,6 +203,10 @@ class CaliperOrchestrationS3ExportSection(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = False
+    run_on_test_failure: bool = Field(
+        default=False,
+        description="Whether to export postprocess artifacts to S3 when the test phase failed.",
+    )
     upload_id: str | None = Field(
         default=None,
         description="Custom upload identifier; uses timestamp (YY-MM-DD_HHMMSS) if null.",

@@ -376,6 +376,7 @@ def _scalar_relative_change_regression(
     relative_change_config = regression_config.get(Algorithm.SCALAR_RELATIVE_CHANGE, {})
     min_baseline_points = relative_change_config.get("min_baseline_points", 1)
     max_relative_regression = relative_change_config.get("max_relative_regression", 0.1)
+    directional = relative_change_config.get("directional", False)
 
     scalar_entries = [e for e in baseline_values_list if isinstance(e["value"], (int, float))]
 
@@ -397,13 +398,28 @@ def _scalar_relative_change_regression(
 
     regression = abs(relative_change) > abs(max_relative_regression)
     reason = None
+    change_from_zero = directional and baseline_mean == 0 and current_value != 0
+    if directional:
+        signed_regression = -relative_change if higher_is_better else relative_change
+        two_sided = base.kpi_id in relative_change_config.get("two_sided_kpis", [])
+        change = abs(relative_change) if two_sided else signed_regression
+        # A small tolerance keeps floating-point noise at the threshold from flagging a change.
+        regression = change - abs(max_relative_regression) > 1e-12
+        if change_from_zero:
+            regression = two_sided or (
+                (current_value < 0) if higher_is_better else (current_value > 0)
+            )
 
     if regression:
-        direction = "decrease" if higher_is_better else "increase"
-        reason = (
-            f"relative {direction} of {abs(relative_change * 100):.1f}% "
-            f"exceeds threshold {max_relative_regression * 100:.0f}%"
-        )
+        if change_from_zero:
+            reason = "unfavorable change from a zero baseline"
+        else:
+            decrease = relative_change < 0 if directional else higher_is_better
+            direction = "decrease" if decrease else "increase"
+            reason = (
+                f"relative {direction} of {abs(relative_change * 100):.1f}% "
+                f"exceeds threshold {max_relative_regression * 100:.0f}%"
+            )
 
     details = {
         "algorithm": Algorithm.SCALAR_RELATIVE_CHANGE,

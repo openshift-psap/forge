@@ -9,6 +9,11 @@ vaults:
   - psap-forge-hf
   - psap-forge-dashboard-s3
 
+notifications:
+  slack:
+    channel_id: null
+    notify_always: false
+
 caliper:
   export:
     from: null
@@ -30,6 +35,7 @@ caliper:
           experiment: forge-llm_d
           workspace: forge-llmd
           run_name:
+          run_naming: null
           description: >
             Caliper export from FORGE
           source_script: llm_d project

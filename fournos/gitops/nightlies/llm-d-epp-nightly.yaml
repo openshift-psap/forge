@@ -1,0 +1,17 @@
+# Recurring job that checks for a new upstream EPP image and launches the llm-d nightly benchmark.
+apiVersion: fournos.dev/v1
+kind: FournosJob
+metadata:
+  name: llm-d-epp-nightly
+spec:
+  displayName: llm-d EPP nightly
+  owner: tosokin
+  schedule: "0 4 * * *" # Every day at 04:00 UTC.
+  ttl: "12h"
+  clusterless: true
+  exclusive: false
+  pipeline: nightly
+  executionEngine:
+    forge:
+      project: llm_d
+      args: [nightly-epp-status]
