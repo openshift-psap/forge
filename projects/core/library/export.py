@@ -385,7 +385,9 @@ def caliper_export_entrypoint(
             if not prepare_artifact_export:
                 logger.info("No prepare_artifact_export hook configured")
             else:
-                hook_name = f"{prepare_artifact_export.__module__}.{prepare_artifact_export.__qualname__}"
+                hook_name = (
+                    f"{prepare_artifact_export.__module__}.{prepare_artifact_export.__qualname__}"
+                )
                 logger.info("Found prepare_artifact_export hook: %s", hook_name)
                 if disable_file_export:
                     logger.info("Skipping prepare_artifact_export because file export is disabled")
