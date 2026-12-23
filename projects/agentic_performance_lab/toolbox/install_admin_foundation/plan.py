@@ -1,0 +1,238 @@
+"""Render and review the admin-foundation installation plan."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from projects.agentic_performance_lab.toolbox import installer
+from projects.agentic_performance_lab.toolbox.install_admin_foundation.foundation import (
+    AdminFoundationError,
+    FoundationPlan,
+    FoundationTarget,
+    _sha256,
+    _write_json,
+)
+from projects.agentic_performance_lab.toolbox.install_admin_foundation.validation import (
+    _verify_install_permissions,
+)
+
+
+def _write_yaml(path: Path, documents: list[dict[str, Any]]) -> None:
+    payload = "---\n".join(yaml.safe_dump(item, sort_keys=False) for item in documents)
+    path.write_text(payload, encoding="utf-8")
+    os.chmod(path, 0o600)
+
+
+def _make_namespace(name: str, installation_id: str) -> dict[str, Any]:
+    return {
+        "apiVersion": "v1",
+        "kind": "Namespace",
+        "metadata": {
+            "name": name,
+            "labels": {
+                installer.INSTALLATION_LABEL: installation_id,
+                "pod-security.kubernetes.io/enforce": "restricted",
+                "pod-security.kubernetes.io/audit": "restricted",
+                "pod-security.kubernetes.io/warn": "restricted",
+            },
+        },
+    }
+
+
+def _resource_names(path: Path) -> list[dict[str, str]]:
+    names = []
+    for document in yaml.safe_load_all(path.read_text(encoding="utf-8")):
+        if not isinstance(document, dict):
+            continue
+        metadata = document.get("metadata") or {}
+        names.append(
+            {
+                "kind": str(document.get("kind") or ""),
+                "namespace": str(metadata.get("namespace") or ""),
+                "name": str(metadata.get("name") or ""),
+            }
+        )
+    return names
+
+
+def _verify_apply_review(
+    *,
+    apply: bool,
+    provided_sha256: str | None,
+    rendered_sha256: str,
+    allow_auto_apply: bool,
+) -> None:
+    if not apply:
+        return
+    if not provided_sha256 and not allow_auto_apply:
+        raise AdminFoundationError(
+            "--apply requires --review-sha256 from a prior REVIEW_READY report"
+        )
+    if provided_sha256 and provided_sha256 != rendered_sha256:
+        raise AdminFoundationError("rendered install diff changed after review")
+
+
+def _review_digest(
+    *,
+    files: dict[str, str],
+    pinned_assets: dict[str, Any],
+    resource_names: dict[str, list[dict[str, str]]],
+    target_server: str,
+    target_identity: str,
+    target_context: str,
+    source_commit: str,
+) -> str:
+    payload = {
+        "files": files,
+        "pinned_assets": pinned_assets,
+        "resource_names": resource_names,
+        "target": {
+            "api_server": target_server,
+            "context": target_context,
+            "identity": target_identity,
+        },
+        "source_commit": source_commit,
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def render_install_plan(target: FoundationTarget) -> FoundationPlan:
+    """Fetch pinned assets and render the controller, namespace, and Gateway manifests."""
+    arguments = target.arguments
+    config = target.configuration
+    installation_id = target.installation_id
+    namespaces = target.namespaces
+    storage_class = target.storage_class
+
+    assets = installer.fetch_pinned_install_assets(arguments.assets_dir)
+    controller_resources = config["resources"]["agent_sandbox_controller"]
+    controller_documents = installer.prefix_agent_sandbox_manifest(
+        assets["agent-sandbox-v1.0.2.yaml"].read_text(encoding="utf-8"),
+        installation_id=installation_id,
+        controller_namespace=namespaces["controller"],
+        controller_image=config["images"]["platform"]["agent_sandbox_controller"],
+        controller_resources=controller_resources,
+    )
+    output_dir = arguments.output_dir
+    output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    controller_path = output_dir / "controller-install.yaml"
+    _write_yaml(controller_path, controller_documents)
+    namespace_path = output_dir / "foundation-namespaces.yaml"
+    _write_yaml(
+        namespace_path,
+        [
+            _make_namespace(namespaces["gateway"], installation_id),
+        ],
+    )
+    install_inventory = installer.render_install_diff(
+        agent_sandbox_manifest=assets["agent-sandbox-v1.0.2.yaml"],
+        gateway_chart=assets["helm-chart-0.1.8.tgz"],
+        output_dir=output_dir / "rendered-install-diff",
+        installation_id=installation_id,
+        run_namespace=namespaces["run"],
+        gateway_namespace=namespaces["gateway"],
+        controller_namespace=namespaces["controller"],
+        workspace_size=config["sandbox"]["workspace"]["size"],
+        storage_class=storage_class,
+        gateway_requests=config["resources"]["gateway"]["requests"],
+        gateway_limits=config["resources"]["gateway"]["limits"],
+        gateway_auth=config["gateway_auth"],
+        platform_images=config["images"]["platform"],
+        controller_resources=controller_resources,
+        apply_requested=arguments.apply,
+    )
+    diff_files = {
+        "controller_install": str(controller_path),
+        "foundation_namespaces": str(namespace_path),
+        **install_inventory["files"],
+    }
+    diff_digests = {
+        key: _sha256(Path(path)) for key, path in diff_files.items() if Path(path).is_file()
+    }
+    names = {
+        "controller_install": _resource_names(controller_path),
+        "cluster_scoped": _resource_names(Path(install_inventory["files"]["cluster_scoped"])),
+        "namespaced": _resource_names(Path(install_inventory["files"]["namespaced"])),
+    }
+    review_sha256 = _review_digest(
+        files=diff_digests,
+        pinned_assets=install_inventory["versions"],
+        resource_names=names,
+        target_server=target.target_server,
+        target_identity=target.target_identity,
+        target_context=arguments.context,
+        source_commit=target.source_commit,
+    )
+    report: dict[str, Any] = {
+        "schema": "aharush-tandem/admin-foundation/v1",
+        "status": "REVIEW_READY",
+        "installation_id": installation_id,
+        "target": {
+            "api_server": target.target_server,
+            "context": arguments.context,
+            "identity": target.target_identity,
+        },
+        "source": {
+            "git_commit": target.source_commit,
+            "working_tree_clean": target.source_tree_clean,
+        },
+        "resolved_storage_class": storage_class,
+        "pinned_assets": install_inventory["versions"],
+        "resource_names": names,
+        "diff_files": diff_files,
+        "sha256": diff_digests,
+        "review_sha256": review_sha256,
+        "apply_requested": arguments.apply,
+    }
+    _write_json(output_dir / "admin-foundation-review.json", report)
+    return FoundationPlan(
+        target=target,
+        output_dir=output_dir,
+        install_inventory=install_inventory,
+        report=report,
+    )
+
+
+def verify_install_plan(plan: FoundationPlan, *, allow_auto_apply: bool = False) -> FoundationPlan:
+    """Check the rendered permissions and review hash before any cluster mutation."""
+    arguments = plan.target.arguments
+    if arguments.apply:
+        permission_resources = (
+            _resource_names(plan.output_dir / "controller-install.yaml")
+            + _resource_names(Path(plan.install_inventory["files"]["cluster_scoped"]))
+            + _resource_names(Path(plan.install_inventory["files"]["namespaced"]))
+            + [
+                {
+                    "kind": "Secret",
+                    "namespace": secret["namespace"],
+                    "name": secret["name"],
+                }
+                for secret in plan.install_inventory["secrets_created_by_helm"]
+            ]
+        )
+        _verify_install_permissions(
+            oc=plan.target.oc,
+            resources=permission_resources,
+            gateway_namespace=plan.target.namespaces["gateway"],
+        )
+    _verify_apply_review(
+        apply=arguments.apply,
+        provided_sha256=arguments.review_sha256,
+        rendered_sha256=plan.report["review_sha256"],
+        allow_auto_apply=allow_auto_apply,
+    )
+    if not arguments.apply:
+        return plan
+
+    report = {**plan.report, "status": "INSTALLING"}
+    _write_json(plan.output_dir / "admin-foundation-readiness.json", report)
+    return replace(plan, report=report)

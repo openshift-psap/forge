@@ -209,10 +209,12 @@ def test_render_install_diff_separates_cluster_scope_and_namespaced_objects(tmp_
             gateway_auth={"mode": "mtls"},
             platform_images=PLATFORM_IMAGES,
             controller_resources=CONTROLLER_RESOURCES,
+            apply_requested=True,
         )
 
     assert run.call_count == 2
-    assert inventory["apply_allowed"] is False
+    assert "apply_allowed" not in inventory
+    assert inventory["apply_requested"] is True
     assert inventory["counts"]["cluster_scoped"] == 6
     assert inventory["counts"]["namespaced"] == 3
     cluster_docs = list(yaml.safe_load_all((tmp_path / "review/cluster-scoped.yaml").read_text()))
@@ -234,6 +236,7 @@ def test_render_install_diff_separates_cluster_scope_and_namespaced_objects(tmp_
     gateway_values = yaml.safe_load(
         (tmp_path / "review/values/gateway-values.yaml").read_text(encoding="utf-8")
     )
+    assert gateway_values["server"]["sandboxNamespace"] == "aharush-tandem-lab01-os"
     assert "openshell.gateway" in gateway_values["gatewayConfig"]
     assert "gateway" not in gateway_values["gatewayConfig"].get("openshell", {})
     post_renderer = Path(inventory["files"]["gateway_post_renderer"])
@@ -373,7 +376,7 @@ def test_post_renderer_labels_resources_sets_namespace_and_budgets_certgen(tmp_p
         check=True,
     )
     documents = list(yaml.safe_load_all(rendered.stdout))
-    job, gateway, role = documents
+    job, gateway, role, sandbox_role, sandbox_binding = documents
     assert job["metadata"]["namespace"] == "aharush-tandem-lab01-os"
     assert job["metadata"]["labels"][INSTALLATION_LABEL] == "aharush-tandem-lab01"
     assert job["spec"]["template"]["spec"]["containers"][0]["resources"] == {
@@ -383,3 +386,27 @@ def test_post_renderer_labels_resources_sets_namespace_and_budgets_certgen(tmp_p
     assert gateway["spec"]["template"]["spec"]["hostUsers"] is False
     assert "namespace" not in role["metadata"]
     assert role["metadata"]["labels"][INSTALLATION_LABEL] == "aharush-tandem-lab01"
+    assert sandbox_role["kind"] == "Role"
+    assert sandbox_role["metadata"]["namespace"] == "aharush-tandem-lab01-os"
+    assert sandbox_role["metadata"]["labels"][INSTALLATION_LABEL] == "aharush-tandem-lab01"
+    assert sandbox_role["rules"] == [
+        {
+            "apiGroups": ["agents.x-k8s.io"],
+            "resources": ["sandboxes"],
+            "verbs": ["get", "list", "watch"],
+        }
+    ]
+    assert sandbox_binding["kind"] == "RoleBinding"
+    assert sandbox_binding["metadata"]["namespace"] == "aharush-tandem-lab01-os"
+    assert sandbox_binding["subjects"] == [
+        {
+            "kind": "ServiceAccount",
+            "name": "aharush-tandem-lab01-gateway",
+            "namespace": "aharush-tandem-lab01-os",
+        }
+    ]
+    assert sandbox_binding["roleRef"] == {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "Role",
+        "name": "aharush-tandem-lab01-gateway-sandbox-reader",
+    }

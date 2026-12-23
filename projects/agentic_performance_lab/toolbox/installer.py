@@ -362,6 +362,40 @@ certgen_resources = {CERTGEN_RESOURCES!r}
 cluster_scoped_kinds = {sorted(CLUSTER_SCOPED_KINDS)!r}
 default_namespace = {namespace!r}
 documents = list(yaml.safe_load_all(sys.stdin.read()))
+sandbox_reader_role = f"{{installation_id}}-gateway-sandbox-reader"
+documents.extend(
+    [
+        {{
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "Role",
+            "metadata": {{"name": sandbox_reader_role}},
+            "rules": [
+                {{
+                    "apiGroups": ["agents.x-k8s.io"],
+                    "resources": ["sandboxes"],
+                    "verbs": ["get", "list", "watch"],
+                }}
+            ],
+        }},
+        {{
+            "apiVersion": "rbac.authorization.k8s.io/v1",
+            "kind": "RoleBinding",
+            "metadata": {{"name": sandbox_reader_role}},
+            "subjects": [
+                {{
+                    "kind": "ServiceAccount",
+                    "name": f"{{installation_id}}-gateway",
+                    "namespace": default_namespace,
+                }}
+            ],
+            "roleRef": {{
+                "apiGroup": "rbac.authorization.k8s.io",
+                "kind": "Role",
+                "name": sandbox_reader_role,
+            }},
+        }},
+    ]
+)
 for document in documents:
     if not isinstance(document, dict):
         continue
@@ -598,7 +632,9 @@ def _render_documents(
         "serviceAccount": {"create": True, "name": f"{installation_id}-gateway"},
         "workspaceResources": {"enabled": False},
         "server": {
-            "sandboxNamespace": run_namespace,
+            # The first checkpoint creates only infrastructure namespaces. Point
+            # Gateway at its own namespace until the workload namespace is provisioned.
+            "sandboxNamespace": gateway_namespace,
             "dataStorageSize": "2Gi",
             "dataStorageClass": storage_class or "",
             "workspaceDefaultStorageSize": workspace_size,
@@ -760,6 +796,7 @@ def render_install_diff(
     gateway_auth: Mapping[str, Any],
     platform_images: Mapping[str, str],
     controller_resources: Mapping[str, Mapping[str, str]],
+    apply_requested: bool = False,
 ) -> dict[str, Any]:
     """Render only the Agent Sandbox and OpenShell Gateway install inventory."""
     cluster_scoped, namespaced, secret_refs = _render_documents(
@@ -830,8 +867,7 @@ def render_install_diff(
         "objects": objects,
         "secrets_created_by_helm": secret_refs,
         "pod_resource_inventory": _pod_resource_inventory(namespaced),
-        "apply_allowed": False,
-        "reason": "Cluster-scoped resources require a reviewed, authorized install diff.",
+        "apply_requested": apply_requested,
     }
     inventory_path = output_dir / "install-inventory.json"
     inventory_path.write_text(

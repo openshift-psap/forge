@@ -12,8 +12,8 @@ deployment:
     controller: aharush-tandem-lab01-controller
   storage_class: auto
   cluster_scoped_install_authorized: true
-  agent_sandbox_version: v1.0.2
-  openshell_chart_version: 0.1.8
+  apply: true
+  allow_auto_apply: true
 
 target:
   kubeconfig: null
