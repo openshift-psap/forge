@@ -2,7 +2,7 @@
 
 import requests
 
-from projects.core.dsl.utils.oci_registry import (
+from projects.core.library.oci_registry import (
     get_manifest,
     get_pull_token,
     platform_digests,

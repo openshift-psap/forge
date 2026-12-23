@@ -126,7 +126,7 @@ def main(ctx, preset):
     ensure_mlflow_destination_marker()
 
     if ctx.invoked_subcommand == "export-artifacts":
-        _remove_epp_digest_from_kpi_parameters()
+        ctx.obj.prepare_artifact_export = _remove_epp_digest_from_kpi_parameters
         if config.project.get_config("notifications.slack.channel_id"):
             from projects.llm_d.orchestration.nightly_slack import EppNightlySlackProvider
 
@@ -273,14 +273,9 @@ def _nightly_catalog_vaults() -> list[str]:
     return [config.project.get_config("platform.rhoai.custom_catalog.pull_secret.vault.name")]
 
 
-def _remove_epp_digest_from_kpi_parameters() -> None:
+def _remove_epp_digest_from_kpi_parameters(artifact_root: Path) -> None:
     if not config.project.get_config("runtime.requested_epp_digest"):
         return
-
-    export_from = config.project.get_config("caliper.export.from")
-    artifact_root = Path(export_from) if export_from else env.BASE_ARTIFACT_DIR
-    if not export_from and env.running_inside_fournos():
-        artifact_root = artifact_root.parent
 
     # The digest in kpis.json identifies the measured image. Only the final
     # test status should supply the MLflow parameter that the checker reads.

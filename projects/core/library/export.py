@@ -381,6 +381,9 @@ def caliper_export_entrypoint(
                 status.job_shutdown = JobShutdown.from_dict(shutdown_status)
                 logger.info(f"Added job shutdown status to dry run mock status: {shutdown_status}")
         else:
+            prepare_artifact_export = getattr(_ctx.obj, "prepare_artifact_export", None)
+            if prepare_artifact_export and not disable_file_export:
+                prepare_artifact_export(artifact_dir)
             status = run_caliper_orchestration_export(
                 artifact_dir=artifact_dir,
                 disable_censoring=disable_censoring,

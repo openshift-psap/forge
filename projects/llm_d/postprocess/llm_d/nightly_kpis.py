@@ -285,8 +285,9 @@ class EppNightlyPlugin(LlmDGuideLLMPlugin):
             if dump is None:
                 warnings.append("User-workload Prometheus dump unavailable")
             else:
-                start = benchmark["start_time"] + (benchmark.get("warmup_duration") or 0)
-                end = benchmark["end_time"] - (benchmark.get("cooldown_duration") or 0)
+                # GuideLLM reports the measurement boundaries after excluding warm-up and cooldown.
+                start = benchmark["start_time"]
+                end = benchmark["end_time"]
                 try:
                     kpis.extend(_prometheus_kpis(dump, start, end, serving, routers))
                 except (OSError, EOFError, zlib.error, ValueError) as error:

@@ -10,7 +10,7 @@ import requests
 from projects.core.dsl import entrypoint, execute_tasks, task
 from projects.core.dsl.log import logger
 from projects.core.dsl.utils import write_yaml
-from projects.core.dsl.utils.oci_registry import (
+from projects.core.library.oci_registry import (
     get_manifest,
     get_pull_token,
     platform_digests,
