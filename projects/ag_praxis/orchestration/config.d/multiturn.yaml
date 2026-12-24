@@ -1,0 +1,23 @@
+# Standalone source-built Praxis. Set site-specific values with Forge variable overrides.
+enabled: false
+
+namespace: praxis-multi-turn
+lifecycle: provision
+connection:
+  model: simulated-model # REMOVE THIS WHEN POSSIBLE
+  client_secret: praxis-file-client
+  ca_configmap: postgres-service-ca
+  results_pvc: benchmark-results
+stack:
+  praxis:
+    image: ghcr.io/praxis-proxy/ai:0.15 # praxis AI v0.15 prerelease
+    extra_policies: {}
+  postgres:
+    image: registry.redhat.io/rhel10/postgresql-18@sha256:1e1a140e30591ec84aa0d5953e1953dd1669025994e45241f5bf435c76c3b557  # Use the toolbox's pinned PostgreSQL 18 image.
+    storage:
+      class: praxis-local-pg # Local static class on the rani cluster; binds to a pre-provisioned PV.
+      size: 20Gi
+  results:
+    storage:
+      class: praxis-local-results
+      size: 20Gi

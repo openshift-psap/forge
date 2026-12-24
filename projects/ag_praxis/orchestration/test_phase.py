@@ -15,6 +15,8 @@ from projects.core.library.postprocess import (
 
 logger = logging.getLogger(__name__)
 
+KNOWN_ENDPOINTS = ("svc", "gw", "maas/default", "maas/ipp", "maas/praxis", "praxis-standalone")
+
 
 def _sim_served_model_names():
     """Return the list of served model names from config."""
@@ -166,7 +168,7 @@ def _build_benchmark_config(payload_name, sweep_name):
         if key in workloads:
             benchmark[key] = workloads[key]
 
-    model_name = config.project.get_config("platform.sim.model_name")
+    model_name = _served_model_name()
 
     workload_args = dict(workloads.get("args", {}))
     workload_args.update(
@@ -437,6 +439,32 @@ def _make_api_key_refresher(namespace, maas_gateway_url, curl_connect_to, subscr
     return _refresh
 
 
+def _export_praxis_client_token():
+    """Write the standalone Praxis client token to a local file, return its path."""
+    import base64
+    import os
+    import tempfile
+
+    from projects.core.dsl.utils.k8s import oc_get_json
+
+    namespace = config.project.get_config("multiturn.namespace")
+    client_secret = config.project.get_config("multiturn.connection")["client_secret"]
+
+    client = oc_get_json("secret", name=client_secret, namespace=namespace, handled_secretly=True)
+    encoded = client.get("data", {}).get("token")
+    if not encoded:
+        raise ValueError(f"Secret/{client_secret} in {namespace} must contain a 'token' entry")
+
+    token = base64.b64decode(encoded, validate=True)
+
+    fd, path = tempfile.mkstemp(prefix="praxis-client-token-", suffix=".key")
+    os.write(fd, token)
+    os.close(fd)
+    logger.info("Praxis client token written to %s (%d bytes)", path, len(token))
+
+    return path
+
+
 def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
     """Toggle praxis activation based on the endpoint name.
 
@@ -644,6 +672,9 @@ def _test_endpoint(
             refresh_api_key = _make_api_key_refresher(
                 test_namespace, maas_gateway_url, maas_curl_connect_to, subscription_name
             )
+
+        if ep_name == "praxis-standalone":
+            api_key_path = _export_praxis_client_token()
 
         _smoke_test(
             test_namespace,
@@ -931,13 +962,49 @@ def _reuse_gw_sim_endpoint(test_namespace):
     return endpoint_url
 
 
+def _validate_selected_endpoints(selected):
+    """Reject unknown endpoint names instead of silently benchmarking nothing."""
+    unknown = [ep for ep in selected if ep not in KNOWN_ENDPOINTS]
+    if unknown:
+        raise ValueError(
+            f"Unknown test.endpoints entries: {', '.join(unknown)}. "
+            f"Valid endpoints: {', '.join(KNOWN_ENDPOINTS)}."
+        )
+
+
+def _standalone_praxis_endpoint():
+    """Resolve the standalone Praxis endpoint URL from the multiturn settings."""
+    from projects.ag_praxis.toolbox.praxis_standalone.multiturn_praxis import praxis_endpoint
+
+    if not config.project.get_config("multiturn.enabled"):
+        raise ValueError(
+            "The praxis-standalone endpoint requires the multiturn stack, but "
+            "multiturn.enabled is false: apply the 'multiturn' preset so the prepare "
+            "phase provisions the stack before the test phase benchmarks it."
+        )
+
+    namespace = config.project.get_config("multiturn.namespace")
+    endpoint = praxis_endpoint(namespace)
+    logger.info("Standalone Praxis endpoint: %s", endpoint)
+    return endpoint
+
+
+def _served_model_name():
+    """Model name the benchmarked stack serves."""
+    if "praxis-standalone" in config.project.get_config("test.endpoints"):
+        return config.project.get_config("multiturn.connection")["model"]
+
+    return config.project.get_config("platform.sim.model_name")
+
+
 def _prepare_test_endpoints(test_namespace, maas_cfg):
     """Deploy sim(s), resolve gateway(s), and build endpoint list."""
     selected = config.project.get_config("test.endpoints")
+    _validate_selected_endpoints(selected)
     has_maas = any(ep.startswith("maas") for ep in selected)
     reuse_deployment = config.project.get_config("test.reuse_deployment")
 
-    model_name = config.project.get_config("platform.sim.model_name")
+    model_name = _served_model_name()
     endpoint_map = {}
     maas_endpoint = None
 
@@ -973,6 +1040,9 @@ def _prepare_test_endpoints(test_namespace, maas_cfg):
             )
             endpoint_map["svc"] = (svc_endpoint, None)
             logger.info("SVC endpoint (from gw sim): %s", svc_endpoint)
+
+    if "praxis-standalone" in selected:
+        endpoint_map["praxis-standalone"] = (_standalone_praxis_endpoint(), None)
 
     endpoints = [(name, *endpoint_map[name]) for name in selected if name in endpoint_map]
 

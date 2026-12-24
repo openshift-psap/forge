@@ -206,6 +206,15 @@ def prepare():
     # 'Forbidden' error on the openshift-monitoring configmap.
     ensure_kubeconfig_works()
 
+    if config.project.get_config("multiturn.enabled"):
+        logger.info("=== AG Praxis STANDALONE Project Prepare Phase ===")
+
+        import standalone_cli
+
+        inputs = standalone_cli.selected_inputs(praxis_image=None, praxis_version=None)
+        lifecycle = config.project.get_config("multiturn.lifecycle")
+        return standalone_cli.prepare_stack(**inputs, lifecycle=lifecycle)
+
     prepare_user_workload_monitoring(during="prepare")
 
     prepare_rhoai_operator()
@@ -247,6 +256,13 @@ def prepare():
 
 def cleanup():
     logger.info("=== AG Praxis Project Cleanup Phase ===")
+
+    if config.project.get_config("multiturn.enabled"):
+        logger.info("=== AG Praxis STANDALONE Project Cleanup Phase ===")
+
+        import standalone_cli
+
+        return standalone_cli.do_cleanup()
 
     maas_cfg = config.project.get_config("platform.maas")
 
