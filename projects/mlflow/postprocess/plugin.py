@@ -99,7 +99,7 @@ analysis_config = AnalysisConfig(
         "max_baseline_points": 5,
         "SCALAR_RELATIVE_CHANGE": {
             "min_baseline_points": 1,
-            "detector": "median",
+            "use_median": True,
             "directional": True,
         },
     },
