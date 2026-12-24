@@ -88,7 +88,10 @@ def _install_standalone(kubeconfig, target_context, backend, namespace, artifact
 
     cmd = ["bash", str(script), "-n", namespace, "-r", f"perf-{backend}"]
     if real == "postgresql":
-        pwd = _os.environ.get("DCH_PG_PASSWORD") or _os.environ.get("PGPASSWORD") or "test-password-123"
+        pwd = _os.environ.get("DCH_PG_PASSWORD") or _os.environ.get("PGPASSWORD")
+        if not pwd:
+            logger.error("DCH_PG_PASSWORD or PGPASSWORD must be set for postgres install")
+            return False
         cmd += ["-p", pwd]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
     (art / "install.log").write_text(
@@ -141,7 +144,9 @@ if HAS_DSL:
         if real == "postgresql":
             import os as _os2
 
-            pwd = _os2.environ.get("DCH_PG_PASSWORD") or _os2.environ.get("PGPASSWORD") or "test-password-123"
+            pwd = _os2.environ.get("DCH_PG_PASSWORD") or _os2.environ.get("PGPASSWORD")
+            if not pwd:
+                raise RuntimeError("DCH_PG_PASSWORD or PGPASSWORD must be set for postgres install")
             cmd += ["-p", pwd]
         shell.run(
             cmd,

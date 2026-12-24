@@ -86,7 +86,7 @@ def run_campaign(
         # Try to load real IDs from perf fixture state (report baseline)
         for candidate in [
             pathlib.Path("perf/state/connections.json"),
-            pathlib.Path("/Users/aharush/data-connect-hub/perf/state/connections.json"),
+            pathlib.Path(__file__).resolve().parents[5] / "perf/state/connections.json",
             pathlib.Path.home() / "data-connect-hub/perf/state/connections.json",
         ]:
             if candidate.exists():

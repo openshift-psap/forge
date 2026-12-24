@@ -25,13 +25,13 @@ dch_perf:
     namespace: opendatahub
     duration: 24h
     refresh_on_expiry: true
-  # Real IDs from perf/state/connections.json (auto-import if file exists; these are fallback)
+  # Populated from perf/state/connections.json at runtime; example placeholders below
   connection_ids:
-    postgres: 8439f960-f467-4097-a626-97ed20a1aec9
-    s3: f9616fac-d533-4c28-ba06-858e90c40076
-    milvus: 208e8e38-fc9d-4eaf-aeda-74596eb954bf
-    elasticsearch: a07ab77d-6a44-42d1-81b0-c2f7c138d9b4
-    neo4j: f778f70b-4bec-4fae-9e77-8e1a6ea6a5d1
+    postgres: 00000000-0000-4000-a000-000000000001
+    s3: 00000000-0000-4000-a000-000000000002
+    milvus: 00000000-0000-4000-a000-000000000003
+    elasticsearch: 00000000-0000-4000-a000-000000000004
+    neo4j: 00000000-0000-4000-a000-000000000005
   direct: {}
   sizings:
     default:
