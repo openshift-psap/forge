@@ -50,7 +50,7 @@ JOB_COMPLETION_GRACE_SECONDS = 60
 # controller would hit activeDeadlineSeconds first and delete the pods itself,
 # leaving nothing to capture.
 JOB_DEADLINE_MARGIN_SECONDS = 300
-DEFAULT_GUIDELLM_IMAGE = "ghcr.io/vllm-project/guidellm:v0.9.0"
+DEFAULT_GUIDELLM_IMAGE = "ghcr.io/vllm-project/guidellm:0.9.0"
 
 
 def job_active_deadline_seconds(timeout: int) -> int:
