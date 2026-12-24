@@ -104,11 +104,14 @@ to `forge-mlflow-trace-reply-upstream`, independently of midstream results.
 nightly.forge.configOverrides:
   ibmcloud.base_domain: clusters.example.com
   ibmcloud.resource_group: forge-mlflow
-  ibmcloud.release.image: quay.io/openshift-release-dev/ocp-release@sha256:REPLACE_ME
+  ibmcloud.ocp.sha: REPLACE_ME
 ```
 
 The IBM Cloud API key is resolved from the `ibmcloud-ipi` vault. The default
-region, zones and machine sizes are in `orchestration/config.d/ibmcloud.yaml`.
+region, zones, machine sizes, and OpenShift payload come from
+`projects/ibmcloud_cluster/defaults.yaml` through the project's
+`orchestration/config.d/ibmcloud.yaml` chunk; `ibmcloud.ocp.sha` pins the
+payload by digest, otherwise the `{version}-{arch}` tag is used.
 
 The default mode is RHOAI. Forge reads `orchestration/config.d/platform.yaml`
 and imports the toolbox image defaults from `toolbox/apply_infra/images.yaml`

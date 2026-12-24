@@ -316,10 +316,74 @@ def _merge_pull_secret_auths(
     return merged_secret
 
 
+# How long to wait for the machine config controller to render the new machine configs
+# after a pull secret update, before concluding that the update does not change the
+# nodes (no rollout to wait for).
+MCP_RENDER_OBSERVATION_SECONDS = 300
+
+
+def _mcp_config_names() -> dict[str, str | None]:
+    """Map each MachineConfigPool to the machine config it is rolling out."""
+    pools = oc_get_json("mcp")["items"]
+    return {
+        pool["metadata"]["name"]: pool.get("status", {}).get("configuration", {}).get("name")
+        for pool in pools
+    }
+
+
+def _pools_updated(pools: list[dict[str, Any]]) -> bool:
+    """True when every MachineConfigPool has its latest machine config rolled out.
+
+    An empty pool list is treated as NOT updated: an OCP cluster always has pools,
+    so an empty answer means the state is not readable (yet).
+    """
+    if not pools:
+        return False
+
+    for pool in pools:
+        conditions = {
+            condition.get("type"): condition.get("status")
+            for condition in pool.get("status", {}).get("conditions", [])
+        }
+        if conditions.get("Updated") != "True":
+            return False
+    return True
+
+
 def wait_for_rhoai_pull_secret_ready(
-    *, timeout_seconds: int = 600, poll_interval_seconds: int = 15
+    *,
+    mcp_config_before: dict[str, str | None] | None = None,
+    timeout_seconds: int = 1800,
+    poll_interval_seconds: int = 15,
 ) -> None:
+    """Wait until a cluster pull secret update has actually reached the nodes.
+
+    Polls until:
+    - the updated pull secret contains the required registries, and
+    - the machine config controller rendered a NEW machine config for EVERY pool
+      (each pool's status.configuration.name moved away from ``mcp_config_before``)
+      and every MachineConfigPool rolled it out (Updated=True).
+
+    ``mcp_config_before`` must be captured before the pull secret is written. Without
+    it, the Updated=True check reads the state of the PREVIOUS machine config and
+    succeeds before the MCO even notices the change, so pods created right after the
+    update pull with the old credentials and fail with ErrImagePull.
+
+    Requiring every pool matters: a pool still on the previous machine config also
+    reports Updated=True, so a wait satisfied by "any pool changed" can return while
+    the other pools' nodes still hold the old pull secret.
+
+    When no pool rendered a new config within MCP_RENDER_OBSERVATION_SECONDS of the
+    update, the update is assumed not to change the nodes (identical secret content)
+    and the wait continues on the current state only. Once any pool has rendered, the
+    remaining pools are waited for until ``timeout_seconds``.
+
+    When ``mcp_config_before`` is None, only the current state is checked.
+    """
     deadline = time.monotonic() + timeout_seconds
+    render_deadline = time.monotonic() + MCP_RENDER_OBSERVATION_SECONDS
+    any_render_observed = mcp_config_before is None
+    render_escape_triggered = mcp_config_before is None
     last_error: str | None = None
 
     while time.monotonic() < deadline:
@@ -327,16 +391,47 @@ def wait_for_rhoai_pull_secret_ready(
             pull_secret = _current_pull_secret_json()
             if not _registries_present(pull_secret, (*RHOAI_CATALOG_REGISTRIES, *RHOAI_REGISTRIES)):
                 raise RuntimeError("required RHOAI registries are not yet present in pull secret")
-            mcp_status = oc(
-                "get",
-                "mcp",
-                "-o",
-                r'jsonpath={.items[*].status.conditions[?(@.type=="Updated")].status}',
-                check=False,
-                log_stdout=False,
-                log_stderr=False,
-            ).stdout.strip()
-            if not mcp_status or "False" in mcp_status:
+
+            pools = oc_get_json("mcp")["items"]
+
+            if not render_escape_triggered:
+                config_now = {
+                    pool["metadata"]["name"]: pool.get("status", {})
+                    .get("configuration", {})
+                    .get("name")
+                    for pool in pools
+                }
+                stale_pools = [
+                    pool
+                    for pool, config in config_now.items()
+                    if config == mcp_config_before.get(pool)
+                ]
+
+                if stale_pools:
+                    if not any_render_observed and time.monotonic() >= render_deadline:
+                        logger.warning(
+                            "No machine config change observed within %ss of the pull secret "
+                            "update — the update does not change the nodes, continuing",
+                            MCP_RENDER_OBSERVATION_SECONDS,
+                        )
+                        render_escape_triggered = True
+                    else:
+                        raise RuntimeError(
+                            "machine config controller has not rendered the new pull secret yet "
+                            f"for pools: {', '.join(stale_pools)}"
+                        )
+                elif not any_render_observed:
+                    any_render_observed = True
+                    logger.info(
+                        "Machine config controller rendered a new config for pools: %s",
+                        ", ".join(
+                            pool
+                            for pool, config in config_now.items()
+                            if config != mcp_config_before.get(pool)
+                        ),
+                    )
+
+            if not _pools_updated(pools):
                 raise RuntimeError("machine config pools are still updating")
 
             logger.info(
@@ -368,6 +463,7 @@ def prepare_rhoai_pull_secret(custom_catalog: RhoaiCustomCatalogConfig) -> None:
         )
 
     current_secret = _current_pull_secret_json()
+    original_secret = current_secret
     required_registries = (*RHOAI_CATALOG_REGISTRIES, *RHOAI_REGISTRIES)
 
     if (
@@ -390,6 +486,7 @@ def prepare_rhoai_pull_secret(custom_catalog: RhoaiCustomCatalogConfig) -> None:
         temp_path = Path(temp_file.name)
 
     try:
+        mcp_config_before = _mcp_config_names()
         current_secret = _apply_vault_pull_secret(
             current_secret=current_secret,
             pull_secret_path=pull_secret_path,
@@ -428,7 +525,13 @@ def prepare_rhoai_pull_secret(custom_catalog: RhoaiCustomCatalogConfig) -> None:
     finally:
         temp_path.unlink(missing_ok=True)
 
-    wait_for_rhoai_pull_secret_ready()
+    # When the merged content is identical (force_pull_secret_update with an unchanged
+    # secret), the MCO renders no new machine config: skip the render observation.
+    secret_content_changed = current_secret != original_secret
+
+    wait_for_rhoai_pull_secret_ready(
+        mcp_config_before=mcp_config_before if secret_content_changed else None,
+    )
 
 
 def ensure_required_crds_before_dsc(rhoai: RhoaiOperatorConfig) -> None:

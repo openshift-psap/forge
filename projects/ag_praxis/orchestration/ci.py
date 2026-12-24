@@ -10,9 +10,9 @@ import types
 from datetime import datetime
 
 import click
-import prepare_phase
-import test_phase
 
+from projects.ag_praxis.orchestration import prepare_phase, test_phase
+from projects.ag_praxis.orchestration.slack_provider import PraxisSlackProvider
 from projects.caliper.orchestration.export import ensure_mlflow_destination_marker
 from projects.core.agentic_review.config_review import trigger_config_review_for_ci
 from projects.core.agentic_review.failure_review import agent_review_on_failure
@@ -29,6 +29,7 @@ from projects.core.library.export import (
 )
 from projects.core.nightly.entrypoint import nightly_entrypoint
 from projects.core.orchestration.replot import caliper_replot_entrypoint
+from projects.ibmcloud_cluster.orchestration import ci as ibmcloud
 from projects.rhoai.library.deploy import list_mandatory_vaults as rhoai_list_mandatory_vaults
 
 logger = logging.getLogger(__name__)
@@ -67,6 +68,20 @@ def init_vaults_for_phase(phase: str):
 def _resolve_nightly_vault(spec: dict) -> None:
     if spec.get("pipeline") == "nightly":
         spec["secretRefs"] = list(dict.fromkeys([*spec["secretRefs"], _catalog_vault()]))
+
+
+def _ibmcloud_lifecycle_vaults(spec: dict) -> list[str]:
+    """Request the IBM Cloud vault only for the ephemeral cluster pipeline.
+
+    The forge-cloud-cluster pipeline provisions the cluster before the workload
+    phases run; the lifecycle commands validate the spec and manage their own
+    vaults.
+    """
+    if spec.get("pipeline") != ibmcloud.PIPELINE:
+        return []
+
+    ibmcloud.validate_spec(spec)
+    return [ibmcloud.IBM_CLOUD_VAULT]
 
 
 def _signal_callback(sig, frame, log_file):
@@ -110,8 +125,17 @@ def main(ctx, preset):
         logger.info("No need to initialize the vaults for the resolve step")
         return
 
+    if ctx.invoked_subcommand in ibmcloud.LIFECYCLE_PHASES:
+        logger.info("The IBM Cloud lifecycle commands manage their own vaults")
+        return
+
     init_vaults_for_phase(ctx.invoked_subcommand)
     ensure_mlflow_destination_marker()
+
+    # Read by the export-artifacts entrypoint (send_completion_notifications);
+    # inert for the other phases -- PraxisSlackProvider.should_notify decides
+    # at notification time whether a run warrants a Slack message.
+    ctx.obj.notification_provider = PraxisSlackProvider()
 
     # if ctx.invoked_subcommand != "export-artifacts":
     #    ensure_kubeconfig_works()
@@ -171,6 +195,8 @@ def post_cleanup(ctx):
 main.add_command(caliper_export_entrypoint)
 main.add_command(caliper_replot_entrypoint)
 main.add_command(nightly_entrypoint)
+main.add_command(ibmcloud.create)
+main.add_command(ibmcloud.destroy)
 
 main.add_command(
     create_fournos_resolve_entrypoint(
@@ -183,6 +209,7 @@ main.add_command(
         ],
         hardware_resolver_func=test_phase.fournos_resolve_hardware_request,
         spec_resolver_func=_resolve_nightly_vault,
+        spec_vault_list_func=_ibmcloud_lifecycle_vaults,
     )
 )
 

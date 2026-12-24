@@ -81,7 +81,8 @@ class WrapperTests(unittest.TestCase):
             base_domain="example.com",
             resource_group="test",
         )
-        self.settings["release"]["image"] = "quay.io/test/release@sha256:" + "a" * 64
+        self.settings["ocp"]["image"] = "quay.io/test/release"
+        self.settings["ocp"]["sha"] = "a" * 64
         self.calls = []
         self.capture_node_count = (
             self.settings["control_plane"]["count"] + self.settings["workers"]["count"]
@@ -185,8 +186,9 @@ class WrapperTests(unittest.TestCase):
             ("workers", "count", True),
             ("workers", "count", -1),
             ("workers", "type", "invalid profile"),
-            ("release", "image", "quay.io/test/release:latest"),
-            ("release", "commit", "main"),
+            ("ocp", "image", "quay.io/test/release:latest"),
+            ("ocp", "sha", "not-a-digest"),
+            ("release", "commit", "master"),
             (None, "resource_group", "test\ninvalid"),
             (None, "unexpected", "unknown"),
         ):
@@ -199,8 +201,18 @@ class WrapperTests(unittest.TestCase):
                 self.assertFalse(self.state.exists())
                 self.assertEqual(self.calls, [])
 
+    def test_payload_pullspec_prefers_sha_over_tag_and_allows_main_revision(self):
+        settings = copy.deepcopy(self.settings)
+        settings["release"]["commit"] = "main"  # branch tip is a valid revision
+        settings["ocp"]["sha"] = "b" * 64
+        cluster = ClusterConfig.model_validate(settings)
+        self.assertEqual(cluster.ocp.pullspec(), "quay.io/test/release@sha256:" + "b" * 64)
+        settings["ocp"]["sha"] = None
+        cluster = ClusterConfig.model_validate(settings)
+        self.assertEqual(cluster.ocp.pullspec(), "quay.io/test/release:4.22.28-x86_64")
+
     def test_configuration_errors_do_not_echo_input_contents(self):
-        self.settings["release"]["image"] = "dummy-private-input"
+        self.settings["ocp"]["sha"] = "dummy-private-input"
         with self.assertRaises(ValueError) as error:
             ClusterConfig.model_validate(self.settings)
         self.assertNotIn("dummy-private-input", str(error.exception))
@@ -512,7 +524,7 @@ class WrapperTests(unittest.TestCase):
 
     def test_create_destroy_reuses_saved_inputs_and_installer_assets(self):
         created = self.run_action("create")
-        self.settings["release"]["image"] = "changed-after-create"
+        self.settings["ocp"]["sha"] = "changed-after-create"
         self.run_action("destroy")
         self.assertEqual(
             [step for step, _ in self.calls],
@@ -811,7 +823,7 @@ class WrapperTests(unittest.TestCase):
                     "ci_job.cluster": "ibmcloud",
                     "ibmcloud.base_domain": "example.com",
                     "ibmcloud.resource_group": "test",
-                    "ibmcloud.release.image": self.settings["release"]["image"],
+                    "ibmcloud.ocp.sha": self.settings["ocp"]["sha"],
                     "ibmcloud.zones": ["au-syd-2"],
                     "ibmcloud.control_plane.count": 3,
                     "ibmcloud.control_plane.type": "bxf-16x64",

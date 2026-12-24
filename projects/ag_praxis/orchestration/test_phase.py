@@ -15,6 +15,8 @@ from projects.core.library.postprocess import (
 
 logger = logging.getLogger(__name__)
 
+KNOWN_ENDPOINTS = ("svc", "gw", "maas/default", "maas/ipp", "maas/praxis", "praxis-standalone")
+
 
 def _sim_served_model_names():
     """Return the list of served model names from config."""
@@ -56,6 +58,16 @@ def _resolve_benchmark_config(benchmark_key: str) -> dict:
         merged.update(benchmark_args)
         benchmark["args"] = merged
 
+    # Same model default as the main sweep benchmarks (_build_benchmark_config):
+    # with workloads.validate_backend off, guidellm cannot auto-discover the
+    # model from the backend and requires an explicit --model. The warmup hit
+    # exactly this on the first 5k run (MLflow 06ccccd8): the named benchmark
+    # carried profile/data/constraint but no model, and the job creation
+    # failed before any warmup traffic ran.
+    benchmark.setdefault("args", {}).setdefault(
+        "model", config.project.get_config("platform.sim.model_name")
+    )
+
     return benchmark
 
 
@@ -67,8 +79,14 @@ def _execute_benchmark(
     api_key_file_path=None,
     ep_name=None,
     iteration=None,
+    skip_from_postprocessing=False,
 ):
-    """Run a resolved benchmark config."""
+    """Run a resolved benchmark config.
+
+    skip_from_postprocessing marks the results so GuideLLM post-processing
+    ignores them while they stay in the artifacts -- set for the warmup,
+    whose whole point is to be the run that pays the cold-cache cost.
+    """
     from projects.guidellm.library import benchconf as benchconf_lib
     from projects.guidellm.toolbox.run_guidellm_benchmark import build_guidellm_args
     from projects.guidellm.toolbox.run_guidellm_benchmark import (
@@ -104,6 +122,7 @@ def _execute_benchmark(
         artifact_dirname_suffix=artifact_suffix,
         api_key_file_path=api_key_file_path,
         iteration=iteration,
+        skip_from_postprocessing=skip_from_postprocessing,
         validate_backend=config.project.get_config("workloads.validate_backend"),
         keep_full_benchmark_file=config.project.get_config("workloads.keep_full_benchmark_file"),
         drop_request_details=config.project.get_config("workloads.drop_request_details"),
@@ -113,7 +132,13 @@ def _execute_benchmark(
 def _run_guidellm_warmup(
     test_namespace, endpoint_url, benchmark_key, ep_name=None, api_key_file_path=None
 ):
-    """Resolve a named warmup benchmark and run it."""
+    """Resolve a named warmup benchmark and run it.
+
+    The results are kept as artifacts but marked skip_from_postprocessing:
+    the warmup is deliberately the run that pays the cold-cache and
+    cold-connection cost, so counting it as a data point would drag the
+    reported numbers of whatever rate level it happens to resemble.
+    """
 
     with env.NextArtifactDir("benchmark"):
         benchmark = _resolve_benchmark_config(benchmark_key)
@@ -124,6 +149,7 @@ def _run_guidellm_warmup(
             benchmark_key,
             api_key_file_path=api_key_file_path,
             ep_name=ep_name,
+            skip_from_postprocessing=True,
         )
 
 
@@ -166,7 +192,7 @@ def _build_benchmark_config(payload_name, sweep_name):
         if key in workloads:
             benchmark[key] = workloads[key]
 
-    model_name = config.project.get_config("platform.sim.model_name")
+    model_name = _served_model_name()
 
     workload_args = dict(workloads.get("args", {}))
     workload_args.update(
@@ -397,6 +423,25 @@ def _resolve_maas_gateway_url():
     return gateway_url, curl_connect_to
 
 
+def _wait_maas_gateway_dns(maas_cfg):
+    """Wait for the gateway hostname's DNS record to resolve to the gateway.
+
+    The smoke request and the benchmark hit the external gateway hostname,
+    which only works once the ingress-operator's DNSRecord (hostname -> gateway
+    LoadBalancer) is published. Until then the wildcard *.apps record answers
+    instead, the default router returns its 503 default page, and the gateway
+    data plane never sees the traffic (observed 2026-12-22: the DNSRecord was
+    stuck in ProviderError because the CoreDNS instance on the ingress
+    operator's node could not reach the VPC DNS resolvers).
+    """
+    from projects.ag_praxis.toolbox.wait_gateway_dns import main as wait_gateway_dns_command
+
+    wait_gateway_dns_command.run(
+        gateway_name=maas_cfg["gateway"]["name"],
+        ingress_namespace=maas_cfg["gateway"]["namespace"],
+    )
+
+
 def _create_maas_api_key(namespace, maas_gateway_url, curl_connect_to, subscription_name):
     """Create an ephemeral MaaS API key via a short-lived pod."""
     from projects.ag_praxis.toolbox.create_maas_token import main as create_maas_token_command
@@ -435,6 +480,32 @@ def _make_api_key_refresher(namespace, maas_gateway_url, curl_connect_to, subscr
         return new_path
 
     return _refresh
+
+
+def _export_praxis_client_token():
+    """Write the standalone Praxis client token to a local file, return its path."""
+    import base64
+    import os
+    import tempfile
+
+    from projects.core.dsl.utils.k8s import oc_get_json
+
+    namespace = config.project.get_config("multiturn.namespace")
+    client_secret = config.project.get_config("multiturn.connection")["client_secret"]
+
+    client = oc_get_json("secret", name=client_secret, namespace=namespace, handled_secretly=True)
+    encoded = client.get("data", {}).get("token")
+    if not encoded:
+        raise ValueError(f"Secret/{client_secret} in {namespace} must contain a 'token' entry")
+
+    token = base64.b64decode(encoded, validate=True)
+
+    fd, path = tempfile.mkstemp(prefix="praxis-client-token-", suffix=".key")
+    os.write(fd, token)
+    os.close(fd)
+    logger.info("Praxis client token written to %s (%d bytes)", path, len(token))
+
+    return path
 
 
 def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
@@ -520,7 +591,8 @@ def _reensure_auth_caching(maas_cfg):
     praxis_cfg = config.project.get_config("platform.praxis")
     auth_cache_ttl = praxis_cfg.get("auth_cache_ttl")
     evaluator_cache_size = praxis_cfg.get("auth_evaluator_cache_size")
-    if auth_cache_ttl is None and evaluator_cache_size is None:
+    authorino_replicas = praxis_cfg.get("auth_replicas")
+    if auth_cache_ttl is None and evaluator_cache_size is None and authorino_replicas is None:
         return
 
     from projects.ag_praxis.toolbox.ensure_auth_caching import main as ensure_command
@@ -530,6 +602,27 @@ def _reensure_auth_caching(maas_cfg):
         ingress_namespace=maas_cfg["gateway"]["namespace"],
         auth_cache_ttl=auth_cache_ttl,
         evaluator_cache_size=evaluator_cache_size,
+        authorino_replicas=authorino_replicas,
+    )
+
+
+def _reensure_maas_api_db_pool(maas_cfg):
+    """Reconcile the maas-api DB pool settings right before the test.
+
+    Like the identity-metrics and auth-caching knobs, this is a live patch on
+    a maas-controller-rendered resource (no CR exposes the pool sizes), so it
+    is re-enforced per endpoint. Unlike them it runs for every maas endpoint
+    and in both directions: None values remove forge's env entries, restoring
+    the platform baseline -- a maas/default or null-configured endpoint must
+    not silently benchmark with a leftover pool override from a previous
+    endpoint.
+    """
+    from projects.ag_praxis.toolbox.ensure_maas_api_db_pool import main as ensure_command
+
+    ensure_command.run(
+        infra_namespace=maas_cfg["infra_namespace"],
+        max_open_conns=maas_cfg.get("api_db_max_open_conns"),
+        max_idle_conns=maas_cfg.get("api_db_max_idle_conns"),
     )
 
 
@@ -552,6 +645,7 @@ def _prepare_endpoint_state(ep_name, test_namespace, maas_cfg, model_name):
         return
 
     _register_maas_model(test_namespace, maas_cfg, model_name)
+    _reensure_maas_api_db_pool(maas_cfg)
     if ep_name == "maas/praxis":
         _reensure_identity_metrics(maas_cfg)
         _reensure_auth_caching(maas_cfg)
@@ -636,6 +730,7 @@ def _test_endpoint(
         refresh_api_key = None
         if ep_name.startswith("maas"):
             maas_gateway_url, maas_curl_connect_to = _resolve_maas_gateway_url()
+            _wait_maas_gateway_dns(maas_cfg)
             llmisvc_name = maas_cfg["llmisvc_name"]
             subscription_name = f"{test_namespace}-{llmisvc_name}-subscription"
             api_key_path = _create_maas_api_key(
@@ -644,6 +739,9 @@ def _test_endpoint(
             refresh_api_key = _make_api_key_refresher(
                 test_namespace, maas_gateway_url, maas_curl_connect_to, subscription_name
             )
+
+        if ep_name == "praxis-standalone":
+            api_key_path = _export_praxis_client_token()
 
         _smoke_test(
             test_namespace,
@@ -931,13 +1029,49 @@ def _reuse_gw_sim_endpoint(test_namespace):
     return endpoint_url
 
 
+def _validate_selected_endpoints(selected):
+    """Reject unknown endpoint names instead of silently benchmarking nothing."""
+    unknown = [ep for ep in selected if ep not in KNOWN_ENDPOINTS]
+    if unknown:
+        raise ValueError(
+            f"Unknown test.endpoints entries: {', '.join(unknown)}. "
+            f"Valid endpoints: {', '.join(KNOWN_ENDPOINTS)}."
+        )
+
+
+def _standalone_praxis_endpoint():
+    """Resolve the standalone Praxis endpoint URL from the multiturn settings."""
+    from projects.ag_praxis.toolbox.praxis_standalone.multiturn_praxis import praxis_endpoint
+
+    if not config.project.get_config("multiturn.enabled"):
+        raise ValueError(
+            "The praxis-standalone endpoint requires the multiturn stack, but "
+            "multiturn.enabled is false: apply the 'multiturn' preset so the prepare "
+            "phase provisions the stack before the test phase benchmarks it."
+        )
+
+    namespace = config.project.get_config("multiturn.namespace")
+    endpoint = praxis_endpoint(namespace)
+    logger.info("Standalone Praxis endpoint: %s", endpoint)
+    return endpoint
+
+
+def _served_model_name():
+    """Model name the benchmarked stack serves."""
+    if "praxis-standalone" in config.project.get_config("test.endpoints"):
+        return config.project.get_config("multiturn.connection")["model"]
+
+    return config.project.get_config("platform.sim.model_name")
+
+
 def _prepare_test_endpoints(test_namespace, maas_cfg):
     """Deploy sim(s), resolve gateway(s), and build endpoint list."""
     selected = config.project.get_config("test.endpoints")
+    _validate_selected_endpoints(selected)
     has_maas = any(ep.startswith("maas") for ep in selected)
     reuse_deployment = config.project.get_config("test.reuse_deployment")
 
-    model_name = config.project.get_config("platform.sim.model_name")
+    model_name = _served_model_name()
     endpoint_map = {}
     maas_endpoint = None
 
@@ -973,6 +1107,9 @@ def _prepare_test_endpoints(test_namespace, maas_cfg):
             )
             endpoint_map["svc"] = (svc_endpoint, None)
             logger.info("SVC endpoint (from gw sim): %s", svc_endpoint)
+
+    if "praxis-standalone" in selected:
+        endpoint_map["praxis-standalone"] = (_standalone_praxis_endpoint(), None)
 
     endpoints = [(name, *endpoint_map[name]) for name in selected if name in endpoint_map]
 

@@ -23,14 +23,40 @@ class ControlPlane(Workers):
 
 
 class Release(ContractModel):
-    image: str = Field(
-        pattern=r"^[^\s]+@sha256:[0-9a-f]{64}$",
-        description="OpenShift payload image pinned by SHA256 digest.",
-    )
     commit: str = Field(
-        pattern=r"^[0-9a-f]{40}$",
-        description="Full openshift/release scripts commit SHA.",
+        pattern=r"^(?:main|[0-9a-f]{40})$",
+        description="openshift/release scripts revision: a full commit SHA, or `main` for the branch tip.",
     )
+
+
+class Ocp(ContractModel):
+    """OpenShift payload selection: `sha` pins by digest, else the `{version}-{arch}` tag."""
+
+    image: str = Field(
+        pattern=r"^[a-z0-9._\-]+(/[a-z0-9._\-]+)+$",
+        description="Payload repository, without tag or digest.",
+    )
+    arch: str = Field(pattern=r"^[a-z0-9_]+$", description="Payload architecture (e.g. x86_64).")
+    version: str = Field(
+        pattern=r"^\d+(\.\d+)+(-[a-z0-9.\-]+)?$",
+        description="Payload version (e.g. 4.22.28); used in the tag when `sha` is not set.",
+    )
+    sha: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-f]{64}$",
+        description="Payload SHA256 digest; preferred over the tag when set.",
+    )
+
+    def pullspec(self) -> str:
+        """Digest-pinned pullspec when `sha` is set, else the `{version}-{arch}` tag."""
+        if self.sha:
+            return f"{self.image}@sha256:{self.sha}"
+        return f"{self.image}:{self.version}-{self.arch}"
+
+
+def ocp_pullspec(ocp: dict) -> str:
+    """Resolve the payload pullspec from a validated `ocp` settings mapping."""
+    return Ocp.model_validate(ocp).pullspec()
 
 
 class ClusterConfig(ContractModel):
@@ -42,6 +68,7 @@ class ClusterConfig(ContractModel):
     workers: Workers
     base_domain: str = Field(pattern=r"^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}$")
     resource_group: str = Field(default="", pattern=r"^[^\r\n\x00]*$")
+    ocp: Ocp
     release: Release
 
     @model_validator(mode="after")

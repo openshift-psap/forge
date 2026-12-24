@@ -261,6 +261,7 @@ def _child_run_url(verifier, job_name: str) -> str | None:
 
 @requires(
     cluster="nightly.fjob.cluster",
+    exclusive="nightly.fjob.exclusive",
     pipeline="nightly.fjob.pipeline",
     owner="nightly.fjob.owner",
     capture_pod_logs="nightly.fjob.capture_pod_logs",
@@ -314,6 +315,10 @@ def _create_fournos_job(
         _cfg.pipeline,
     )
 
+    exclusive = _cfg.exclusive
+    if exclusive is None:
+        exclusive = _cfg.cluster is not None
+
     try:
         job_context = submit_and_wait(
             project,
@@ -326,7 +331,7 @@ def _create_fournos_job(
             display_name=f"nightly {project} {version}",
             pipeline_name=_cfg.pipeline,
             env=job_env,
-            exclusive=_cfg.cluster is not None,
+            exclusive=exclusive,
             capture_pod_logs=_cfg.capture_pod_logs,
             wait=True,
         )

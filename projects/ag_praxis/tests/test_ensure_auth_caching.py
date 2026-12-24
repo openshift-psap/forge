@@ -23,12 +23,12 @@ def _metadata_rules(ttls: dict[str, int]) -> dict:
     }
 
 
-def _authorino_cr(cache_size=None) -> dict:
-    spec = (
-        {"listener": {}}
-        if cache_size is None
-        else {"listener": {}, "evaluatorCacheSize": cache_size}
-    )
+def _authorino_cr(cache_size=None, replicas=None) -> dict:
+    spec = {"listener": {}}
+    if cache_size is not None:
+        spec["evaluatorCacheSize"] = cache_size
+    if replicas is not None:
+        spec["replicas"] = replicas
     return {"metadata": {"name": "authorino", "namespace": "kuadrant-system"}, "spec": spec}
 
 
@@ -248,6 +248,92 @@ def test_enforce_once_succeeds_when_cache_size_in_effect(monkeypatch) -> None:
     assert calls["patches"] == []
 
 
+def test_enforce_once_patches_cache_size_and_replicas_in_one_roll(monkeypatch) -> None:
+    ensure_main, calls = _patch_ensure_module(
+        monkeypatch, authorino_cr=_authorino_cr(), authorino_deployment=_authorino_deployment(1)
+    )
+
+    ok, reason = ensure_main.enforce_once(
+        "maas-default-gateway", "openshift-ingress", "kuadrant-system", None, 3, 2
+    )
+
+    assert ok is False
+    assert "authorino-operator roll" in reason
+    # one patch, so one authorino roll -- not one per field
+    assert calls["patches"] == [{"spec": {"evaluatorCacheSize": 3, "replicas": 2}}]
+
+
+def test_enforce_once_patches_only_the_outdated_field(monkeypatch) -> None:
+    ensure_main, calls = _patch_ensure_module(
+        monkeypatch,
+        authorino_cr=_authorino_cr(3, replicas=1),
+        authorino_deployment=_authorino_deployment(3, replicas=1),
+    )
+
+    ok, reason = ensure_main.enforce_once(
+        "maas-default-gateway", "openshift-ingress", "kuadrant-system", None, 3, 2
+    )
+
+    assert ok is False
+    assert calls["patches"] == [{"spec": {"replicas": 2}}]
+    assert "replicas 1 -> 2" in reason
+
+
+def test_enforce_once_waits_for_the_replica_roll(monkeypatch) -> None:
+    ensure_main, calls = _patch_ensure_module(
+        monkeypatch,
+        authorino_cr=_authorino_cr(replicas=2),
+        # the CR carries replicas 2, the operator has not rendered it yet
+        authorino_deployment=_authorino_deployment(None, replicas=1),
+    )
+
+    ok, reason = ensure_main.enforce_once(
+        "maas-default-gateway", "openshift-ingress", "kuadrant-system", None, None, 2
+    )
+
+    assert ok is False
+    assert "spec.replicas 1, expected 2" in reason
+    assert calls["patches"] == []
+
+
+def test_enforce_once_waits_for_the_second_replica_to_be_ready(monkeypatch) -> None:
+    ensure_main, _ = _patch_ensure_module(
+        monkeypatch,
+        authorino_cr=_authorino_cr(replicas=2),
+        authorino_deployment=_authorino_deployment(None, ready=1, replicas=2),
+    )
+
+    ok, reason = ensure_main.enforce_once(
+        "maas-default-gateway", "openshift-ingress", "kuadrant-system", None, None, 2
+    )
+
+    assert ok is False
+    assert "not ready yet (1/2 replicas)" in reason
+
+
+def test_enforce_once_succeeds_when_cache_size_and_replicas_in_effect(monkeypatch) -> None:
+    ensure_main, calls = _patch_ensure_module(
+        monkeypatch,
+        authorino_cr=_authorino_cr(3, replicas=2),
+        authorino_deployment=_authorino_deployment(3, ready=2, replicas=2),
+    )
+
+    ok, reason = ensure_main.enforce_once(
+        "maas-default-gateway", "openshift-ingress", "kuadrant-system", None, 3, 2
+    )
+
+    assert ok is True
+    assert "evaluatorCacheSize 3, replicas 2 in effect" in reason
+    assert calls["patches"] == []
+
+
+def test_run_rejects_a_non_positive_replica_count() -> None:
+    from projects.ag_praxis.toolbox.ensure_auth_caching.main import run
+
+    with pytest.raises(ValueError, match="Invalid authorino_replicas"):
+        run(gateway_name="maas-default-gateway", authorino_replicas=0)
+
+
 def test_enforce_once_no_authorino_cr(monkeypatch) -> None:
     ensure_main, _ = _patch_ensure_module(monkeypatch, authorino_cr=None)
 
@@ -280,7 +366,11 @@ def test_reensure_auth_caching_skipped_when_unset(monkeypatch) -> None:
         "project",
         SimpleNamespace(
             get_config=lambda key, default=None: (
-                {"auth_cache_ttl": None, "auth_evaluator_cache_size": None}
+                {
+                    "auth_cache_ttl": None,
+                    "auth_evaluator_cache_size": None,
+                    "auth_replicas": None,
+                }
                 if key == "platform.praxis"
                 else default
             )
@@ -301,7 +391,11 @@ def test_reensure_auth_caching_runs_with_configured_values(monkeypatch) -> None:
         "project",
         SimpleNamespace(
             get_config=lambda key, default=None: (
-                {"auth_cache_ttl": 3600, "auth_evaluator_cache_size": 3}
+                {
+                    "auth_cache_ttl": 3600,
+                    "auth_evaluator_cache_size": 3,
+                    "auth_replicas": 2,
+                }
                 if key == "platform.praxis"
                 else default
             )
@@ -317,4 +411,5 @@ def test_reensure_auth_caching_runs_with_configured_values(monkeypatch) -> None:
         "ingress_namespace": "ns",
         "auth_cache_ttl": 3600,
         "evaluator_cache_size": 3,
+        "authorino_replicas": 2,
     }

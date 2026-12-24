@@ -1,0 +1,43 @@
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ name }}
+  namespace: {{ namespace }}
+  labels:
+    app.kubernetes.io/managed-by: forge
+    forge.openshift.io/project: ag_praxis
+spec:
+  # The deploy is a singleton, one-shot operation: no automatic retries, a
+  # failure must surface immediately (backoffLimit: 0) with its pod kept for
+  # log capture until cleanup_deployer_job runs.
+  backoffLimit: 0
+  # Strictly after the Forge-side wait deadline (see job_active_deadline_seconds)
+  # so that a hung deploy fails wait_for_deployer_job first and the pods
+  # survive for capture_deployer_logs.
+  activeDeadlineSeconds: {{ active_deadline_seconds }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: forge
+        forge.openshift.io/project: ag_praxis
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: maas-deployer
+          image: {{ image }}
+          # command and args are set by render_maas_deployer_job() — a
+          # generated shell script runs the whole deployment (dnf install,
+          # kustomize install, git clone, setup-database.sh, deploy.sh).
+          env:
+            - name: NAMESPACE
+              value: {{ applications_namespace }}
+          volumeMounts:
+            - name: kubeconfig
+              mountPath: /tmp/kubeconfig
+              subPath: kubeconfig
+              readOnly: true
+      volumes:
+        - name: kubeconfig
+          secret:
+            secretName: {{ secret_name }}

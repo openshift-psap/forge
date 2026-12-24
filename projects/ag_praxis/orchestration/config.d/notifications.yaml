@@ -1,0 +1,19 @@
+# Slack notifications for the ag_praxis nightly pipeline.
+#
+# This chunk is loaded under the `notifications` key (chunk file stem), so
+# `slack.channel_id` below resolves to `notifications.slack.channel_id`.
+#
+# PraxisSlackProvider (orchestration/slack_provider.py) posts the
+# pipeline-completion message to this channel from the export-artifacts step:
+#
+# - the nightly test run (the ephemeral-cluster child job spawned when a new
+#   RHOAI nightly version is detected): every run, success or failure;
+# - the nightly status run (the recurring parent job): failures only, so the
+#   frequent no-op nights -- no new version, nothing to test -- stay silent;
+# - PR-triggered runs: never, they report on their GitHub PR.
+#
+# The Slack bot token comes from the psap-forge-notifications vault, loaded
+# as an optional vault of the export phase (caliper.export.notifications in
+# caliper.yaml).
+slack:
+  channel_id: C0BEBS6929L

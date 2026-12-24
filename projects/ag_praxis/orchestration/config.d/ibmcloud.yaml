@@ -1,0 +1,16 @@
+# Provisioning defaults for the ephemeral IBM Cloud cluster created by the
+# forge-cloud-cluster pipeline (projects/ibmcloud_cluster). The chunk lands
+# under the 'ibmcloud' config key; see projects/ibmcloud_cluster/README.md.
+#
+# The generic shape (3x bxf-8x32 control plane, 3x bxf-16x64 workers), the
+# base domain, the OpenShift payload, and the openshift/release scripts
+# revision come from the component-owned defaults
+# (projects/ibmcloud_cluster/defaults.yaml); define here only what this
+# project overrides.
+#
+# The `kpouget-llmd-shape` preset (presets.d/presets.yaml) overrides the
+# shape for the `nightly-ibmcloud` nightly variant: an ephemeral cluster
+# shaped like kpouget-llmd.
+__defaults: projects/ibmcloud_cluster/defaults.yaml
+region: eu-gb
+zones: [eu-gb-1]

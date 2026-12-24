@@ -13,6 +13,48 @@ def test_validated_replica_count_valid() -> None:
     assert test_phase._validated_replica_count({"replica_count": 4}) == 4
 
 
+def test_resolve_benchmark_config_injects_model_default(monkeypatch) -> None:
+    """Named benchmarks (the warmup) need the same --model default as the sweep.
+
+    With workloads.validate_backend off, guidellm cannot auto-discover the
+    model from the backend and rejects the job; the warmup benchmark
+    definition carries no model (first 5k run, MLflow 06ccccd8).
+    """
+    from projects.ag_praxis.orchestration import test_phase
+    from projects.core.library import config
+
+    workloads = {
+        "benchmarks": {
+            "warmup": {
+                "job_name": "guidellm-warmup",
+                "args": {"profile": "kind=concurrent,streams=4"},
+            },
+            "explicit-model": {
+                "job_name": "guidellm-other",
+                "args": {"model": "custom-model"},
+            },
+        },
+        "args": {"max_seconds": 300},
+    }
+
+    def fake_get_config(key, *args, **kwargs):
+        if key == "workloads":
+            return workloads
+        if key == "platform.sim.model_name":
+            return "simulated-model"
+        raise AssertionError(f"unexpected get_config: {key}")
+
+    monkeypatch.setattr(config, "project", SimpleNamespace(get_config=fake_get_config))
+
+    resolved = test_phase._resolve_benchmark_config("warmup")
+    assert resolved["args"]["model"] == "simulated-model"
+    # the workloads-level args defaults are still merged in
+    assert resolved["args"]["max_seconds"] == 300
+
+    explicit = test_phase._resolve_benchmark_config("explicit-model")
+    assert explicit["args"]["model"] == "custom-model"
+
+
 def test_validated_replica_count_none_raises() -> None:
     from projects.ag_praxis.orchestration import test_phase
 
@@ -111,6 +153,63 @@ def test_execute_benchmark_passes_iteration(monkeypatch) -> None:
     )
 
     assert captured["iteration"] == 2
+
+
+def _capture_guidellm_run(monkeypatch) -> dict:
+    """Stub the GuideLLM toolbox entrypoint and return the captured kwargs."""
+    from projects.core.library import config
+    from projects.guidellm.toolbox.run_guidellm_benchmark import main as guidellm_main
+
+    config_values = {
+        "workloads.validate_backend": False,
+        "workloads.keep_full_benchmark_file": False,
+        "workloads.drop_request_details": False,
+    }
+    monkeypatch.setattr(
+        config,
+        "project",
+        SimpleNamespace(get_config=lambda key, default=None: config_values.get(key, default)),
+    )
+
+    captured = {}
+
+    def fake_run(**kwargs):
+        captured.update(kwargs)
+        return 0
+
+    monkeypatch.setattr(guidellm_main, "run", fake_run)
+    return captured
+
+
+def test_execute_benchmark_is_post_processed_by_default(monkeypatch) -> None:
+    from projects.ag_praxis.orchestration import test_phase
+
+    captured = _capture_guidellm_run(monkeypatch)
+
+    benchmark = {"job_name": "guidellm", "rate": "4", "replica_count": 1}
+    test_phase._execute_benchmark("test-namespace", "http://endpoint", benchmark, "smoke")
+
+    assert captured["skip_from_postprocessing"] is False
+
+
+def test_warmup_results_are_excluded_from_postprocessing(monkeypatch) -> None:
+    """The warmup pays the cold-cache cost: it must never become a data point."""
+    import contextlib
+
+    from projects.ag_praxis.orchestration import test_phase
+
+    captured = _capture_guidellm_run(monkeypatch)
+    monkeypatch.setattr(
+        test_phase,
+        "_resolve_benchmark_config",
+        lambda key: {"job_name": "guidellm-warmup", "replica_count": 2},
+    )
+    # the artifact layout is not what this test is about
+    monkeypatch.setattr(test_phase.env, "NextArtifactDir", lambda name: contextlib.nullcontext())
+
+    test_phase._run_guidellm_warmup("test-namespace", "http://endpoint", "warmup")
+
+    assert captured["skip_from_postprocessing"] is True
 
 
 def test_benchmark_iteration_count_valid(monkeypatch) -> None:

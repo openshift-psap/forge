@@ -32,7 +32,15 @@ workers:
 base_domain: ibm.rhperfscale.org
 resource_group: ""
 
+# OpenShift payload. `sha` (a 64-hex SHA256 digest) pins the payload by
+# digest when set; otherwise the `{version}-{arch}` tag of `image` is used.
+ocp:
+  image: "quay.io/openshift-release-dev/ocp-release"
+  arch: x86_64
+  version: 4.22.28
+  sha: null
+
 release:
-  image: "quay.io/openshift-release-dev/ocp-release@sha256:42a9a1ac910fb7c452f23b644c2e55f8ff64a36b14edf0614dd5521b2d2f0b78"
-  # openshift/release scripts revision.
+  # openshift/release scripts revision: a 40-hex commit SHA, or `main` to
+  # follow the tip of the branch.
   commit: a77def4dd18734b8d6fa453ad5cdbf4744f7e98c

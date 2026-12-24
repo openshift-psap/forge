@@ -212,7 +212,7 @@ def test_benchmark_resolution_applies_workload_defaults_and_per_benchmark_overri
     concurrent = runtime_config.get_benchmark_config()
     assert concurrent is not None
     assert concurrent["job_name"] == "guidellm-benchmark"
-    assert concurrent["image"] == "ghcr.io/vllm-project/guidellm:v0.8.1"
+    assert concurrent["image"] is None
     assert concurrent["pvc_size"] == "1Gi"
     assert concurrent["timeout_seconds"] == 3600
 
@@ -220,7 +220,7 @@ def test_benchmark_resolution_applies_workload_defaults_and_per_benchmark_overri
     multi_turn = runtime_config.get_benchmark_config()
     assert multi_turn is not None
     assert multi_turn["job_name"] == "guidellm-benchmark"
-    assert multi_turn["image"] == "ghcr.io/vllm-project/guidellm:v0.8.1"
+    assert multi_turn["image"] is None
     assert multi_turn["pvc_size"] == "1Gi"
     assert multi_turn["timeout_seconds"] == 7200
 
@@ -608,7 +608,29 @@ def test_custom_catalog_pull_secret_path_uses_explicit_vault_content(
 def test_wait_for_rhoai_pull_secret_ready_treats_empty_mcp_status_as_not_ready(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    mcp_outputs = iter(["", "True"])
+    mcp_states = iter(
+        [
+            {"items": []},
+            {
+                "items": [
+                    {
+                        "metadata": {"name": "master"},
+                        "status": {
+                            "configuration": {"name": "rendered-master-0001"},
+                            "conditions": [{"type": "Updated", "status": "True"}],
+                        },
+                    },
+                    {
+                        "metadata": {"name": "worker"},
+                        "status": {
+                            "configuration": {"name": "rendered-worker-0001"},
+                            "conditions": [{"type": "Updated", "status": "True"}],
+                        },
+                    },
+                ]
+            },
+        ]
+    )
     clock = {"value": 0.0}
 
     def _fake_monotonic() -> float:
@@ -619,7 +641,9 @@ def test_wait_for_rhoai_pull_secret_ready_treats_empty_mcp_status_as_not_ready(
     def _fake_sleep(_seconds: float) -> None:
         clock["value"] += 0.1
 
-    def _fake_oc_get_json(*args, **kwargs):
+    def _fake_oc_get_json(kind, *args, **kwargs):
+        if kind == "mcp":
+            return next(mcp_states)
         payload = {
             "auths": {
                 "quay.io": {"auth": "token-a"},
@@ -635,8 +659,6 @@ def test_wait_for_rhoai_pull_secret_ready_treats_empty_mcp_status_as_not_ready(
         }
 
     def _fake_oc(*args, **kwargs):
-        if args[:2] == ("get", "mcp"):
-            return type("Result", (), {"stdout": next(mcp_outputs), "returncode": 0})()
         raise AssertionError(f"Unexpected oc call: {args}")
 
     monkeypatch.setattr(rhoai_deploy, "oc_get_json", _fake_oc_get_json)
@@ -699,6 +721,18 @@ def test_prepare_rhoai_pull_secret_merges_dockerconfigjson_registry_auths(
     }
     merged_payload: dict[str, object] = {}
 
+    mcp_payload = {
+        "items": [
+            {
+                "metadata": {"name": "master"},
+                "status": {
+                    "configuration": {"name": "rendered-master-0001"},
+                    "conditions": [{"type": "Updated", "status": "True"}],
+                },
+            }
+        ]
+    }
+
     monkeypatch.setattr(
         rhoai_deploy.vault,
         "get_vault_content_path",
@@ -708,7 +742,13 @@ def test_prepare_rhoai_pull_secret_merges_dockerconfigjson_registry_auths(
             else staging_pull_secret_path
         ),
     )
-    monkeypatch.setattr(rhoai_deploy, "oc_get_json", lambda *args, **kwargs: current_secret)
+
+    def _fake_oc_get_json(kind, *args, **kwargs):
+        if kind == "mcp":
+            return mcp_payload
+        return current_secret
+
+    monkeypatch.setattr(rhoai_deploy, "oc_get_json", _fake_oc_get_json)
 
     def _fake_oc(*args, **kwargs):
         if args[:2] == ("set", "data"):
@@ -719,7 +759,13 @@ def test_prepare_rhoai_pull_secret_merges_dockerconfigjson_registry_auths(
         raise AssertionError(f"Unexpected oc call: {args}")
 
     monkeypatch.setattr(rhoai_deploy, "oc", _fake_oc)
-    monkeypatch.setattr(rhoai_deploy, "wait_for_rhoai_pull_secret_ready", lambda **kwargs: None)
+
+    wait_kwargs: dict[str, object] = {}
+    monkeypatch.setattr(
+        rhoai_deploy,
+        "wait_for_rhoai_pull_secret_ready",
+        lambda **kwargs: wait_kwargs.update(kwargs),
+    )
 
     rhoai_deploy.prepare_rhoai_pull_secret(
         rhoai_deploy.RhoaiCustomCatalogConfig.model_validate(
@@ -748,6 +794,8 @@ def test_prepare_rhoai_pull_secret_merges_dockerconfigjson_registry_auths(
     assert (
         merged_payload["auths"]["registry.stage.redhat.io/rhaii-early-access"]["auth"] == "token-b"
     )
+    # the pre-update machine config snapshot is forwarded so the wait can observe the change
+    assert wait_kwargs["mcp_config_before"] == {"master": "rendered-master-0001"}
 
 
 def test_model_and_deployment_profile_accept_yaml_list_strings() -> None:

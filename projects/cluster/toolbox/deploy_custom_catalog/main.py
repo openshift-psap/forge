@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from pathlib import Path
 
 from projects.core.dsl import always, entrypoint, execute_tasks, retry, shell, task, template
 
@@ -86,6 +87,37 @@ def apply_catalog_source(args, ctx):
     return f"Applied CatalogSource {args.catalog_source_name}"
 
 
+def _pod_failure(pods_output: str) -> str | None:
+    """Return the failure shown by the CatalogSource pod table, if any."""
+
+    if "ErrImagePull" in pods_output:
+        return "image pull error"
+
+    if "ImagePullBackOff" in pods_output:
+        return "image pull back off"
+
+    if "Failed" in pods_output:
+        return "failed to start"
+
+    return None
+
+
+def _capture_pod_status(args) -> Path:
+    """Describe the CatalogSource pods and store the output as artifacts/pod.status.txt.
+
+    The describe output carries the actual pull error message (unauthorized vs manifest
+    unknown vs ...), which the `oc get pods` table does not.
+    """
+
+    status_file = args.artifact_dir / "artifacts" / "pod.status.txt"
+    shell.run(
+        f"oc describe pod -l olm.catalogSource={args.catalog_source_name} -n {args.catalog_namespace}",
+        stdout_dest=status_file,
+        check=False,
+    )
+    return status_file
+
+
 @retry(attempts=24, delay=5)  # 2 minutes total (24 * 5s)
 @task
 def wait_for_catalog_source_pod_running(args, ctx):
@@ -111,16 +143,13 @@ def wait_for_catalog_source_pod_running(args, ctx):
             f"Multiple pods ({pod_count}) found for catalogSource {args.catalog_source_name}"
         )
 
-    # Check for image issues
-    if "ErrImagePull" in result.stdout:
-        raise RuntimeError(f"CatalogSource pod image pull error: {result.stdout.strip()}")
-
-    if "ImagePullBackOff" in result.stdout:
-        raise RuntimeError(f"CatalogSource pod image pull back off: {result.stdout.strip()}")
-
-    # Check for failed pods first - any failure should cause immediate error
-    if "Failed" in result.stdout:
-        raise RuntimeError(f"CatalogSource pod failed to start: {result.stdout.strip()}")
+    failure = _pod_failure(result.stdout)
+    if failure:
+        status_file = _capture_pod_status(args)
+        raise RuntimeError(
+            f"CatalogSource pod {failure}: {result.stdout.strip()}\n"
+            f"(pod describe captured in {status_file})"
+        )
 
     # Look for Running status in the output
     if "Running" in result.stdout:
