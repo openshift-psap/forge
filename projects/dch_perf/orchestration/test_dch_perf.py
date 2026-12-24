@@ -69,7 +69,6 @@ def _caliper_seed_real(
     timing.set_phase("benchmark", bench_start, bench_end)
     completion = CompletionData(success=success, message=message)
     # write one scenario per cell/arm — Caliper plugin reads these as inputs
-    demo = forge_env.ARTIFACT_DIR  # type: ignore[union-attr]
     # create_test_metadata helper needs one dir per scenario; seed with real labels
     # The real KPIs are injected by toolbox/analyze; we just ensure timing metadata.
     with forge_env.NextArtifactDir("dch_perf_seed_for_caliper"):  # type: ignore[union-attr]

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import pathlib
@@ -38,8 +37,6 @@ except Exception:
             return proc
 
     shell = _Shell()  # type: ignore
-    task = entrypoint = lambda fn: fn  # type: ignore
-    execute_tasks = lambda *_: None  # type: ignore
 
 
 def _artifact_dir(override: str | None = None) -> pathlib.Path:

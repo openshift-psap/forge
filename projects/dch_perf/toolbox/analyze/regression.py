@@ -12,7 +12,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[5]
 DEFAULT_BASELINE_JSON = ROOT / "forge" / "docs" / "baseline-report-20261203.json"
 DEFAULT_BASELINE_CSV = ROOT / "forge" / "docs" / "legacy-baseline.csv"
 
-from forge.projects.dch_perf.toolbox.analyze.baseline_loader import load_baseline, load_thresholds  # noqa: E402
+from forge.projects.dch_perf.toolbox.analyze.baseline_loader import (  # noqa: E402
+    load_baseline,
+    load_thresholds,
+)
 from forge.projects.dch_perf.toolbox.analyze.forge_loader import load_forge_results  # noqa: E402
 from forge.projects.dch_perf.toolbox.analyze.report_builder import build_report  # noqa: E402
 

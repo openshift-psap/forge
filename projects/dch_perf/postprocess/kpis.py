@@ -33,10 +33,23 @@ except Exception:
         return _wrap
 
     HigherBetter = LowerBetter = Format = KPIMetadata = _noop_deco  # type: ignore
-    create_label_extractor = lambda x: type("E", (), {"extract": lambda s, r: {}})()  # type: ignore
-    get_kpi_functions = lambda m: {}  # type: ignore
-    is_curve_kpi = lambda f: False  # type: ignore
-    build_catalog_from_functions = lambda m: []  # type: ignore
+
+    class _EmptyLabelExtractor:
+        def extract(self, record):
+            return {}
+
+    def create_label_extractor(x):
+        return _EmptyLabelExtractor()
+
+    def get_kpi_functions(m):
+        return {}
+
+    def is_curve_kpi(f):
+        return False
+
+    def build_catalog_from_functions(m):
+        return []
+
     KpiRecord = KpiComputationStatus = object  # type: ignore
     AnalysisConfig = object  # type: ignore
 

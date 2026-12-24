@@ -47,8 +47,6 @@ except Exception:
             return proc
 
     shell = _Shell()  # type: ignore
-    task = entrypoint = lambda fn: fn  # type: ignore
-    execute_tasks = lambda *_: None  # type: ignore
 
 TIER_ROWS = {"S": 100_000, "M": 1_000_000, "L": 10_000_000}
 
@@ -86,8 +84,12 @@ def _seed_one(backend: str, tier: str, shape: str = "narrow", verify_only: bool 
             env_ns = _os2.environ.get("DCH_PG_NAMESPACE") or _os2.environ.get("PERF_PG_NS")
             env_rel = _os2.environ.get("DCH_PG_RELEASE")
             # infer from backend: postgres uses perf-postgres, s3 uses seaweedfs etc
-            default_ns = {"postgres": "perf-postgres", "s3": "seaweedfs"}.get(backend, "perf-postgres")
-            default_rel = {"postgres": "perf-postgres", "s3": "seaweedfs"}.get(backend, "perf-postgres")
+            default_ns = {"postgres": "perf-postgres", "s3": "seaweedfs"}.get(
+                backend, "perf-postgres"
+            )
+            default_rel = {"postgres": "perf-postgres", "s3": "seaweedfs"}.get(
+                backend, "perf-postgres"
+            )
             ns = env_ns or default_ns
             rel = env_rel or default_rel
             cmd = ["bash", str(seeder), "--tier", tier, "--shape", shape, "-n", ns, "-r", rel]

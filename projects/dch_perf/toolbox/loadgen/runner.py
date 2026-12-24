@@ -179,6 +179,8 @@ def run_campaign(
 
     from forge.projects.dch_perf.toolbox.loadgen.otel import (
         collect as _otel_collect,
+    )
+    from forge.projects.dch_perf.toolbox.loadgen.otel import (
         patch_cluster as _otel_patch,
     )
 

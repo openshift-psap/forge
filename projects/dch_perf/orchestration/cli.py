@@ -124,14 +124,6 @@ def main(
         os.environ["DCH_TARGET_KUBECONFIG"] = str(target_kubeconfig)
         os.environ["DCH_TARGET_CONTEXT"] = str(target_context)
         os.environ["DCH_TARGET_API_SERVER"] = str(target_api_server)
-        if HAS_FORGE:
-            try:
-                from projects.core.library import config as _cfg
-
-                # will be applied in _init_forge via write_variables_override
-                pass
-            except Exception:
-                pass
     _init_forge(presets)
     # push target into Forge config if present
     if all(v is not None for v in trio) and HAS_FORGE:

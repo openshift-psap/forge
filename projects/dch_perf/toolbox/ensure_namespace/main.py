@@ -48,9 +48,6 @@ except Exception:
             pathlib.Path(p).mkdir(parents=True, exist_ok=True)
 
     shell = _Shell()  # type: ignore
-    task = lambda fn: fn  # type: ignore
-    entrypoint = lambda fn: fn  # type: ignore
-    execute_tasks = lambda *_: None  # type: ignore
 
 
 def _oc_base(kubeconfig: pathlib.Path | str | None, target_context: str | None) -> list[str]:

@@ -157,7 +157,6 @@ def run_regression(results_dir: pathlib.Path, plots_out: pathlib.Path, root: pat
         logger.info("No baseline at %s — skipping regression", baseline_json)
         return
     try:
-        from forge.projects.dch_perf.toolbox.analyze.regression import build_report as _reg_build
         from forge.projects.dch_perf.toolbox.analyze.regression import (
             _load_baseline as _reg_load_base,
         )
@@ -165,6 +164,7 @@ def run_regression(results_dir: pathlib.Path, plots_out: pathlib.Path, root: pat
             _load_forge_results as _reg_load_forge,
         )
         from forge.projects.dch_perf.toolbox.analyze.regression import _load_thresholds as _reg_thr
+        from forge.projects.dch_perf.toolbox.analyze.regression import build_report as _reg_build
 
         bl_path = baseline_json if baseline_json.exists() else baseline_csv
         baseline = _reg_load_base(bl_path)
@@ -182,11 +182,3 @@ def run_regression(results_dir: pathlib.Path, plots_out: pathlib.Path, root: pat
             )
     except Exception as exc:
         logger.warning("Regression compare failed: %s", exc, exc_info=True)
-    try:
-        from forge.projects.dch_perf.toolbox.analyze.legacy import compare_legacy
-
-        delta_path = plots_out / "delta-vs-legacy.md"
-        # kpis passed via outer scope — caller handles legacy separately if needed
-        _ = delta_path
-    except Exception:
-        pass

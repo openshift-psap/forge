@@ -10,11 +10,12 @@ import statistics
 import sys
 from pathlib import Path
 
+from forge.projects.dch_perf.toolbox.analyze.parity_baseline import parse_baseline
+from forge.projects.dch_perf.toolbox.analyze.parity_report import build_report
+from forge.projects.dch_perf.toolbox.analyze.parity_report import verdict as verdict
+
 ROOT = Path(__file__).resolve().parents[5]
 DEFAULT_BASELINE = ROOT / "forge" / "docs" / "baseline-report-20261203.json"
-
-from forge.projects.dch_perf.toolbox.analyze.parity_baseline import parse_baseline  # noqa: E402
-from forge.projects.dch_perf.toolbox.analyze.parity_report import build_report, verdict  # noqa: E402
 
 
 def load_forge_results(results_dir: Path) -> dict[tuple, dict]:

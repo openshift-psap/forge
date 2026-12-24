@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pathlib
-
 from forge.projects.dch_perf.toolbox.preflight.checks_standalone import (
     check_crd,
     check_flight,

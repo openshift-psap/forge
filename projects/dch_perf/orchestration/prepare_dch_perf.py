@@ -38,7 +38,10 @@ from forge.projects.dch_perf.orchestration.prepare_helpers import (  # noqa: E40
     pick_manifest,
     resolve_dcs_namespace,
 )
-from forge.projects.dch_perf.orchestration.target import cluster_target, have_forge_config  # noqa: E402
+from forge.projects.dch_perf.orchestration.target import (  # noqa: E402
+    cluster_target,
+    have_forge_config,
+)
 
 
 def prepare() -> int:
@@ -111,7 +114,9 @@ def prepare() -> int:
             timeout=120,
         )
         if rc not in (0, None, True):
-            logger.warning("wait_dcs_ready failed rc=%s — continuing (flight-service may still be Running)", rc)
+            logger.warning(
+                "wait_dcs_ready failed rc=%s — continuing (flight-service may still be Running)", rc
+            )
 
         _install_backends(cfg, cluster)
         _seed_datasets(cfg)
@@ -193,7 +198,9 @@ def _provision_fixtures(cfg: dict, cluster: dict) -> None:
         import pathlib as _pl
 
         if _pl.Path("perf/state/connections.json").exists():
-            logger.warning("provision_fixtures failed but perf/state/connections.json exists — continuing")
+            logger.warning(
+                "provision_fixtures failed but perf/state/connections.json exists — continuing"
+            )
         else:
             raise RuntimeError("provision_fixtures failed")
 
@@ -207,7 +214,9 @@ def _verify(cluster: dict) -> None:
         expected_api_server=cluster.get("expected_api_server"),
     )
     if rc is False:
-        logger.warning("verify_dch failed — continuing (rest/flight may need port-forward; test will gate)")
+        logger.warning(
+            "verify_dch failed — continuing (rest/flight may need port-forward; test will gate)"
+        )
 
 
 def cleanup() -> int:
@@ -240,7 +249,9 @@ def cleanup() -> int:
                 base_oc += ["--kubeconfig", str(cluster["kubeconfig"])]
             if cluster.get("target_context"):
                 base_oc += ["--context", str(cluster["target_context"])]
-            r = subprocess.run([*base_oc, "get", "ns", "-o", "name"], capture_output=True, text=True, timeout=15)
+            r = subprocess.run(
+                [*base_oc, "get", "ns", "-o", "name"], capture_output=True, text=True, timeout=15
+            )
             if r.returncode == 0:
                 for line in r.stdout.splitlines():
                     ns = line.strip().removeprefix("namespace/")

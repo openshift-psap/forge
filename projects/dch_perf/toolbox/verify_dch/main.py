@@ -39,9 +39,6 @@ except Exception:
             return proc
 
     shell = _Shell()  # type: ignore
-    task = lambda fn: fn  # type: ignore
-    entrypoint = lambda fn: fn  # type: ignore
-    execute_tasks = lambda *_: None  # type: ignore
 
 
 def _verify_standalone(artifact_dir=None) -> bool:

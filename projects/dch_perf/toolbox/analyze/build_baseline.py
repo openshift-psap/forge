@@ -65,7 +65,7 @@ def parse(source: pathlib.Path) -> list[dict]:
         arm = ARM_LABELS.get(config)
         if not arm:
             continue
-        for rung, idx in zip(RUNGS, range(4, 15)):
+        for rung, idx in zip(RUNGS, range(4, 15), strict=False):
             val, dirty = _clean(cells[idx])
             key = (backend, tier, shape, arm, rung)
             baseline.setdefault(key, {})["tps"] = val
@@ -76,7 +76,7 @@ def parse(source: pathlib.Path) -> list[dict]:
         arm = ARM_LABELS.get(config)
         if not arm:
             continue
-        for rung, idx in zip(RUNGS, range(4, 15)):
+        for rung, idx in zip(RUNGS, range(4, 15), strict=False):
             val, dirty = _clean(cells[idx])
             key = (backend, tier, shape, arm, rung)
             baseline.setdefault(key, {})["p95"] = val

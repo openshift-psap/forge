@@ -45,8 +45,6 @@ except Exception:
             return proc
 
     shell = _Shell()  # type: ignore
-    task = entrypoint = lambda fn: fn  # type: ignore
-    execute_tasks = lambda *_: None  # type: ignore
 
 
 def _artifact_dir() -> pathlib.Path:

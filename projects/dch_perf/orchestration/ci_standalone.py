@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import click
-
 import prepare_dch_perf
 import test_dch_perf
 

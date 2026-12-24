@@ -81,7 +81,7 @@ class ThroughputChartPlot:
             logger.debug("plotly throughput fallback: %s", exc)
             rows = "".join(
                 f"<tr><td>{html_lib.escape(str(x))}</td><td>{y:.2f}</td></tr>"
-                for x, y in zip(xs, ys)
+                for x, y in zip(xs, ys, strict=False)
             )
             return _write_simple_html(
                 output_file,
@@ -138,7 +138,7 @@ class LatencyChartPlot:
             logger.debug("plotly latency fallback: %s", exc)
             rows = "".join(
                 f"<tr><td>{html_lib.escape(str(x))}</td><td>{y:.2f} ms</td></tr>"
-                for x, y in zip(xs, ys)
+                for x, y in zip(xs, ys, strict=False)
             )
             return _write_simple_html(
                 output_file,
@@ -205,7 +205,7 @@ class ThrottlingChartPlot:
             logger.debug("plotly throttling fallback: %s", exc)
             rows = "".join(
                 f"<tr><td>{html_lib.escape(str(x))}</td><td>{y:.1f}%</td></tr>"
-                for x, y in zip(xs, ys)
+                for x, y in zip(xs, ys, strict=False)
             )
             note = "<p><em>No throttling detected.</em></p>" if all_zero else ""
             return _write_simple_html(

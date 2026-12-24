@@ -23,7 +23,12 @@ def have_forge_config() -> tuple[dict, pathlib.Path]:
                 if isinstance(data, dict):
                     # support both top-level and dch_perf: wrapper
                     cfg = data.get("dch_perf") if isinstance(data.get("dch_perf"), dict) else data
-                    art_raw = (cfg.get("collection", {}) or {}).get("artifact_dir") or (cfg.get("collection", {}) or {}).get("results_dir") if isinstance(cfg, dict) else None
+                    art_raw = (
+                        (cfg.get("collection", {}) or {}).get("artifact_dir")
+                        or (cfg.get("collection", {}) or {}).get("results_dir")
+                        if isinstance(cfg, dict)
+                        else None
+                    )
                     art = pathlib.Path(art_raw) if art_raw else ROOT / "forge-artifacts"
                     return cfg if isinstance(cfg, dict) else {}, art
             except Exception as exc:

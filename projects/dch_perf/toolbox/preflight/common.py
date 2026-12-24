@@ -38,10 +38,17 @@ except Exception:  # pragma: no cover
             return proc
 
     shell = _Shell()  # type: ignore
-    task = lambda fn: fn  # type: ignore
-    entrypoint = lambda fn: fn  # type: ignore
-    execute_tasks = lambda *_: None  # type: ignore
-    retry = lambda *a, **k: lambda fn: fn  # type: ignore
+
+    def task(fn):
+        return fn
+
+    entrypoint = task
+
+    def execute_tasks(*_):
+        return None
+
+    def retry(*args, **kwargs):
+        return task
 
 
 def artifact_dir() -> pathlib.Path:
