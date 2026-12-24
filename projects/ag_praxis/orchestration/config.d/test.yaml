@@ -32,6 +32,7 @@ endpoints:
 - maas/praxis
 # - maas/default
 # - maas/ipp
+# - praxis-standalone  # standalone multi-turn Praxis: https://praxis.<multiturn.namespace>.svc:8080 (multiturn preset)
 
 
 matrix_benchmarking:

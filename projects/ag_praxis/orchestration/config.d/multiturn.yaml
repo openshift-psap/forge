@@ -4,7 +4,7 @@ enabled: false
 namespace: praxis-multi-turn
 lifecycle: provision
 connection:
-  model: simulated-model
+  model: simulated-model # REMOVE THIS WHEN POSSIBLE
   client_secret: praxis-file-client
   ca_configmap: postgres-service-ca
   results_pvc: benchmark-results
