@@ -1,0 +1,10 @@
+__multiple: true
+
+multiturn:
+  test.namespace: praxis-multi-turn # workaround, should remove multiturn.namespace
+  prom.capture.enabled: false
+  multiturn.enabled: true
+  test.endpoints: [praxis-standalone]
+  # workload.... # your guidellm configuration
+  test.skip_finalizers: true
+  caliper.postprocess.enabled: false # enable this when guidellm works
