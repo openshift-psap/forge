@@ -384,6 +384,9 @@ class TestEndToEnd:
             report_dict = json.load(f)
         report = RegressionReport.from_dict(report_dict)
         assert report.analysis.status == OverallStatus.NO_BASELINE
+        assert report.results[0].verdict == Verdict.NO_BASELINE
+        assert report_dict["results"][0]["current_value"]["value"] == 100
+        assert report_dict["results"][0]["labels"]["distinct_keys"]["platform"] == "A100"
 
     def test_mixed_regression_and_pass(self, tmp_path):
         current_dir = tmp_path / "current"
@@ -537,3 +540,60 @@ class TestEndToEnd:
         assert report.tested.total_kpis == 1
         assert report.tested.pass_count == 1  # Note: pass_count field name in dataclass
         assert report.overall.verdict == OverallStatus.PASS
+
+
+@pytest.mark.parametrize("curve", [False, True])
+@pytest.mark.parametrize(
+    "higher,baseline,current,expected",
+    [
+        (True, 100, 150, Verdict.PASS),
+        (False, 100, 50, Verdict.PASS),
+        (True, 100, 89, Verdict.REGRESSION),
+        (False, 100, 111, Verdict.REGRESSION),
+        (False, 100, 110, Verdict.PASS),
+        (True, 0, 1, Verdict.PASS),
+        (True, 0, -1, Verdict.REGRESSION),
+        (False, 0, 1, Verdict.REGRESSION),
+        (False, 0, 0, Verdict.PASS),
+    ],
+)
+def test_direction_and_zero_baseline(curve, higher, baseline, current, expected):
+    def kpi(value):
+        return HierarchicalKpi(
+            kpi_id="metric",
+            value=value,
+            higher_is_better=higher,
+            is_curve=curve,
+            values=[[0, value], [1, value]] if curve else [],
+        )
+
+    test = HierarchicalTestEntry(run_id="cell")
+    algorithm = "CURVE_AUC_CHANGE" if curve else "SCALAR_RELATIVE_CHANGE"
+    rule = AnalysisConfig(regression_config={algorithm: {"directional": True}})
+    result = _run_regression_test(kpi(current), test, [(kpi(baseline), test)], rule)
+    assert result.verdict == expected
+    if baseline == 0 and current:
+        assert result.details["relative_change"] is None
+        assert result.details["absolute_change"] == current
+    json.dumps(result.details, allow_nan=False)
+
+
+@pytest.mark.parametrize(
+    "settings,before,after,expected",
+    [
+        ({}, 100, 80, Verdict.REGRESSION),
+        ({}, 0, 20, Verdict.PASS),
+        ({"directional": True}, 100, 80, Verdict.PASS),
+        ({"directional": True, "two_sided_kpis": ["tokens"]}, 100, 80, Verdict.REGRESSION),
+        ({"directional": True, "two_sided_kpis": ["tokens"]}, 100, 120, Verdict.REGRESSION),
+        ({"directional": True, "two_sided_kpis": ["tokens"]}, 0, -1, Verdict.REGRESSION),
+    ],
+)
+def test_scalar_two_sided_checks(settings, before, after, expected):
+    def kpi(value):
+        return HierarchicalKpi(kpi_id="tokens", value=value, higher_is_better=False)
+
+    test = HierarchicalTestEntry(run_id="cell")
+    config = AnalysisConfig(regression_config={"SCALAR_RELATIVE_CHANGE": settings})
+    result = _run_regression_test(kpi(after), test, [(kpi(before), test)], config)
+    assert result.verdict == expected

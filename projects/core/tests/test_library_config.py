@@ -473,6 +473,20 @@ def test_defaults_chunk_loads_component_presets(tmp_path: Path, monkeypatch) -> 
     assert core_config.project.get_config("tracing.enabled", print=False) is True
 
 
+def test_preset_can_select_the_job_pipeline(tmp_path: Path) -> None:
+    """ci_job.pipeline is a core field: a preset can set it, and the FournosJob
+    resolver turns it into spec.pipeline before the pipeline is launched."""
+    _init_with_presets(
+        tmp_path,
+        config={},
+        presets={"nightly-status": {"ci_job.pipeline": "nightly"}},
+    )
+
+    core_config.project.apply_preset("nightly-status")
+
+    assert core_config.project.get_config("ci_job.pipeline", print=False) == "nightly"
+
+
 def test_project_presets_override_component_presets(tmp_path: Path, monkeypatch) -> None:
     """The project's own presets.d/ wins when both define the same name."""
     _init_with_component_presets(

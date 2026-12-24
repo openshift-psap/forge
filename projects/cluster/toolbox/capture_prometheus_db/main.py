@@ -34,6 +34,7 @@ PROMETHEUS_NAMESPACE = "openshift-monitoring"
 PROMETHEUS_POD = "prometheus-k8s-0"
 PROMETHEUS_CONTAINER = "prometheus"
 TSDB_PATH = "/prometheus"
+COPY_CHUNK_BYTES = 16 * 1024 * 1024
 
 
 @entrypoint
@@ -177,39 +178,6 @@ def create_temp_tsdb_dir(args, ctx):
     return f"Created temp TSDB dir at {ctx.temp_dir}"
 
 
-def _copy_raw_from_pod(
-    local_path: Path, remote_path: str, expected_size: int, *, attempts: int = 3, **pod_kwargs
-) -> None:
-    """Copy the raw dump from the pod, retrying while the transfer comes up short.
-
-    `oc cp` streams through the same exec channel as `oc exec`, which can drop
-    the tail of large transfers while still reporting success; the size check
-    makes that detectable and retryable.
-    """
-    for attempt in range(1, attempts + 1):
-        result = oc_cp_from_pod(
-            remote_path, local_path, check=False, timeout_seconds=1800, **pod_kwargs
-        )
-        transferred = local_path.stat().st_size if local_path.exists() else 0
-        if result.returncode == 0 and transferred == expected_size:
-            return
-
-        logger.warning(
-            "Raw dump transfer attempt %d/%d failed "
-            "(returncode=%d, transferred=%d bytes, expected=%d)",
-            attempt,
-            attempts,
-            result.returncode,
-            transferred,
-            expected_size,
-        )
-
-    raise RuntimeError(
-        f"Could not copy the Prometheus dump from the pod after {attempts} attempts: "
-        f"expected {expected_size} bytes from {remote_path}."
-    )
-
-
 @task
 def dump_metrics(args, ctx):
     """Dump the TSDB on the pod, verify it, then copy it locally and quote label names."""
@@ -234,12 +202,17 @@ def dump_metrics(args, ctx):
     # The dump now lives on the pod filesystem: a pipeline killed mid-run
     # leaves a truncated stream, caught here instead of surfacing locally.
     oc_exec("gzip", "-t", remote_raw, **_pod_kwargs(ctx))
-    remote_size = int(oc_exec("stat", "-c", "%s", remote_raw, **_pod_kwargs(ctx)).stdout.strip())
 
     output_file = ctx.output_dir / "open_metrics.gz"
     with tempfile.TemporaryDirectory(dir=ctx.output_dir) as temp_dir:
         local_raw = Path(temp_dir) / "raw.gz"
-        _copy_raw_from_pod(local_raw, remote_raw, remote_size, **_pod_kwargs(ctx))
+        oc_cp_from_pod(
+            remote_raw,
+            local_raw,
+            chunk_size_bytes=COPY_CHUNK_BYTES,
+            timeout_seconds=1800,
+            **_pod_kwargs(ctx),
+        )
 
         corrected_file = Path(temp_dir) / output_file.name
         try:
@@ -248,10 +221,9 @@ def dump_metrics(args, ctx):
                 gzip.open(corrected_file, "wb", compresslevel=6) as destination,
             ):
                 copy_openmetrics_with_quoted_labels(source, destination)
-        except EOFError as exc:
+        except (EOFError, gzip.BadGzipFile) as exc:
             raise RuntimeError(
-                f"The copied Prometheus dump is corrupt: expected {remote_size} bytes,"
-                f" the local file holds {local_raw.stat().st_size}."
+                f"The copied Prometheus dump is corrupt ({local_raw.stat().st_size} bytes)"
             ) from exc
         corrected_file.replace(output_file)
 

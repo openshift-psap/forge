@@ -1,0 +1,40 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  namespace: {{ namespace | tojson }}
+  name: seaweedfs-init
+spec:
+  activeDeadlineSeconds: 120
+  backoffLimit: 1
+  template:
+    metadata:
+      labels:
+        app: seaweedfs-init
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: create-bucket
+          image: {{ image | tojson }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          envFrom:
+            - secretRef:
+                name: forge-mlflow-s3
+          env:
+            - name: HOME
+              value: /tmp
+            - name: AWS_DEFAULT_REGION
+              value: us-east-1
+          command: ["/bin/sh", "-ceu"]
+          args:
+            - |
+              aws configure set default.s3.addressing_style path
+              aws --endpoint-url "$MLFLOW_S3_ENDPOINT_URL" s3api head-bucket --bucket mlflow-benchmark ||
+                aws --endpoint-url "$MLFLOW_S3_ENDPOINT_URL" s3api create-bucket --bucket mlflow-benchmark

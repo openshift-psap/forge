@@ -31,6 +31,10 @@ spec:
     - name: forge-wait-for-step
       type: string
       default: "false"
+    - name: forge-wait-duration
+      type: string
+      default: "1200"
+      description: "Seconds the step waits for forge-wait-for-step to complete."
 
   steps:
     - name: forge
@@ -63,6 +67,8 @@ spec:
         value: "$(params.always-send-notification)"
       - name: PSAP_FORGE_WAIT_FOR_STEP
         value: "$(params.forge-wait-for-step)"
+      - name: PSAP_FORGE_WAIT_DURATION
+        value: "$(params.forge-wait-duration)"
 
       volumeMounts:
         - name: kubeconfig

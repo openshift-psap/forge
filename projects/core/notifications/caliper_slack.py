@@ -46,15 +46,24 @@ _GROUP_LABEL_KEYS = (
 )
 
 
+def _slack_setting(key: str, default=None):
+    from projects.core.library import config
+
+    if config.project is None:
+        return default
+    return config.project.get_config(f"notifications.slack.{key}", default, print=False, warn=False)
+
+
+def _always_send() -> bool:
+    enabled = _slack_setting("always_send")
+    return _slack_setting("notify_always", False) if enabled is None else enabled
+
+
 class CaliperSlackProvider(SlackNotificationProvider):
     """Config-driven Slack provider: channel_id + Caliper analyze report."""
 
     def get_channel_id(self) -> str:
-        from projects.core.library import config
-
-        channel_id = config.project.get_config(
-            "notifications.slack.channel_id", None, print=False, warn=False
-        )
+        channel_id = _slack_setting("channel_id")
         if not channel_id:
             raise ValueError("notifications.slack.channel_id must be set in config.yaml")
         if not isinstance(channel_id, str):
@@ -64,15 +73,11 @@ class CaliperSlackProvider(SlackNotificationProvider):
         return channel_id
 
     def should_notify(self, context: NotificationContext) -> bool:
-        from projects.core.library import config
-
         if context.finish_reason != FINISH_REASON_COMPLETED:
             # Failures and completed-with-censoring runs should always be
             # visible, but censoring is a warning rather than a test failure.
             return True
-        if config.project.get_config(
-            "notifications.slack.notify_always", False, print=False, warn=False
-        ):
+        if _always_send():
             return True
         report = load_analyze_report(context)
         if not report:
@@ -126,17 +131,30 @@ def format_caliper_slack_message(context: NotificationContext) -> str:
     if mlflow_url:
         parts.append(f"*MLflow:* <{mlflow_url}|View Run>")
 
+    dimension = _slack_setting("dimension")
     if interesting:
-        parts.append("*Changes:*\n" + format_interesting_changes(interesting))
-    elif context.finish_reason == FINISH_REASON_COMPLETED and report:
+        parts.append("*Changes:*\n" + format_interesting_changes(interesting, dimension))
+
+    if report and context.finish_reason in {
+        FINISH_REASON_COMPLETED,
+        FINISH_REASON_COMPLETED_WITH_CENSORING,
+    }:
+        rows = report.get("results") or []
+        unmatched = [row for row in rows if row.get("verdict") == "NO_BASELINE"]
         verdict = (report.get("overall") or {}).get("verdict") or (
             report.get("analysis") or {}
         ).get("status", "")
-        if verdict in ("NO_BASELINE",):
+        if not interesting and verdict in ("PASS", "no_regression"):
+            tested = sum(row.get("verdict") == "PASS" for row in rows)
+            noun = "KPI" if tested == 1 else "KPIs"
+            parts.append(f"_No significant KPI changes ({tested} {noun} compared)._")
+        if unmatched and _always_send():
+            parts.append(
+                "*Current KPIs (no comparable baseline):*\n"
+                + format_interesting_changes(unmatched, dimension)
+            )
+        elif not interesting and verdict == "NO_BASELINE":
             parts.append("_No historical baseline for regression comparison._")
-        elif verdict in ("PASS", "no_regression"):
-            tested = (report.get("overall") or {}).get("total_tested", 0)
-            parts.append(f"_No significant KPI changes ({tested} KPIs compared)._")
 
     return "\n".join(parts)
 
@@ -208,33 +226,50 @@ def interesting_results(report: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def format_interesting_changes(rows: list[dict[str, Any]]) -> str:
+def format_interesting_changes(rows: list[dict[str, Any]], dimension: str | None = None) -> str:
     """Format grouped KPI changes for Slack."""
     by_group: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
-        key = _group_key(row.get("labels") or {})
+        key = _group_key(row.get("labels") or {}, dimension)
         by_group.setdefault(key, []).append(row)
 
     lines: list[str] = []
-    for group in sorted(by_group):
+    for group in sorted(by_group, key=_group_order):
         lines.append(f"\n*{group}:*")
         for row in by_group[group]:
-            lines.append(_format_change_line(row))
+            if row.get("verdict") == "NO_BASELINE":
+                value = _unwrap_scalar(row.get("current_value"))
+                lines.append(f"  {_kpi_name(row)}: {_display_value(row, value)}")
+            else:
+                lines.append(_format_change_line(row))
     return "\n".join(lines).lstrip("\n")
 
 
 def _is_improvement(row: dict[str, Any]) -> bool:
-    if row.get("verdict") == "REGRESSION":
+    if row.get("verdict") in {"REGRESSION", "NO_BASELINE", "SKIPPED"}:
         return False
-    pct = _relative_change_pct(row)
     higher_is_better = bool(row.get("higher_is_better", True))
+    details = row.get("details") or {}
+    limits = details.get("config") or {}
+    if "max_absolute_regression" in limits:
+        delta = details.get("absolute_change", 0)
+        return (delta if higher_is_better else -delta) > limits["max_absolute_regression"]
+    pct = _relative_change_pct(row)
     threshold = _DEFAULT_INTERESTING_PCT
     if higher_is_better:
         return pct > threshold
     return pct < -threshold
 
 
-def _group_key(labels: dict[str, Any]) -> str:
+def _group_order(group: str):
+    value = group.partition("=")[2]
+    return (0, int(value)) if value.isdecimal() else (1, group)
+
+
+def _group_key(labels: dict[str, Any], dimension: str | None) -> str:
+    labels = {**labels, **labels.get("comparison_keys", {}), **labels.get("distinct_keys", {})}
+    if dimension and labels.get(dimension) not in (None, ""):
+        return f"{dimension}={labels[dimension]}"
     parts: list[str] = []
     for key in _GROUP_LABEL_KEYS:
         if key in labels and labels[key] not in (None, ""):
@@ -242,31 +277,49 @@ def _group_key(labels: dict[str, Any]) -> str:
     return " / ".join(parts) if parts else "default"
 
 
+def _kpi_name(row: dict[str, Any]) -> str:
+    return str(row.get("kpi_id") or "kpi").removeprefix("mcp_gw_").replace("_", " ")
+
+
+def _display_value(row: dict[str, Any], value: float | None) -> str:
+    if value is None:
+        return "n/a"
+    # Caliper reports values in the declared unit, including percentages on a 0–100 scale.
+    unit = row.get("unit")
+    if not unit:
+        return format_kpi_value(value, _guess_unit(row.get("kpi_id", "")))
+    if unit == "%":
+        return f"{value:.2f}%"
+    if unit == "ms":
+        return format_kpi_value(value, unit)
+    return f"{value:.5g} {unit}"
+
+
 def _format_change_line(row: dict[str, Any]) -> str:
-    kpi_id = str(row.get("kpi_id") or "kpi")
-    name = kpi_id.replace("mcp_gw_", "").replace("_", " ")
-    pct = _relative_change_pct(row)
-    details = row.get("details")
-    if not isinstance(details, dict):
-        details = {}
-    baseline = _unwrap_scalar(details.get("baseline_mean"))
+    details = row.get("details") or {}
+    baseline = _unwrap_scalar(details.get("baseline_median", details.get("baseline_mean")))
     if baseline is None:
         baseline = _unwrap_scalar(row.get("baseline_mean"))
     current = _unwrap_scalar(row.get("current_value"))
-    unit = _guess_unit(kpi_id)
-
-    baseline_s = format_kpi_value(baseline, unit) if baseline is not None else "n/a"
-    current_s = format_kpi_value(current, unit) if current is not None else "n/a"
+    pct = _relative_change_pct(row)
+    delta = details.get("absolute_change")
+    absolute = "max_absolute_regression" in (details.get("config") or {})
+    if delta is not None and (absolute or details.get("relative_change") is None):
+        amount = f"{abs(delta):g} pp" if row.get("unit") == "%" else _display_value(row, abs(delta))
+        decrease = delta < 0
+    else:
+        amount = f"{abs(pct):.1f}%"
+        decrease = pct < 0
 
     if row.get("verdict") == "REGRESSION":
-        direction = "dropped" if pct < 0 else "increased"
-        return (
-            f"  :red_circle: *{name}*: {direction} {abs(pct):.1f}% "
-            f"({baseline_s} \u2192 {current_s})"
-        )
+        icon = ":red_circle:"
+        direction = "dropped" if decrease else "increased"
+    else:
+        icon = ":large_green_circle:"
+        direction = "improved"
     return (
-        f"  :large_green_circle: *{name}*: improved {abs(pct):.1f}% "
-        f"({baseline_s} \u2192 {current_s})"
+        f"  {icon} *{_kpi_name(row)}*: {direction} {amount} "
+        f"({_display_value(row, baseline)} → {_display_value(row, current)})"
     )
 
 
@@ -324,6 +377,15 @@ def _format_metadata(context: NotificationContext, report: dict[str, Any] | None
     compare_keys = []
     if report:
         compare_keys = (report.get("analysis") or {}).get("config", {}).get("comparison_keys") or []
+
+    if report and not version:
+        refs = {
+            ref
+            for row in report.get("results", [])
+            if (ref := (row.get("labels") or {}).get("comparison_keys", {}).get("upstream_ref"))
+        }
+        if len(refs) == 1:
+            lines.append(f"*Upstream:* `{refs.pop()}`")
 
     if version:
         baseline_hint = _baseline_version_hint(report, compare_keys)

@@ -1,0 +1,114 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  namespace: {{ namespace | tojson }}
+  name: seaweedfs
+spec:
+{% if storage_class %}
+  storageClassName: {{ storage_class | tojson }}
+{% endif %}
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  namespace: {{ namespace | tojson }}
+  name: seaweedfs
+spec:
+  podSelector:
+    matchLabels:
+      app: seaweedfs
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ applications | tojson }}
+          podSelector:
+            matchLabels:
+              app: mlflow
+        - podSelector:
+            matchLabels:
+              app: seaweedfs-init
+      ports:
+        - protocol: TCP
+          port: 9000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: {{ namespace | tojson }}
+  name: seaweedfs
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: seaweedfs
+  template:
+    metadata:
+      labels:
+        app: seaweedfs
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: {{ storage_host | tojson }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: seaweedfs
+          image: {{ image | tojson }}
+          args: ["server", "-dir=/data", "-filer", "-s3", "-ip.bind=0.0.0.0", "-s3.port=9000"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          envFrom:
+            - secretRef:
+                name: forge-mlflow-s3
+          ports:
+            - name: s3
+              containerPort: 9000
+          resources:
+            requests:
+              memory: 256Mi
+              cpu: 250m
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: s3
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: s3
+            initialDelaySeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: seaweedfs
+---
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: {{ namespace | tojson }}
+  name: seaweedfs
+spec:
+  selector:
+    app: seaweedfs
+  ports:
+    - name: s3
+      port: 9000
+      targetPort: s3

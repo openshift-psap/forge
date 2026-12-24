@@ -60,7 +60,7 @@ def _resolve_class(dotted_path: str):
     return getattr(mod, class_name)
 
 
-def _get_fjob_env(fjob_env: dict) -> dict[str, str]:
+def _get_fjob_env(fjob_env: dict, extra_env: dict | None = None) -> dict[str, str]:
     """Build the env passed to the child FournosJob.
 
     ``fjob_env`` (``nightly.fjob.env``) maps env keys to their configured
@@ -74,27 +74,47 @@ def _get_fjob_env(fjob_env: dict) -> dict[str, str]:
     (``PULL_PULL_SHA``) *and* its PR identity (``PULL_NUMBER``): the Fournos
     bootstrap pins the child checkout on the SHA, while the PR number makes
     the child run report its result on the parent's PR.
+
+    Configured or inherited extraEnv values override matching env entries.
     """
     if not isinstance(fjob_env, dict) or not fjob_env:
         raise ValueError("nightly.fjob.env must be a non-empty mapping of env keys")
 
-    for env_key, configured in fjob_env.items():
-        if not isinstance(env_key, str) or not env_key.strip():
-            raise ValueError(f"nightly.fjob.env keys must be non-empty strings, got {env_key!r}")
-        if configured is None or isinstance(configured, str):
-            continue
-        if isinstance(configured, int) and not isinstance(configured, bool):
-            continue
-        raise ValueError(
-            f"nightly.fjob.env['{env_key}'] must be a string, an integer, or null, "
-            f"got {type(configured).__name__}"
-        )
+    def validate_env(mapping, config_name, *, optional=False):
+        if mapping is None and optional:
+            return
+        if not isinstance(mapping, dict):
+            raise ValueError(f"{config_name} must be a mapping of environment variables")
+        for env_key, configured in mapping.items():
+            if not isinstance(env_key, str) or not env_key.strip():
+                raise ValueError(f"{config_name} keys must be non-empty strings, got {env_key!r}")
+            if configured is None or isinstance(configured, str):
+                continue
+            if isinstance(configured, int) and not isinstance(configured, bool):
+                continue
+            raise ValueError(
+                f"{config_name}['{env_key}'] must be a string, an integer, or null, "
+                f"got {type(configured).__name__}"
+            )
+
+    validate_env(fjob_env, "nightly.fjob.env")
+    validate_env(extra_env, "nightly.fjob.extraEnv", optional=True)
 
     for env_key, configured in fjob_env.items():
         if configured:
-            return {env_key: str(configured)}
+            selected_env = {env_key: str(configured)}
+            break
+    else:
+        selected_env = {
+            env_key: inherited for env_key in fjob_env if (inherited := os.environ.get(env_key))
+        }
 
-    return {env_key: inherited for env_key in fjob_env if (inherited := os.environ.get(env_key))}
+    for env_key, configured in (extra_env or {}).items():
+        value = configured if configured is not None else os.environ.get(env_key)
+        if value is not None:
+            selected_env[env_key] = str(value)
+
+    return selected_env
 
 
 def _receive_image(receiver_name: str, receiver_cfg: dict) -> ResolvedImage:
@@ -182,8 +202,9 @@ def _child_job_failed(verifier, job_error) -> ci_lib.CIError:
     from the child never producing a verdict (``infra_failure``), instead of
     the generic ``internal_error`` the uncaught error would get.
 
-    The reported error stays short — the child job failed, with a link to its
-    MLflow run when one can be resolved. The FournosJob-level details (task
+    The reported error stays short — the child job name only. The link to the
+    child MLflow run, when one can be resolved, lives in the failure
+    notification, not in the exit reason. The FournosJob-level details (task
     counts, shutdown message) stay in the task logs and FAILURE.txt through
     the exception chain; the child run itself holds the failure cause.
     """
@@ -208,15 +229,13 @@ def _child_job_failed(verifier, job_error) -> ci_lib.CIError:
             f"The child job [`{job_error.job_name}`]({run_url}) failed.",
             markdown=True,
         )
-        message = f"The nightly child job failed (child run: {run_url})"
     else:
         ci_lib.add_notification_file(
             "nightly-child-failed",
             f"The child job `{job_error.job_name}` failed.",
         )
-        message = f"The nightly child job `{job_error.job_name}` failed."
 
-    return ci_lib.CIError(message, category)
+    return ci_lib.CIError(f"The nightly child job `{job_error.job_name}` failed.", category)
 
 
 def _child_run_url(verifier, job_name: str) -> str | None:
@@ -270,12 +289,13 @@ def _create_fournos_job(
         raise ValueError("nightly.forge.args must be null or a list of non-empty strings")
 
     fjob_env = config.project.get_config("nightly.fjob.env")
+    extra_fjob_env = config.project.get_config("nightly.fjob.extraEnv")
 
     # Fournos resolves PULL_NUMBER to its latest commit before this phase, so
     # a PR-launched parent carries a PULL_PULL_SHA consistent with its
     # PULL_NUMBER: forwarding both pins the child checkout on the same commit
     # while keeping the PR identity.
-    job_env = _get_fjob_env(fjob_env)
+    job_env = _get_fjob_env(fjob_env, extra_fjob_env)
 
     version = image.version
     overrides = dict(config.project.get_config("nightly.forge.configOverrides") or {})

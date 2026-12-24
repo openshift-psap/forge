@@ -1,0 +1,35 @@
+# Keep ODH midstream image testing and upstream source testing selectable independently.
+__defaults: projects/core/nightly/base_config.yaml
+
+source: midstream
+sources:
+  midstream:
+    receiver:
+      class: projects.core.nightly.resolvers.quay_receiver.QuayReceiver
+      image_key: images.mlflow
+      repository: opendatahub/mlflow
+      tag: odh-stable
+    verifier:
+      class: projects.core.nightly.verifiers.mlflow_verifier.CaliperMLflowVerifier
+      experiment: forge-mlflow-trace-reply-midstream
+      version_parameter: mlflow_image_digest
+      missing_experiment_is_empty: true
+  upstream:
+    receiver:
+      class: projects.core.nightly.resolvers.github_commit_receiver.GitHubCommitReceiver
+      ref_key: platform.upstream_ref
+      github_repo: mlflow/mlflow
+      branch: master
+    verifier:
+      class: projects.core.nightly.verifiers.mlflow_verifier.CaliperMLflowVerifier
+      experiment: forge-mlflow-trace-reply-upstream
+      version_parameter: mlflow_commit_sha
+      missing_experiment_is_empty: true
+  # The source is reserved until the downstream promotion/image path is agreed.
+  downstream: {}
+
+fjob:
+  pipeline: forge-cloud-cluster
+forge:
+  args: [nightly-matrix-midstream]
+  version_key: caliper.export.backend.mlflow.config.parameters.mlflow_image_digest

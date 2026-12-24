@@ -1,0 +1,7 @@
+postgresql: registry.redhat.io/rhel9/postgresql-18:latest
+seaweedfs: docker.io/chrislusf/seaweedfs:3.99
+aws_cli: docker.io/amazon/aws-cli:2.31.0
+mlflow: ""
+upstream_runtime: python:3.12-slim
+collector: docker.io/otel/opentelemetry-collector-contrib:0.128.0
+postgres_exporter: quay.io/prometheuscommunity/postgres-exporter:v0.17.0

@@ -14,7 +14,7 @@ import click
 import yaml
 
 from projects.core.library import ci as ci_lib
-from projects.core.library import env, run
+from projects.core.library import config, env, run
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +140,25 @@ def _patch_resolver_status(job_name: str, namespace: str, error_message: str | N
         logger.error(f"Failed to patch resolver status: {e}")
 
 
+def _resolve_pipeline(spec: dict) -> None:
+    """Let the configuration (e.g. a preset) select the pipeline the job runs.
+
+    The resolve step runs before the operator launches the pipeline, so updating
+    spec.pipeline here switches the pipeline the FournosJob executes.
+
+    spec.pipeline is deliberately not mapped into the variable overrides by
+    transform_fournos_config_to_variable_overrides(): the overrides are
+    re-applied after the presets during config.init(), and would override the
+    preset's pipeline choice.
+    """
+    pipeline = config.project.get_config("ci_job.pipeline")
+    if not pipeline or spec.get("pipeline") == pipeline:
+        return
+
+    logger.info(f"spec.pipeline: {spec.get('pipeline')!r} --> {pipeline!r} (from ci_job.pipeline)")
+    spec["pipeline"] = pipeline
+
+
 def _execute_fournos_resolve(
     *,
     vault_functions: list[Callable[[], list[str]]],
@@ -185,6 +204,11 @@ def _execute_fournos_resolve(
         fjob_obj = {"spec": {}}
 
     assert "spec" in fjob_obj, "FournosJob must have a spec section"
+
+    # The pipeline selection must come before the vault/spec resolution: the
+    # resolvers branch on spec['pipeline'] (e.g. to add the catalog vault for
+    # the nightly pipeline).
+    _resolve_pipeline(fjob_obj["spec"])
 
     # Step 1: Resolve vaults
     vaults = []

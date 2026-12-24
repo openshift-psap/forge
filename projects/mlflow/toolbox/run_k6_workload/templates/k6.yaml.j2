@@ -1,0 +1,46 @@
+apiVersion: batch/v1
+kind: Job
+metadata: {name: k6, namespace: {{ namespace | tojson }}}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      labels: {app: k6}
+    spec:
+      nodeSelector: {{ selector | tojson }}
+      serviceAccountName: default
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: k6
+          image: {{ image | tojson }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          env:
+            - {name: AGENTS, value: "{{ agents }}"}
+            - {name: MLFLOW_WORKSPACE_HEADER, value: {{ workspace_header | tojson }}}
+            - {name: MLFLOW_URL, value: {{ tracking_uri | tojson }}}
+            - {name: OTLP_URL, value: "https://collector.{{ namespace }}.svc:4318/v1/traces"}
+            - {name: SESSION_LENGTHS, value: '{{ lengths | tojson }}'}
+            - {name: SSL_CERT_FILE, value: /var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt}
+{% if auth_enabled %}
+            - {name: MLFLOW_AUTH_TOKEN_PATH, value: /var/run/secrets/kubernetes.io/serviceaccount/token}
+{% endif %}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              until test -f /replay/sessions.json; do sleep 1; done
+              exec k6 run --quiet --no-usage-report /scripts/replay.js
+          volumeMounts:
+            - {name: scripts, mountPath: /scripts, readOnly: true}
+            - {name: replay, mountPath: /replay}
+      volumes:
+        - name: scripts
+          configMap: {name: k6}
+        - name: replay
+          emptyDir: {}
