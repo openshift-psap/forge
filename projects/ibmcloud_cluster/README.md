@@ -66,18 +66,19 @@ inputs, and safe status information.
 Set `spec.executionEngine.forge.project` to the workload project and pass the IBM
 Cloud settings in its `configOverrides`. See the [MCP Gateway job example](../mcp_gateway/README.md#run-on-a-temporary-ibm-cloud-cluster).
 
-Fill in:
+`ibmcloud.resource_group` is optional. Omit it or leave it empty to let the OpenShift
+installer create a resource group for the cluster and remove it during teardown. The
+installer credentials need permission to create and delete resource groups. Supply a
+name to use an existing group that the installer leaves in place.
 
-- `ibmcloud.base_domain`: an authoritative domain configured in IBM CIS.
-- `ibmcloud.resource_group` is optional. Omit it or leave it empty to let the OpenShift
-  installer create a resource group for the cluster and remove it during teardown. The
-  installer credentials need permission to create and delete resource groups. Supply a
-  name to use an existing group that the installer leaves in place.
-- `ibmcloud.release.image`: an amd64 OpenShift payload pinned by SHA256 digest.
-
-MCP Gateway defaults live in `projects/mcp_gateway/orchestration/config.d/ibmcloud.yaml`: Sydney `au-syd`,
-zone `au-syd-1`, three `bxf-8x32` control-plane nodes and three `bxf-16x64` workers. Those
-values are configurable through normal overrides: `ibmcloud.control_plane.count`,
+Provisioning defaults are owned by this component in `projects/ibmcloud_cluster/defaults.yaml`
+(closed schema): three `bxf-8x32` control-plane nodes, three `bxf-16x64` workers, the
+`ibm.rhperfscale.org` base domain, the digest-pinned OpenShift payload, and the pinned
+openshift/release scripts revision, with `region`/`zones` left for each project to fill. A
+consuming project declares `__defaults: projects/ibmcloud_cluster/defaults.yaml` in its
+`config.d/ibmcloud.yaml` chunk and overrides only what it needs — e.g. AG Praxis selects
+`eu-gb`, zone `eu-gb-1`.
+Those values are configurable through normal overrides: `ibmcloud.control_plane.count`,
 `ibmcloud.control_plane.type`, `ibmcloud.workers.count`, and `ibmcloud.workers.type`.
 `ibmcloud.release.commit` pins the openshift/release scripts revision;
 `ibmcloud.release.image` selects the OpenShift payload.

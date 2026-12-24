@@ -1,0 +1,12 @@
+# Own provisioning defaults for the ephemeral cluster this project creates
+# (see the vault and export sections in config.yaml). The chunk lands under
+# the 'ibmcloud' config key.
+#
+# The generic shape (3x bxf-8x32 control plane, 3x bxf-16x64 workers), the
+# base domain, the digest-pinned OpenShift payload, and the pinned
+# openshift/release scripts revision come from the component-owned defaults
+# (projects/ibmcloud_cluster/defaults.yaml) — the same file consuming
+# workload projects inherit with their own `__defaults` chunk.
+__defaults: projects/ibmcloud_cluster/defaults.yaml
+region: au-syd
+zones: [au-syd-1]

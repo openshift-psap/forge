@@ -31,6 +31,15 @@ from projects.ibmcloud_cluster.toolbox.public import (
 )
 
 
+def _ibmcloud_settings() -> dict:
+    """The project's `ibmcloud` section: chunk merged on the component defaults."""
+    from projects.core.library.config import _apply_chunk_defaults
+
+    chunk_file = Path(__file__).parents[1] / "orchestration/config.d/ibmcloud.yaml"
+    merged, _ = _apply_chunk_defaults(chunk_file, yaml.safe_load(chunk_file.read_text()))
+    return merged
+
+
 class WrapperTests(unittest.TestCase):
     def setUp(self):
         # Other suites reset the global DSL registry; keep these tests independent
@@ -67,9 +76,7 @@ class WrapperTests(unittest.TestCase):
             json.dumps({"auths": {"example.com": {"auth": "test-credential"}}})
         )
         (self.vault_dir / "ssh-publickey").write_text("ssh-ed25519 AAAADUMMY test\n")
-        self.settings = yaml.safe_load(
-            (Path(__file__).parents[1] / "orchestration/config.yaml").read_text()
-        )["ibmcloud"]
+        self.settings = _ibmcloud_settings()
         self.settings.update(
             base_domain="example.com",
             resource_group="test",

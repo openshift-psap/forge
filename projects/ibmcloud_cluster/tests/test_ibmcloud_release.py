@@ -23,6 +23,15 @@ from projects.ibmcloud_cluster.toolbox.create import main
 from projects.ibmcloud_cluster.toolbox.public import ClusterConfig
 
 
+def _ibmcloud_settings() -> dict:
+    """The project's `ibmcloud` section: chunk merged on the component defaults."""
+    from projects.core.library.config import _apply_chunk_defaults
+
+    chunk_file = env.FORGE_HOME / "projects/ibmcloud_cluster/orchestration/config.d/ibmcloud.yaml"
+    merged, _ = _apply_chunk_defaults(chunk_file, yaml.safe_load(chunk_file.read_text()))
+    return merged
+
+
 class ReleaseTests(unittest.TestCase):
     def setUp(self):
         self.repo = env.FORGE_HOME.parent / "release"
@@ -31,9 +40,7 @@ class ReleaseTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
-        self.settings = yaml.safe_load(
-            (env.FORGE_HOME / "projects/ibmcloud_cluster/orchestration/config.yaml").read_text()
-        )["ibmcloud"]
+        self.settings = _ibmcloud_settings()
         self.settings.update(
             base_domain="example.com",
             resource_group="test",
