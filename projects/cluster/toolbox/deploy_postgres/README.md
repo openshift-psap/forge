@@ -36,11 +36,12 @@ The CA source requests injection. It contains no injected bundle. Forge saves pa
 and UIDs in the successful task context. Offline \`render()\` still returns objects.
 
 Two final \`@always\` tasks run on success and after a task failure. The first saves
-filtered YAML and descriptions for the verified Service, Deployment and owned
+raw YAML, descriptions and logs for the verified Service, Deployment and owned
 ReplicaSets and Pods. It requests up to 200 lines from the server and init container,
 including previous logs after restarts. The second records the named PVC's binding
 and capacity in \`pvc.yaml\`. An early failure can leave only source files and PVC
 status. Missing permissions or unavailable logs can leave incomplete diagnostics.
 
-Diagnostics skip Secrets and live ConfigMaps. Inspect logs before sharing artifacts.
+Diagnostics skip Secrets and live ConfigMaps, but everything else is captured
+verbatim. Inspect the captured logs before sharing artifacts.
 For failed tasks, start with \`task.log\` and check \`task-always.log\` for collection errors.

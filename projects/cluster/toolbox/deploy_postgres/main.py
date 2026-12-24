@@ -7,11 +7,12 @@ from pathlib import Path
 
 import yaml
 
-from projects.cluster.toolbox.workloads import capture_claim, capture_workload
 from projects.core.dsl import always, entrypoint, execute_tasks, retry, task
 from projects.core.dsl.template import render_template
 from projects.core.dsl.utils import write_yaml
 from projects.core.dsl.utils.k8s import matches_declared_fields, oc, oc_get_json
+
+from .workloads import capture_claim, capture_workload
 
 POSTGRES_PORT = 5432
 DEFAULT_LABELS = {"app.kubernetes.io/managed-by": "forge"}

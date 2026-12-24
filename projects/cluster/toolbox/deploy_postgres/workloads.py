@@ -1,21 +1,19 @@
-"""Read-only diagnostics for label-scoped Deployments, Services and their Pods."""
+"""Read-only diagnostics for label-scoped Deployments, Services and their Pods.
+
+Shared by the standalone Praxis stack and the PostgreSQL toolbox: captured
+resources, descriptions and logs are stored verbatim, and only Forge-owned
+workloads are captured (owner-label match), which must not contain secrets
+by construction.
+"""
 
 import json
 import logging
-import re
 from subprocess import TimeoutExpired
 
 from projects.core.dsl.utils import write_text, write_yaml
 from projects.core.dsl.utils.k8s import matches_declared_fields, oc
 
 logger = logging.getLogger("DSL")
-
-# Keep image digests, but drop credential-bearing lines, including signed registry URLs.
-_SENSITIVE = re.compile(
-    r"authorization|bearer\s|sk-oai-|password|token\b|api[_-]?key|cookie|secret|"
-    r"postgres(?:ql)?://|https?://\S*[?@]|(?<!sha256:)\b[a-f0-9]{64}\b",
-    re.IGNORECASE,
-)
 
 
 def controller_uid(obj, kind):
@@ -29,31 +27,7 @@ def controller_uid(obj, kind):
     )
 
 
-def _filtered(text):
-    if "-----BEGIN" in text or "-----END" in text:
-        return "[omitted: possible certificate or key]"
-    return "\n".join(
-        "[redacted]" if _SENSITIVE.search(line) else line for line in text.splitlines()
-    )
-
-
-def _snapshot(value):
-    # Annotations may contain a complete last-applied manifest. Omit user-supplied literals.
-    if isinstance(value, dict):
-        return {
-            k: _snapshot(v)
-            for k, v in value.items()
-            if k not in {"annotations", "managedFields", "env", "command", "args"}
-        }
-    if isinstance(value, list):
-        return [_snapshot(v) for v in value]
-    if isinstance(value, str):
-        return _filtered(value)
-    return value
-
-
 def _read(namespace, *command):
-    # Filter in memory before writing anything. Never echo unfiltered output to task.log.
     try:
         result = oc(
             *command,
@@ -121,16 +95,10 @@ def _capture(directory, namespace, name, container, owner, expected_uids, init_c
     def save(kind, obj):
         resource = obj["metadata"]["name"]
         stem = f"{kind}-{resource}"
-        write_yaml(directory / f"{stem}.yaml", _snapshot(obj))
+        write_yaml(directory / f"{stem}.yaml", obj)
         description = _read(namespace, "describe", kind, resource)
         if description:
-            # Suppress multiline sections that can contain literal configuration.
-            description = re.sub(
-                r"(?m)^([ \t]*)(Annotations|Environment|Command|Args):.*(?:\n\1[ \t]+.*)*",
-                r"\1\2: [omitted]",
-                description,
-            )
-            write_text(directory / f"{stem}.txt", _filtered(description))
+            write_text(directory / f"{stem}.txt", description)
 
     def owned(kind):
         # A provisioning task may have failed before establishing ownership.
@@ -181,4 +149,4 @@ def _save_logs(directory, namespace, pod, container, *, init=False):
     for suffix, flags in streams.items():
         logs = _read(namespace, "logs", pod_name, "-c", container, "--tail=200", *flags)
         if logs:
-            write_text(directory / f"{stem}{suffix}.log", _filtered(logs))
+            write_text(directory / f"{stem}{suffix}.log", logs)

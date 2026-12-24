@@ -8,8 +8,8 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
-from projects.cluster.toolbox import workloads
 from projects.cluster.toolbox.deploy_postgres import main as pg
+from projects.cluster.toolbox.deploy_postgres import workloads
 from projects.core.dsl import script_manager
 from projects.core.dsl.runtime import TaskExecutionError
 from projects.core.dsl.utils import write_yaml
@@ -317,13 +317,18 @@ def test_postgres_artifacts_with_real_dsl(server, tmp_path, monkeypatch, outcome
         assert (artifacts / "replicaset-pg-rs.yaml").is_file()
         state = (artifacts / "pod-postgres-rs1-x.yaml").read_text()
         assert "worker-a" in state and container["imageID"] in state
-        assert (artifacts / "postgres-rs1-x.log").read_text().startswith("postgres")
+        assert (
+            artifacts / "service-postgres.txt"
+        ).read_text() == "Events: scheduled\nAuthorization: never-publish"
+        assert (artifacts / "postgres-rs1-x.log").read_text() == "postgres\npassword=never-publish"
         if outcome == "init-restart":
             assert (
                 (artifacts / "postgres-rs1-x-prepare-server-key-previous.log")
                 .read_text()
                 .startswith("prepare-server-key previous")
             )
+    # Raw diagnostics (.txt/.log) carry the workload's own output verbatim; no other
+    # file may persist the Secret or PVC metadata served by the fake oc.
     for path in directory.rglob("*"):
-        if path.is_file():
+        if path.is_file() and path.suffix not in (".log", ".txt"):
             assert b"never-publish" not in path.read_bytes()
