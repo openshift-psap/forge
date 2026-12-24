@@ -18,6 +18,17 @@ SHARDS = {
     "0007": "283450291c2b7b2220f2d0bcfcd8cae6f3dd74a5c28b98e8cdd3493290abecb7",
 }
 
+USAGE_COST_ATTRIBUTES = frozenset(
+    {
+        "exgentic.agent.agent_cost",
+        "exgentic.agent_cost_delta",
+        "exgentic.cost",
+        "exgentic.session.cost",
+        "mlflow.chat.tokenUsage",
+        "mlflow.llm.cost",
+    }
+)
+
 
 def shard(cache, name, checksum):
     path = cache / f"{name}.parquet"
@@ -40,7 +51,7 @@ def shard(cache, name, checksum):
     return path
 
 
-def encode_session(row, expected):
+def encode_session(row, expected, *, omit_usage_cost=False):
     from opentelemetry.proto.common.v1.common_pb2 import AnyValue, ArrayValue, KeyValue
     from opentelemetry.proto.resource.v1.resource_pb2 import Resource
     from opentelemetry.proto.trace.v1.trace_pb2 import Span, Status
@@ -54,7 +65,14 @@ def encode_session(row, expected):
         return AnyValue(**{field: v})
 
     def attributes(mapping):
-        return [KeyValue(key=k, value=value(v)) for k, v in mapping.items() if v is not None]
+        return [
+            KeyValue(key=k, value=value(v))
+            for k, v in mapping.items()
+            if v is not None
+            and not (
+                omit_usage_cost and (k.startswith("gen_ai.usage.") or k in USAGE_COST_ATTRIBUTES)
+            )
+        ]
 
     def encoded(message):
         return base64.b64encode(message.SerializeToString()).decode("ascii")
@@ -103,7 +121,7 @@ def encode_session(row, expected):
     return output
 
 
-def prepare(cache):
+def prepare(cache, *, omit_usage_cost=False):
     import pyarrow.parquet as pq
 
     cache = Path(cache).expanduser() / REVISION
@@ -124,7 +142,11 @@ def prepare(cache):
                 if key in selected:
                     if key in sessions:
                         raise ValueError(f"Duplicate session {key}")
-                    sessions[key] = encode_session(rows.slice(i, 1).to_pylist()[0], selected[key])
+                    sessions[key] = encode_session(
+                        rows.slice(i, 1).to_pylist()[0],
+                        selected[key],
+                        omit_usage_cost=omit_usage_cost,
+                    )
     if missing := selected.keys() - sessions.keys():
         raise ValueError(f"Missing Exgentic sessions: {sorted(missing)}")
     return [sessions[key] for key in selected]

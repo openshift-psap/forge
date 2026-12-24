@@ -1,9 +1,11 @@
+import base64
 import csv
 import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from opentelemetry.proto.trace.v1.trace_pb2 import Span
 
 from projects.mlflow.orchestration import test_phase
 from projects.mlflow.postprocess.plugin import ReplayPlugin
@@ -18,7 +20,8 @@ def test_exact_selection():
     assert sum(int(r["spans"]) for r in rows) == 2109
 
 
-def test_recorded_root_and_parent_order():
+@pytest.mark.parametrize("omit_usage_cost", [False, True])
+def test_recorded_root_and_parent_order(omit_usage_cost):
     span = dict(
         name="chat",
         kind="SPAN_KIND_CLIENT",
@@ -26,15 +29,24 @@ def test_recorded_root_and_parent_order():
         start_time="2026-01-01T00:00:00Z",
         end_time="2026-01-01T00:00:02Z",
         events="[]",
-        attributes={},
+        attributes={
+            "gen_ai.usage.input_tokens": 10,
+            "mlflow.llm.cost": '{"total_cost": 0.1}',
+            "exgentic.cost": 0.1,
+            "gen_ai.request.model": "model",
+        },
         resource_attributes={"service.name": "agent"},
     )
     root = dict(span, span_id="a", parent_span_id=None)
     child = dict(span, span_id="b", parent_span_id="a", end_time="2026-01-01T00:00:01Z")
     row = dict(benchmark="swebench", session_id="example", harness="solo", spans=[root, child])
     expected = dict(harness="solo", spans="2", duration_s="2")
-    spans = dataset.encode_session(row, expected)
+    spans = dataset.encode_session(row, expected, omit_usage_cost=omit_usage_cost)
     assert [(s["parent"], s["end"]) for s in spans] == [(1, 1000), (None, 2000)]
+    expected_attributes = {"gen_ai.request.model"} if omit_usage_cost else span["attributes"].keys()
+    for replay_span in spans:
+        payload = Span.FromString(base64.b64decode(replay_span["span"]))
+        assert {attribute.key for attribute in payload.attributes} == expected_attributes
     with pytest.raises(ValueError, match="differs"):
         dataset.encode_session(row, dict(expected, spans="3"))
 

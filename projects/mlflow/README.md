@@ -335,6 +335,21 @@ sender use only that shared format. To add a dataset, implement a source factory
 and register it in `toolbox/run_k6_workload/sources.py`; replay and reporting
 then use the same path.
 
+To compare the effect of token and cost attributes on SQL contention, use the
+same Collector settings for both sources:
+
+```yaml
+test.matrix_benchmarking.dimensions:
+  test.agents: [1024]
+  test.source: [exgentic, exgentic-no-usage-cost]
+```
+
+The second source uses the same sessions, timing, span relationships and events.
+It removes OpenTelemetry GenAI usage, MLflow token and cost, and Exgentic cost
+attributes during encoding. The source name labels each cell in the report.
+Collector batch size changes the number of spans per export request independently
+of this source setting.
+
 ### Results
 
 Each `run_k6_workload` directory contains selection metadata, the native

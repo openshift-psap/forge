@@ -33,10 +33,18 @@ def prepare(name: str, cache: str | Path) -> PreparedSource:
     return factory(Path(cache).expanduser())
 
 
-def _exgentic(cache: Path) -> PreparedSource:
+def _exgentic(cache: Path, *, omit_usage_cost: bool = False) -> PreparedSource:
     from projects.mlflow.toolbox.run_k6_workload import dataset
 
-    return PreparedSource("Exgentic/traces-v2", dataset.REVISION, dataset.prepare(cache))
+    return PreparedSource(
+        "Exgentic/traces-v2",
+        dataset.REVISION,
+        dataset.prepare(cache, omit_usage_cost=omit_usage_cost),
+    )
+
+
+def _exgentic_no_usage_cost(cache: Path) -> PreparedSource:
+    return _exgentic(cache, omit_usage_cost=True)
 
 
 def _synthetic(_cache: Path) -> PreparedSource:
@@ -46,4 +54,5 @@ def _synthetic(_cache: Path) -> PreparedSource:
 
 
 register("exgentic", _exgentic)
+register("exgentic-no-usage-cost", _exgentic_no_usage_cost)
 register("synthetic", _synthetic)
