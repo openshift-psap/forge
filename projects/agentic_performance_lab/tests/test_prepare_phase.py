@@ -5,13 +5,13 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
 import pytest
+from click.testing import CliRunner
 
-from projects.agentic_performance_lab.orchestration import prepare_phase
+from projects.agentic_performance_lab.orchestration import ci, prepare_phase
 from projects.core.library import env
 
 
@@ -38,8 +38,9 @@ def _configuration() -> dict[str, Any]:
     }
 
 
+@pytest.mark.parametrize("review_sha256", [None, "b" * 64], ids=["auto-apply", "reviewed"])
 def test_prepare_applies_only_admin_foundation_and_writes_readiness(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, review_sha256: str | None
 ) -> None:
     monkeypatch.setattr(env, "ARTIFACT_DIR", tmp_path)
     target = {
@@ -47,40 +48,91 @@ def test_prepare_applies_only_admin_foundation_and_writes_readiness(
         "context": "explicit-target",
         "expected_api_server": "https://api.example.com:6443",
     }
-    values = {**_configuration(), "target": target}
+    configuration = _configuration()
+    allow_auto_apply = review_sha256 is None
+    configuration["deployment"]["allow_auto_apply"] = allow_auto_apply
+    values = {**configuration, "target": target}
     monkeypatch.setattr(prepare_phase.config, "project", FakeProject(values))
+    installation_id = "aharush-tandem-lab01"
+    controller_namespace = f"{installation_id}-controller"
+    gateway_namespace = f"{installation_id}-os"
+    controller_name = f"{installation_id}-agent-sandbox-controller"
+    files = {
+        key: str(tmp_path / key)
+        for key in (
+            "controller_install",
+            "foundation_namespaces",
+            "patched_gateway_chart",
+            "gateway_values",
+            "gateway_post_renderer",
+        )
+    }
     report = {
-        "status": "READY_ADMIN_FOUNDATION",
-        "installation_id": "aharush-tandem-lab01",
+        "status": "INSTALLING",
+        "installation_id": installation_id,
         "review_sha256": "review-hash",
-        "readiness": {
-            "controller": {"ready_replicas": 1},
-            "gateway": {"ready_replicas": 1},
+        "infrastructure_namespaces": {
+            "controller": controller_namespace,
+            "gateway": gateway_namespace,
         },
+        "diff_files": files,
         "source": {"git_commit": "a" * 40, "working_tree_clean": True},
     }
+    verified = {"controller": {"ready_replicas": 1}, "gateway": {"ready_replicas": 1}}
+    steps = []
 
-    def fake_install(**kwargs):
+    def fake_plan(**kwargs):
         in_progress = json.loads((tmp_path / "readiness.json").read_text(encoding="utf-8"))
         assert in_progress["status"] == "INSTALLING"
-        return SimpleNamespace(report=report)
+        steps.append("plan")
+        return report
 
-    with patch.object(
-        prepare_phase, "install_admin_foundation", side_effect=fake_install
-    ) as install:
-        assert prepare_phase.run() == 0
+    with (
+        patch.object(prepare_phase.plan_foundation, "run", side_effect=fake_plan) as plan,
+        patch.object(
+            prepare_phase.install_controller,
+            "run",
+            side_effect=lambda **_: steps.append("controller"),
+        ) as controller,
+        patch.object(
+            prepare_phase.create_gateway_namespace,
+            "run",
+            side_effect=lambda **_: steps.append("namespace"),
+        ) as namespace,
+        patch.object(
+            prepare_phase.install_gateway, "run", side_effect=lambda **_: steps.append("gateway")
+        ) as gateway,
+        patch.object(
+            prepare_phase.verify_foundation,
+            "run",
+            side_effect=lambda **_: steps.append("verify") or verified,
+        ) as verify,
+    ):
+        assert prepare_phase.run(review_sha256=review_sha256) == 0
 
-    arguments = install.call_args.kwargs
-    assert arguments["apply"] is True
-    assert arguments["allow_auto_apply"] is True
-    assert arguments["configuration"] == _configuration()
-    assert arguments["kubeconfig"] == Path(target["kubeconfig"])
-    assert arguments["target_context"] == target["context"]
-    assert arguments["expected_api_server"] == target["expected_api_server"]
+    assert steps == ["plan", "controller", "namespace", "gateway", "verify"]
+    for command in (plan, controller, namespace, gateway, verify):
+        arguments = command.call_args.kwargs
+        assert arguments["kubeconfig"] == Path(target["kubeconfig"])
+        assert arguments["target_context"] == target["context"]
+        assert arguments["expected_api_server"] == target["expected_api_server"]
+    for command in (controller, namespace, gateway):
+        assert command.call_args.kwargs["review_sha256"] == report["review_sha256"]
+        assert command.call_args.kwargs["review_report"] == (
+            tmp_path / "admin-foundation/admin-foundation-readiness.json"
+        )
+    assert plan.call_args.kwargs["apply"] is True
+    assert plan.call_args.kwargs["allow_auto_apply"] is allow_auto_apply
+    assert plan.call_args.kwargs["review_sha256"] == review_sha256
+    assert plan.call_args.kwargs["configuration"] == configuration
+    assert controller.call_args.kwargs["controller_name"] == controller_name
+    assert namespace.call_args.kwargs["namespace"] == gateway_namespace
+    assert gateway.call_args.kwargs["chart"] == Path(files["patched_gateway_chart"])
+    assert verify.call_args.kwargs["gateway_namespace"] == gateway_namespace
 
     readiness = json.loads((tmp_path / "readiness.json").read_text(encoding="utf-8"))
     assert readiness["status"] == "READY_ADMIN_FOUNDATION"
-    assert readiness["readiness"] == report["readiness"]
+    assert readiness["readiness"] == verified
     assert readiness["source"] == report["source"]
     assert "authentication" in readiness["next_action"]
 
@@ -105,15 +157,19 @@ def test_prepare_uses_yaml_to_render_without_applying(
         "source": {"git_commit": "a" * 40, "working_tree_clean": True},
     }
 
-    with patch.object(
-        prepare_phase,
-        "install_admin_foundation",
-        return_value=SimpleNamespace(report=report),
-    ) as install:
+    with (
+        patch.object(prepare_phase.plan_foundation, "run", return_value=report) as plan,
+        patch.object(prepare_phase.install_controller, "run") as controller,
+        patch.object(prepare_phase.create_gateway_namespace, "run") as namespace,
+        patch.object(prepare_phase.install_gateway, "run") as gateway,
+        patch.object(prepare_phase.verify_foundation, "run") as verify,
+    ):
         assert prepare_phase.run() == 0
 
-    assert install.call_args.kwargs["apply"] is False
-    assert install.call_args.kwargs["allow_auto_apply"] is True
+    assert plan.call_args.kwargs["apply"] is False
+    assert plan.call_args.kwargs["allow_auto_apply"] is True
+    for command in (controller, namespace, gateway, verify):
+        command.assert_not_called()
     readiness = json.loads((tmp_path / "readiness.json").read_text(encoding="utf-8"))
     assert readiness["status"] == "REVIEW_READY"
     assert "readiness" not in readiness
@@ -125,7 +181,7 @@ def test_prepare_without_target_makes_no_cluster_call(
     monkeypatch.setattr(env, "ARTIFACT_DIR", tmp_path)
     monkeypatch.setattr(prepare_phase.config, "project", FakeProject({"target": {}}))
 
-    with patch.object(prepare_phase, "install_admin_foundation") as install:
+    with patch.object(prepare_phase.plan_foundation, "run") as install:
         with pytest.raises(RuntimeError, match="explicit kubeconfig"):
             prepare_phase.run()
 
@@ -151,7 +207,7 @@ def test_prepare_rejects_non_https_api_server_before_cluster_call(
         FakeProject({**_configuration(), "target": target}),
     )
 
-    with patch.object(prepare_phase, "install_admin_foundation") as install:
+    with patch.object(prepare_phase.plan_foundation, "run") as install:
         with pytest.raises(RuntimeError, match="credential-free HTTPS"):
             prepare_phase.run()
 
@@ -179,8 +235,8 @@ def test_prepare_marks_timeout_not_ready_instead_of_leaving_stale_ready(
     )
 
     with patch.object(
-        prepare_phase,
-        "install_admin_foundation",
+        prepare_phase.plan_foundation,
+        "run",
         side_effect=subprocess.TimeoutExpired(cmd="oc", timeout=600),
     ):
         with pytest.raises(RuntimeError, match="timed out"):
@@ -189,3 +245,60 @@ def test_prepare_marks_timeout_not_ready_instead_of_leaving_stale_ready(
     readiness = json.loads(readiness_path.read_text(encoding="utf-8"))
     assert readiness["status"] == "NOT_READY"
     assert "timed out" in readiness["reason"]
+
+
+def test_prepare_cli_forwards_the_review_hash(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ci, "_init", lambda _: None)
+    monkeypatch.setattr(ci.ci_lib, "_is_phase_skipped", lambda _: False)
+    monkeypatch.setattr(ci.ci_lib, "save_exit_status", lambda *_: None)
+    digest = "c" * 64
+    with patch.object(prepare_phase, "run", return_value=0) as run:
+        result = CliRunner().invoke(ci.main, ["prepare", "--review-sha256", digest])
+    assert result.exit_code == 0, result.output
+    run.assert_called_once_with(review_sha256=digest)
+
+
+def test_prepare_failure_finalizes_both_reports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(env, "ARTIFACT_DIR", tmp_path)
+    target = {
+        "kubeconfig": "/secure/target.kubeconfig",
+        "context": "explicit-target",
+        "expected_api_server": "https://api.example.com:6443",
+    }
+    monkeypatch.setattr(
+        prepare_phase.config, "project", FakeProject({**_configuration(), "target": target})
+    )
+    installation_id = "aharush-tandem-lab01"
+    approval_path = tmp_path / "admin-foundation" / "admin-foundation-readiness.json"
+    approved = {
+        "status": "INSTALLING",
+        "installation_id": installation_id,
+        "review_sha256": "reviewed",
+        "infrastructure_namespaces": {
+            "controller": f"{installation_id}-controller",
+            "gateway": f"{installation_id}-os",
+        },
+        "diff_files": {"controller_install": str(tmp_path / "controller-install.yaml")},
+    }
+
+    def plan_foundation(**_: object) -> dict[str, Any]:
+        approval_path.write_text(json.dumps(approved), encoding="utf-8")
+        return approved
+
+    with (
+        patch.object(prepare_phase.plan_foundation, "run", side_effect=plan_foundation),
+        patch.object(
+            prepare_phase.install_controller, "run", side_effect=RuntimeError("rollout failed")
+        ),
+        patch.object(prepare_phase.create_gateway_namespace, "run") as namespace,
+    ):
+        with pytest.raises(RuntimeError, match="rollout failed"):
+            prepare_phase.run()
+    namespace.assert_not_called()
+    for path in (tmp_path / "readiness.json", approval_path):
+        report = json.loads(path.read_text(encoding="utf-8"))
+        assert report["status"] == "NOT_READY"
+        assert report["reason"] == "rollout failed"
+    assert json.loads(approval_path.read_text())["review_sha256"] == approved["review_sha256"]

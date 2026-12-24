@@ -95,8 +95,8 @@ def _oc_prefix(kubeconfig: Path, context: str) -> list[str]:
     return ["oc", "--kubeconfig", str(kubeconfig), "--context", context]
 
 
-def _read_json(oc: list[str], *arguments: str) -> dict[str, Any]:
-    output = _run([*oc, *arguments, "-o", "json"])
+def _read_json(oc: list[str], *arguments: str, timeout: int = 600) -> dict[str, Any]:
+    output = _run([*oc, *arguments, "-o", "json"], timeout=timeout)
     try:
         value = json.loads(output)
     except json.JSONDecodeError as exc:

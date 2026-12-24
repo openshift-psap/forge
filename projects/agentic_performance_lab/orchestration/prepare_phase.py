@@ -4,12 +4,23 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from projects.agentic_performance_lab.toolbox.install_admin_foundation.main import (
-    run as install_admin_foundation,
+from projects.agentic_performance_lab.toolbox.create_openshell_gateway_namespace import (
+    main as create_gateway_namespace,
+)
+from projects.agentic_performance_lab.toolbox.install_agent_sandbox_controller import (
+    main as install_controller,
+)
+from projects.agentic_performance_lab.toolbox.install_openshell_gateway import (
+    main as install_gateway,
+)
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation import main as plan_foundation
+from projects.agentic_performance_lab.toolbox.verify_admin_foundation import (
+    main as verify_foundation,
 )
 from projects.core.library import config, env
 
@@ -29,10 +40,14 @@ def _configuration() -> dict[str, Any]:
     }
 
 
-def run() -> int:
+def run(*, review_sha256: str | None = None) -> int:
     """Apply only the first deployment checkpoint and persist its evidence."""
     artifact_dir = Path(env.ARTIFACT_DIR)
     readiness_path = artifact_dir / "readiness.json"
+    output_dir = artifact_dir / "admin-foundation"
+    install_report_path = output_dir / "admin-foundation-readiness.json"
+    install_report_schema = "aharush-tandem/admin-foundation/v1"
+    report: dict[str, Any] | None = None
     _write_json(
         readiness_path,
         {
@@ -42,6 +57,9 @@ def run() -> int:
         },
     )
     try:
+        _write_json(install_report_path, {"schema": install_report_schema, "status": "PLANNING"})
+        if review_sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", review_sha256):
+            raise RuntimeError("review-sha256 must be the 64-character hash from the review report")
         target = config.project.get_config("target")
         required_target_keys = ("kubeconfig", "context", "expected_api_server")
         if not isinstance(target, dict) or not all(
@@ -76,22 +94,67 @@ def run() -> int:
         if type(allow_auto_apply) is not bool:
             raise RuntimeError("deployment.allow_auto_apply must be a boolean")
 
-        result = install_admin_foundation(
-            kubeconfig=kubeconfig,
-            target_context=target["context"],
-            expected_api_server=target["expected_api_server"],
+        cluster = {
+            "kubeconfig": kubeconfig,
+            "target_context": target["context"],
+            "expected_api_server": target["expected_api_server"],
+        }
+        report = plan_foundation.run(
+            **cluster,
             assets_dir=artifact_dir / "install-inputs",
-            output_dir=artifact_dir / "admin-foundation",
+            output_dir=output_dir,
             configuration=configuration,
             apply=apply_requested,
+            review_sha256=review_sha256,
             allow_auto_apply=allow_auto_apply,
         )
-        report = result.report
-        expected_status = "READY_ADMIN_FOUNDATION" if apply_requested else "REVIEW_READY"
+        expected_status = "INSTALLING" if apply_requested else "REVIEW_READY"
         if report.get("status") != expected_status:
-            raise RuntimeError(
-                f"Admin foundation returned unexpected status: {report.get('status')}"
+            raise RuntimeError(f"Unexpected admin foundation plan status: {report.get('status')}")
+
+        if apply_requested:
+            installation_id = report["installation_id"]
+            namespaces = report["infrastructure_namespaces"]
+            controller_name = f"{installation_id}-agent-sandbox-controller"
+            release = f"{installation_id}-os"
+            files = report["diff_files"]
+            review = {
+                "review_report": install_report_path,
+                "review_sha256": report["review_sha256"],
+            }
+
+            install_controller.run(
+                **cluster,
+                **review,
+                namespace=namespaces["controller"],
+                controller_name=controller_name,
+                manifest=Path(files["controller_install"]),
             )
+            create_gateway_namespace.run(
+                **cluster,
+                **review,
+                namespace=namespaces["gateway"],
+                manifest=Path(files["foundation_namespaces"]),
+            )
+            install_gateway.run(
+                **cluster,
+                **review,
+                namespace=namespaces["gateway"],
+                release=release,
+                chart=Path(files["patched_gateway_chart"]),
+                values=Path(files["gateway_values"]),
+                post_renderer=Path(files["gateway_post_renderer"]),
+            )
+            verification = verify_foundation.run(
+                **cluster,
+                installation_id=installation_id,
+                controller_namespace=namespaces["controller"],
+                controller_name=controller_name,
+                gateway_namespace=namespaces["gateway"],
+                gateway_name=f"{release}-openshell",
+            )
+            report = {**report, "status": "READY_ADMIN_FOUNDATION", "readiness": verification}
+        _write_json(install_report_path, report)
 
         readiness: dict[str, Any] = {
             "schema": "aharush-tandem/readiness/v1",
@@ -113,14 +176,14 @@ def run() -> int:
             )
         _write_json(readiness_path, readiness)
     except Exception as exc:
+        failure = {"status": "NOT_READY", "reason": str(exc)}
         _write_json(
             readiness_path,
-            {
-                "schema": "aharush-tandem/readiness/v1",
-                "status": "NOT_READY",
-                "phase": "admin_foundation",
-                "reason": str(exc),
-            },
+            {"schema": "aharush-tandem/readiness/v1", "phase": "admin_foundation", **failure},
+        )
+        _write_json(
+            install_report_path,
+            {**(report or {}), "schema": install_report_schema, **failure},
         )
         raise RuntimeError(f"Admin foundation installation failed: {exc}") from exc
 

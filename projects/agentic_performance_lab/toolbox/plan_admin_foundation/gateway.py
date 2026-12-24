@@ -17,7 +17,6 @@ from .foundation import AdminFoundationError, InstallRenderError, _run
 from .manifests import CLUSTER_SCOPED_KINDS, INSTALLATION_LABEL, Manifest
 
 _TEMPLATES = Path(__file__).with_name("templates")
-_RBAC_KINDS = {"Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding"}
 
 
 @dataclass(frozen=True)
@@ -26,7 +25,6 @@ class RenderedGateway:
 
     chart: Path
     values: Path
-    rbac_values: Path
     post_renderer: Path
     documents: tuple[Manifest, ...]
 
@@ -175,40 +173,27 @@ def render_gateway(
         gateway_auth=gateway_auth,
         platform_images=platform_images,
     )
-    # Review the workload and chart RBAC independently using the same Helm inputs.
-    rbac_values = {
-        **values,
-        "rbac": {
-            "create": True,
-            "clusterScoped": {**values["rbac"]["clusterScoped"], "create": True},
-        },
-    }
     patched_chart = prepare_gateway_chart(chart, output_dir, installation_id)
     values_dir = output_dir / "values"
     values_dir.mkdir(mode=0o700, exist_ok=True)
     values_path = values_dir / "gateway-values.yaml"
-    rbac_values_path = values_dir / "gateway-rbac-values.yaml"
     post_renderer = output_dir / "gateway-post-renderer.py"
     write_post_renderer(post_renderer, installation_id, namespace)
-    for path, payload in ((values_path, values), (rbac_values_path, rbac_values)):
-        path.write_text(yaml.safe_dump(payload, sort_keys=True), encoding="utf-8")
-        os.chmod(path, 0o600)
+    values_path.write_text(yaml.safe_dump(values, sort_keys=True), encoding="utf-8")
+    os.chmod(values_path, 0o600)
 
     release = f"{installation_id}-os"
-    workload_documents = _render_helm(patched_chart, release, namespace, values_path, post_renderer)
-    for document in workload_documents:
+    documents = _render_helm(patched_chart, release, namespace, values_path, post_renderer)
+    for document in documents:
         if document.get("kind") in CLUSTER_SCOPED_KINDS:
             continue
         metadata = document.setdefault("metadata", {})
         if not isinstance(metadata, dict):
             raise InstallRenderError("rendered resource metadata must be a mapping")
         metadata.setdefault("namespace", namespace)
-    rbac = _render_helm(patched_chart, release, namespace, rbac_values_path, post_renderer)
     return RenderedGateway(
         chart=patched_chart,
         values=values_path,
-        rbac_values=rbac_values_path,
         post_renderer=post_renderer,
-        documents=tuple(item for item in rbac if item.get("kind") in _RBAC_KINDS)
-        + tuple(workload_documents),
+        documents=tuple(documents),
     )

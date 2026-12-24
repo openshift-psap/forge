@@ -58,13 +58,14 @@ def main(ctx, target_kubeconfig, target_context, target_api_server):
 
 
 @main.command()
+@click.option("--review-sha256", help="Approved SHA-256 from a prior render-only foundation plan.")
 @click.pass_context
 @ci_lib.safe_ci_entrypoint
-def prepare(ctx):
+def prepare(ctx, review_sha256):
     """Install and verify only Agent Sandbox and OpenShell Gateway."""
     from projects.agentic_performance_lab.orchestration.prepare_phase import run as run_prepare
 
-    return run_prepare()
+    return run_prepare(review_sha256=review_sha256)
 
 
 if __name__ == "__main__":

@@ -16,26 +16,26 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
-from projects.agentic_performance_lab.toolbox.install_admin_foundation import (
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation import (
     foundation as admin_foundation,
 )
-from projects.agentic_performance_lab.toolbox.install_admin_foundation import (
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation import (
     plan as plan_tools,
 )
-from projects.agentic_performance_lab.toolbox.install_admin_foundation import (
-    readiness,
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation import (
     validation,
 )
-from projects.agentic_performance_lab.toolbox.install_admin_foundation.assets import (
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.assets import (
     AGENT_SANDBOX_ASSET,
     OPENSHELL_CHART_ASSET,
 )
-from projects.agentic_performance_lab.toolbox.install_admin_foundation.gateway import (
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.gateway import (
     RenderedGateway,
 )
-from projects.agentic_performance_lab.toolbox.install_admin_foundation.manifests import (
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.manifests import (
     namespace_manifest,
 )
+from projects.agentic_performance_lab.toolbox.verify_admin_foundation import checks as readiness
 
 
 def test_configuration_validation_checks_deployment_types_and_excludes_secrets() -> None:
@@ -153,6 +153,16 @@ def test_verify_install_permissions_checks_all_rendered_resource_operations() ->
             "name": "aharush-tandem-openshell",
         },
         {"kind": "Job", "namespace": "aharush-tandem-gateway", "name": "certgen"},
+        *[
+            {
+                "kind": kind,
+                "namespace": "aharush-tandem-gateway",
+                "name": "certgen",
+                "helm_hook": "pre-install",
+            }
+            for kind in ("ServiceAccount", "Role", "RoleBinding")
+        ],
+        {"kind": "Role", "namespace": "aharush-tandem-controller", "name": "regular-role"},
         {"kind": "Secret", "namespace": "aharush-tandem-gateway", "name": "gateway-tls"},
     ]
 
@@ -168,8 +178,25 @@ def test_verify_install_permissions_checks_all_rendered_resource_operations() ->
     permissions = {(call[call.index("can-i") + 1], call[call.index("can-i") + 2]) for call in calls}
     assert ("create", "customresourcedefinitions.apiextensions.k8s.io") in permissions
     assert ("patch", "deployments.apps") in permissions
+    assert ("list", "deployments.apps") in permissions
     assert ("watch", "statefulsets.apps") in permissions
     assert ("delete", "jobs.batch") in permissions
+    for resource in (
+        "serviceaccounts",
+        "roles.rbac.authorization.k8s.io",
+        "rolebindings.rbac.authorization.k8s.io",
+    ):
+        assert ["auth", "can-i", "delete", resource, "-n", "aharush-tandem-gateway"] in [
+            call[5:] for call in calls
+        ]
+    assert [
+        "auth",
+        "can-i",
+        "delete",
+        "roles.rbac.authorization.k8s.io",
+        "-n",
+        "aharush-tandem-controller",
+    ] not in [call[5:] for call in calls]
     assert ("list", "storageclasses.storage.k8s.io") in permissions
     assert ("bind", "clusterroles.rbac.authorization.k8s.io") in permissions
     assert ("escalate", "clusterroles.rbac.authorization.k8s.io") in permissions
@@ -241,6 +268,11 @@ def test_review_hash_is_bound_to_api_server_context_and_identity() -> None:
         "pinned_assets": {"agent_sandbox": "asset-hash"},
         "resource_names": {"controller_install": []},
         "source_commit": "a" * 40,
+        "installation_id": "aharush-tandem-lab01",
+        "infrastructure_namespaces": {
+            "controller": "aharush-tandem-lab01-controller",
+            "gateway": "aharush-tandem-lab01-os",
+        },
     }
     reviewed = plan_tools._review_digest(
         **common,
@@ -424,14 +456,12 @@ def _gateway_fixture(output_dir: Path, namespace: str) -> RenderedGateway:
     chart.mkdir(parents=True)
     (chart.parent / "forge-patch.json").write_text("{}", encoding="utf-8")
     values = output_dir / "gateway-values.yaml"
-    rbac_values = output_dir / "gateway-rbac-values.yaml"
     post_renderer = output_dir / "gateway-post-renderer.py"
-    for path in (values, rbac_values, post_renderer):
+    for path in (values, post_renderer):
         path.write_text("reviewed", encoding="utf-8")
     return RenderedGateway(
         chart=chart,
         values=values,
-        rbac_values=rbac_values,
         post_renderer=post_renderer,
         documents=(
             {"kind": "Service", "metadata": {"name": "gateway", "namespace": namespace}},

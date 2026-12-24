@@ -10,28 +10,28 @@ from typing import Any
 
 import yaml
 
-from projects.agentic_performance_lab.toolbox.install_admin_foundation.assets import (
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.assets import (
     AGENT_SANDBOX_ASSET,
     OPENSHELL_CHART_ASSET,
     fetch_pinned_install_assets,
 )
-from projects.agentic_performance_lab.toolbox.install_admin_foundation.foundation import (
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.foundation import (
     AdminFoundationError,
     FoundationPlan,
     FoundationTarget,
     _sha256,
     _write_json,
 )
-from projects.agentic_performance_lab.toolbox.install_admin_foundation.gateway import render_gateway
-from projects.agentic_performance_lab.toolbox.install_admin_foundation.inventory import (
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.gateway import render_gateway
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.inventory import (
     write_install_inventory,
 )
-from projects.agentic_performance_lab.toolbox.install_admin_foundation.manifests import (
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.manifests import (
     namespace_manifest,
     prefix_agent_sandbox_manifest,
     write_manifests,
 )
-from projects.agentic_performance_lab.toolbox.install_admin_foundation.validation import (
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.validation import (
     _verify_install_permissions,
 )
 
@@ -42,13 +42,15 @@ def _resource_names(path: Path) -> list[dict[str, str]]:
         if not isinstance(document, dict):
             continue
         metadata = document.get("metadata") or {}
-        names.append(
-            {
-                "kind": str(document.get("kind") or ""),
-                "namespace": str(metadata.get("namespace") or ""),
-                "name": str(metadata.get("name") or ""),
-            }
-        )
+        resource = {
+            "kind": str(document.get("kind") or ""),
+            "namespace": str(metadata.get("namespace") or ""),
+            "name": str(metadata.get("name") or ""),
+        }
+        helm_hook = (metadata.get("annotations") or {}).get("helm.sh/hook")
+        if helm_hook:
+            resource["helm_hook"] = str(helm_hook)
+        names.append(resource)
     return names
 
 
@@ -78,6 +80,8 @@ def _review_digest(
     target_identity: str,
     target_context: str,
     source_commit: str,
+    installation_id: str,
+    infrastructure_namespaces: dict[str, str],
 ) -> str:
     payload = {
         "files": files,
@@ -89,6 +93,8 @@ def _review_digest(
             "identity": target_identity,
         },
         "source_commit": source_commit,
+        "installation_id": installation_id,
+        "infrastructure_namespaces": infrastructure_namespaces,
     }
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -153,6 +159,7 @@ def render_install_plan(target: FoundationTarget) -> FoundationPlan:
         "cluster_scoped": _resource_names(Path(install_inventory["files"]["cluster_scoped"])),
         "namespaced": _resource_names(Path(install_inventory["files"]["namespaced"])),
     }
+    infrastructure_namespaces = {role: namespaces[role] for role in ("controller", "gateway")}
     review_sha256 = _review_digest(
         files=diff_digests,
         pinned_assets=install_inventory["versions"],
@@ -161,11 +168,14 @@ def render_install_plan(target: FoundationTarget) -> FoundationPlan:
         target_identity=target.target_identity,
         target_context=arguments.context,
         source_commit=target.source_commit,
+        installation_id=installation_id,
+        infrastructure_namespaces=infrastructure_namespaces,
     )
     report: dict[str, Any] = {
         "schema": "aharush-tandem/admin-foundation/v1",
         "status": "REVIEW_READY",
         "installation_id": installation_id,
+        "infrastructure_namespaces": infrastructure_namespaces,
         "target": {
             "api_server": target.target_server,
             "context": arguments.context,

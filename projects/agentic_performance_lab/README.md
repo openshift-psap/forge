@@ -8,11 +8,17 @@ certificates. It creates only the controller and Gateway namespaces.
 The command requires an explicit kubeconfig, context and expected HTTPS API
 server, with `oc`, `helm` and `openssl` available on `PATH`. It installs only
 pinned assets and writes readiness evidence under the FORGE artifact directory.
-The prepare phase delegates to the task based `toolbox/install_admin_foundation`
-command. The pinned releases are defined in `assets.py`. The controller and
-Gateway renderers live in `manifests.py` and `gateway.py`. The Gateway values
-and Helm post renderer are kept in `templates/`. The plan reuses the rendered
-manifests to write the review inventory.
+The prepare phase calls five toolbox commands in order.
+
+1. `plan_admin_foundation` renders the manifests and checks the target, permissions, and review.
+2. `install_agent_sandbox_controller` applies the reviewed controller and waits for the Sandbox CRD.
+3. `create_openshell_gateway_namespace` creates the reviewed Gateway namespace.
+4. `install_openshell_gateway` installs the reviewed Helm release and waits for the Gateway.
+5. `verify_admin_foundation` checks readiness and records the evidence.
+
+The planner owns the release pins, Helm templates, and review artifacts. Each
+install command takes the explicit cluster target and the approved review hash.
+Use `./bin/run_toolbox agentic_performance_lab <command> --help` for its arguments.
 Cluster scoped installation is enabled by
 `deployment.cluster_scoped_install_authorized` in the project configuration.
 `deployment.apply` selects install (`true`) or render-only review (`false`), and
@@ -37,6 +43,12 @@ Run it from the Forge checkout:
   --target-api-server https://api.example.com:6443 \
   prepare
 ```
+
+For a reviewed install, first run with `deployment.apply: false`. Take the
+`review_sha256` from `admin-foundation/admin-foundation-review.json`, set
+`deployment.apply: true` and `deployment.allow_auto_apply: false`, and pass
+`prepare --review-sha256 <hash>` on the same target. Use the same source commit
+and deployment settings for both runs.
 
 This checkpoint does not configure Gateway user authentication or create
 workload namespaces. It does not deploy agents, backends, the simulator, the

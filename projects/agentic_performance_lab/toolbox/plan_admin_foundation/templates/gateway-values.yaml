@@ -1,7 +1,7 @@
 rbac:
-  create: false
+  create: true
   clusterScoped:
-    create: false
+    create: true
 serviceAccount:
   create: true
 agentSandbox:

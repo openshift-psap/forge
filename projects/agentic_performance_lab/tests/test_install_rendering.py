@@ -11,15 +11,16 @@ from unittest.mock import patch
 
 import yaml
 
-from projects.agentic_performance_lab.toolbox.install_admin_foundation import gateway
-from projects.agentic_performance_lab.toolbox.install_admin_foundation.inventory import (
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation import gateway
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.inventory import (
     write_install_inventory,
 )
-from projects.agentic_performance_lab.toolbox.install_admin_foundation.manifests import (
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.manifests import (
     INSTALLATION_LABEL,
     namespace_manifest,
     prefix_agent_sandbox_manifest,
 )
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.plan import _resource_names
 
 PLATFORM_IMAGES = {
     "agent_sandbox_controller": "registry.k8s.io/agent-sandbox/agent-sandbox-controller@sha256:"
@@ -233,24 +234,37 @@ def test_install_inventory_separates_cluster_scope_and_namespaced_objects(tmp_pa
     metadata:
       name: aharush-tandem-lab01-node-reader
     rules: []
+    ---
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: Role
+    metadata:
+      name: certgen-reader
+      annotations:
+        helm.sh/hook: pre-install
+    rules: []
+    ---
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: RoleBinding
+    metadata:
+      name: sandbox-reader
     """)
     with patch.object(
         gateway,
         "_run",
-        side_effect=[
-            rendered_gateway,
-            rendered_rbac,
-        ],
+        return_value=f"{rendered_gateway}---\n{rendered_rbac}",
     ) as run:
         inventory = _render_install_inventory(
             manifest, gateway_chart, tmp_path / "review", apply_requested=True
         )
 
-    assert run.call_count == 2
+    run.assert_called_once()
     assert "apply_allowed" not in inventory
+    assert len(
+        {(obj["kind"], obj.get("namespace"), obj["name"]) for obj in inventory["objects"]}
+    ) == len(inventory["objects"])
     assert inventory["apply_requested"] is True
     assert inventory["counts"]["cluster_scoped"] == 6
-    assert inventory["counts"]["namespaced"] == 3
+    assert inventory["counts"]["namespaced"] == 5
     cluster_docs = list(yaml.safe_load_all((tmp_path / "review/cluster-scoped.yaml").read_text()))
     namespaced_docs = list(yaml.safe_load_all((tmp_path / "review/namespaced.yaml").read_text()))
     assert {item["kind"] for item in cluster_docs} == {
@@ -271,6 +285,19 @@ def test_install_inventory_separates_cluster_scope_and_namespaced_objects(tmp_pa
         (tmp_path / "review/values/gateway-values.yaml").read_text(encoding="utf-8")
     )
     assert gateway_values["server"]["sandboxNamespace"] == "aharush-tandem-lab01-os"
+    assert gateway_values["rbac"]["create"] is True
+    assert gateway_values["rbac"]["clusterScoped"]["create"] is True
+    resources = _resource_names(tmp_path / "review/namespaced.yaml")
+    hooks = [item for item in resources if "helm_hook" in item]
+    assert hooks == [
+        {
+            "kind": "Role",
+            "name": "certgen-reader",
+            "namespace": "aharush-tandem-lab01-os",
+            "helm_hook": "pre-install",
+        }
+    ]
+    assert Path(inventory["files"]["gateway_values"]).name == "gateway-values.yaml"
     sandbox_image = gateway_values["sandbox"]["image"]
     assert (
         f"{sandbox_image['repository']}@{sandbox_image['digest']}"
@@ -293,17 +320,10 @@ def test_admin_diff_does_not_create_workload_namespace(tmp_path: Path) -> None:
       namespace: aharush-tandem-lab01-os
     spec: {}
     """)
-    with patch.object(
-        gateway,
-        "_run",
-        side_effect=[
-            gateway_output,
-            "",
-        ],
-    ) as run:
+    with patch.object(gateway, "_run", return_value=gateway_output) as run:
         inventory = _render_install_inventory(manifest, gateway_chart, tmp_path / "review")
 
-    assert run.call_count == 2
+    run.assert_called_once()
     namespaced_docs = list(yaml.safe_load_all((tmp_path / "review/namespaced.yaml").read_text()))
     assert not any(
         item.get("metadata", {}).get("namespace") == "aharush-tandem-lab01-run"
@@ -324,14 +344,7 @@ def test_renderer_redacts_secret_payloads_and_records_secret_names(tmp_path: Pat
         "apiVersion: v1\nkind: Secret\nmetadata:\n  name: rendered-secret\n"
         "  namespace: aharush-tandem-lab01-os\ndata:\n  key: never-write-this\n"
     )
-    with patch.object(
-        gateway,
-        "_run",
-        side_effect=[
-            secret_output,
-            "",
-        ],
-    ):
+    with patch.object(gateway, "_run", return_value=secret_output):
         inventory = _render_install_inventory(
             manifest, gateway_chart, tmp_path / "review", storage_class=None
         )

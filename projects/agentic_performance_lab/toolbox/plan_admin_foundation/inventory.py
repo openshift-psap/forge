@@ -187,7 +187,6 @@ def write_install_inventory(
         "cluster_scoped": cluster_path,
         "namespaced": namespaced_path,
         "gateway_values": gateway.values,
-        "gateway_rbac_values": gateway.rbac_values,
         "gateway_post_renderer": gateway.post_renderer,
     }
     files = {

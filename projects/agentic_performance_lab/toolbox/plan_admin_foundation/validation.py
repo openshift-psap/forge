@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import subprocess
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 
-from projects.agentic_performance_lab.toolbox.install_admin_foundation.foundation import (
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.foundation import (
     PROJECT_ROOT,
     AdminFoundationError,
     AdminInstallArguments,
@@ -18,7 +20,7 @@ from projects.agentic_performance_lab.toolbox.install_admin_foundation.foundatio
     _run,
     _source_revision,
 )
-from projects.agentic_performance_lab.toolbox.install_admin_foundation.manifests import (
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.manifests import (
     INSTALLATION_LABEL,
 )
 
@@ -53,12 +55,29 @@ RBAC_EXTRA_PERMISSIONS = {
 }
 
 
-WATCH_API_RESOURCES = {
+LIST_WATCH_API_RESOURCES = {
     "customresourcedefinitions.apiextensions.k8s.io",
     "deployments.apps",
     "jobs.batch",
     "statefulsets.apps",
 }
+
+
+def explicit_target(kubeconfig: Path, context: str, expected_api_server: str) -> list[str]:
+    """Build the command prefix only for an explicit, credential-free cluster target."""
+    if not kubeconfig.is_absolute() or not context:
+        raise AdminFoundationError("an absolute kubeconfig and explicit context are required")
+    server = urlsplit(expected_api_server)
+    if (
+        server.scheme != "https"
+        or not server.hostname
+        or server.username
+        or server.password
+        or server.query
+        or server.fragment
+    ):
+        raise AdminFoundationError("expected API server must be a credential-free HTTPS URL")
+    return _oc_prefix(kubeconfig, context)
 
 
 def _verify_target(
@@ -127,10 +146,12 @@ def _verify_install_permissions(
         namespace = resource.get("namespace") or None
         for verb in managed_verbs:
             requirements.add((verb, api_resource, namespace))
-        if api_resource == "jobs.batch":
+        if api_resource == "jobs.batch" or resource.get("helm_hook"):
             requirements.add(("delete", api_resource, namespace))
-        if api_resource in WATCH_API_RESOURCES:
-            requirements.add(("watch", api_resource, namespace))
+        if api_resource in LIST_WATCH_API_RESOURCES:
+            requirements.update(
+                {("list", api_resource, namespace), ("watch", api_resource, namespace)}
+            )
         extra_permission = RBAC_EXTRA_PERMISSIONS.get(kind)
         if extra_permission:
             verb, rbac_resource = extra_permission
@@ -296,7 +317,7 @@ def preflight_target(
 
     source_commit, source_tree_clean = _source_revision()
 
-    oc = _oc_prefix(arguments.kubeconfig, arguments.context)
+    oc = explicit_target(arguments.kubeconfig, arguments.context, arguments.expected_api_server)
     helm = [
         "helm",
         "--kubeconfig",

@@ -13,7 +13,7 @@ if ! command -v uv >/dev/null 2>&1; then
   export PATH="${USER_BIN}:${PATH}"
 fi
 
-if ! uv sync --project "${FORGE_ROOT}" --python 3.11 --extra dev --frozen; then
+if ! uv sync --project "${FORGE_ROOT}" --python 3.11 --extra dev; then
   echo "Isolated environment setup failed; inspect uv's error above." >&2
   exit 2
 fi
