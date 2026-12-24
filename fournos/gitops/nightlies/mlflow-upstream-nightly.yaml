@@ -1,0 +1,25 @@
+# Recurring check for a new upstream MLflow commit. A new commit launches the
+# MLflow benchmark on a temporary IBM Cloud OpenShift cluster.
+apiVersion: fournos.dev/v1
+kind: FournosJob
+metadata:
+  name: mlflow-upstream-nightly
+spec:
+  displayName: MLflow upstream nightly on IBM Cloud
+  owner: ashtarkb
+  schedule: "30 1 * * *" # Every day at 01:30 UTC.
+  ttl: "12h"
+  clusterless: true
+  exclusive: false
+  pipeline: nightly
+  executionEngine:
+    forge:
+      project: mlflow
+      args: [nightly-status-upstream]
+      configOverrides:
+        nightly.fjob.extraEnv:
+          PSAP_FORGE_WAIT_DURATION: "1200"
+        nightly.forge.configOverrides:
+          ibmcloud.base_domain: ibm.rhperfscale.org
+          ibmcloud.resource_group: forge-ibmcloud
+          ibmcloud.release.image: "quay.io/openshift-release-dev/ocp-release@sha256:aff4ef1a7e4a7d2e95617a55f1b6206c058e83dbcdfc41df08e44459ee14e981"

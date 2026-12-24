@@ -1,0 +1,29 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: forge-postgresql
+  namespace: {{ namespace | tojson }}
+spec:
+  selector:
+    matchLabels: {app: postgresql}
+  podMetricsEndpoints:
+    - {port: metrics, interval: 15s}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: forge-mlflow-{{ uid }}
+  namespace: {{ applications | tojson }}
+  ownerReferences:
+    - {apiVersion: apps/v1, kind: Deployment, name: mlflow, uid: {{ uid | tojson }}}
+spec:
+  selector:
+    matchLabels: {app: mlflow}
+  podMetricsEndpoints:
+    - port: {{ metrics_port }}
+      interval: 15s
+      scheme: {{ metrics_scheme }}
+      path: /metrics
+{% if metrics_tls %}
+      tlsConfig: {insecureSkipVerify: true}
+{% endif %}

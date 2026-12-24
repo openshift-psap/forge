@@ -1,0 +1,403 @@
+"""Deploy a disposable MLflow server and its storage on a prepared platform."""
+
+import base64
+import json
+import re
+from pathlib import Path
+from secrets import token_hex
+
+import yaml
+
+from projects.core.dsl import entrypoint, execute_tasks, retry, task
+from projects.core.dsl.template import render_template
+from projects.core.dsl.utils.k8s import condition_status, oc, oc_apply, oc_get_json
+from projects.mlflow.toolbox.backends import backend_for_mode
+from projects.mlflow.toolbox.infra import (
+    APPLICATIONS,
+    CONTROLLER,
+    CRD,
+    OWNER,
+    check_operator_access,
+    deployment_ready,
+    get_mlflow_deployment,
+    owned,
+)
+
+IMAGES = yaml.safe_load(Path(__file__).with_name("images.yaml").read_text())
+
+
+@entrypoint
+def run(
+    *,
+    namespace: str = "mlflow-perf-testing",
+    replicas: int = 1,
+    workers: int = 8,
+    collector_image: str = IMAGES["collector"],
+    mlflow_image: str = IMAGES["mlflow"],
+    postgresql_image: str = IMAGES["postgresql"],
+    postgres_exporter_image: str = "",
+    seaweedfs_image: str = IMAGES["seaweedfs"],
+    aws_cli_image: str = IMAGES["aws_cli"],
+    mode: str = "auto",
+    upstream_ref: str = "",
+    upstream_image: str = IMAGES["upstream_runtime"],
+    storage_class: str = "",
+) -> int:
+    """Deploy PostgreSQL, SeaweedFS and MLflow.
+
+    Args:
+        namespace: Dedicated disposable database and artifact namespace.
+        workers: MLflow server processes per replica.
+        collector_image: OpenTelemetry Collector Contrib image.
+        replicas: Number of MLflow tracking server pods.
+        mlflow_image: Server image required for standalone mode.
+        postgresql_image: OpenShift-compatible PostgreSQL image.
+        postgres_exporter_image: Optional PostgreSQL metrics sidecar.
+        seaweedfs_image: SeaweedFS server image.
+        aws_cli_image: AWS CLI image for creating the artifact bucket.
+        mode: rhoai, standalone, upstream, or auto-detect an operator installation.
+        upstream_ref: MLflow Git branch or full commit SHA to install for upstream mode.
+        upstream_image: Python runtime image used to install and run upstream MLflow.
+        storage_class: Optional Kubernetes StorageClass for the PostgreSQL and SeaweedFS PVCs.
+    """
+    execute_tasks(locals())
+    return 0
+
+
+@task
+def validate_parameters(args, ctx):
+    """Validate the deployment mode and images before touching the cluster."""
+    if (
+        not re.fullmatch(r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?", args.namespace)
+        or args.namespace in APPLICATIONS.values()
+    ):
+        raise ValueError("Use a dedicated, valid benchmark namespace")
+    if not all(
+        image.strip()
+        for image in (
+            args.postgresql_image,
+            args.seaweedfs_image,
+            args.aws_cli_image,
+            args.collector_image,
+        )
+    ):
+        raise ValueError("Storage and bucket initialization images must be non-empty")
+    selected_mode = getattr(args, "mode", "auto")
+    if selected_mode not in ("auto", "upstream", *APPLICATIONS):
+        raise ValueError(f"Choose one of {', '.join((*APPLICATIONS, 'upstream', 'auto'))}")
+    if selected_mode == "upstream":
+        if args.upstream_ref != "master" and not re.fullmatch(r"[0-9a-f]{40}", args.upstream_ref):
+            raise ValueError(
+                "Upstream mode requires 'master' or a full 40-character MLflow Git SHA"
+            )
+        if not args.upstream_image.strip():
+            raise ValueError("Upstream mode requires a Python runtime image")
+        ctx.backend = backend_for_mode(
+            selected_mode,
+            args.namespace,
+            upstream_ref=args.upstream_ref,
+            upstream_image=args.upstream_image,
+        )
+        controller = None
+    else:
+        controller = get_mlflow_deployment(CONTROLLER)
+        controller_namespace = controller["metadata"]["namespace"]
+        detected_mode = next(
+            (mode for mode, namespace in APPLICATIONS.items() if namespace == controller_namespace),
+            None,
+        )
+        if detected_mode is None:
+            raise RuntimeError(f"Unsupported MLflow operator namespace {controller_namespace}")
+        if selected_mode not in ("auto", *APPLICATIONS):
+            raise ValueError(f"Choose one of {', '.join((*APPLICATIONS, 'upstream', 'auto'))}")
+        if selected_mode != "auto" and selected_mode != detected_mode:
+            raise RuntimeError(
+                f"Configured mode {selected_mode} does not match the installed {detected_mode} operator"
+            )
+        ctx.backend = backend_for_mode(
+            detected_mode,
+            args.namespace,
+            applications_namespace=controller_namespace,
+        )
+
+    ctx.mode = ctx.backend.mode
+    ctx.applications = ctx.backend.applications_namespace
+    if ctx.mode == "rhoai" and args.mlflow_image:
+        raise ValueError("RHOAI manages the server image")
+    if ctx.mode == "standalone" and not args.mlflow_image.strip():
+        raise ValueError("Standalone mode requires --mlflow-image")
+    if ctx.mode == "standalone":
+        check_operator_access(controller)
+    if ctx.backend.operator_managed:
+        owned(CRD, "mlflow", args.namespace)
+    ctx.src_dir = args.artifact_dir / "src"
+    ctx.src_dir.mkdir(parents=True, exist_ok=True)
+    if not ctx.backend.operator_managed:
+        return f"Using upstream MLflow ref {args.upstream_ref} in {ctx.applications}"
+    return f"Using the {ctx.mode} operator in {ctx.applications}"
+
+
+@task
+def select_workers(args, ctx):
+    """Reserve one worker for storage and load generation, the rest for MLflow."""
+    if args.workers < 1 or args.replicas < 1:
+        raise ValueError("MLflow workers and replicas must be positive")
+    nodes = oc_get_json("nodes", selector="node-role.kubernetes.io/worker")["items"]
+    workers = sorted(
+        (node["metadata"]["labels"]["kubernetes.io/hostname"], node["metadata"]["name"])
+        for node in nodes
+        if condition_status(node, "Ready") == "True"
+        and not node["spec"].get("unschedulable")
+        and not any(
+            t["effect"] in ("NoSchedule", "NoExecute") for t in node["spec"].get("taints", [])
+        )
+    )
+    if len(workers) < 2:
+        raise RuntimeError(
+            "MLflow needs at least two schedulable workers including one for storage"
+        )
+    ctx.storage_host = workers[0][0]
+    ctx.mlflow_workers = dict(workers[1:])
+    return f"PostgreSQL and SeaweedFS on {ctx.storage_host}, MLflow on {list(ctx.mlflow_workers)}"
+
+
+@task
+def ensure_namespace(args, ctx):
+    """Create the disposable namespace without adopting an existing project."""
+    if owned("namespace", args.namespace, ctx.mode):
+        return f"Reusing namespace {args.namespace}"
+    manifest = {
+        "apiVersion": "v1",
+        "kind": "Namespace",
+        "metadata": {"name": args.namespace, "labels": {OWNER: ctx.mode}},
+    }
+    oc("create", "-f", "-", input_text=json.dumps(manifest))
+    return f"Created namespace {args.namespace}"
+
+
+@task
+def grant_mlflow_access(args, ctx):
+    """Bind the default service account to MLflow's integration role."""
+    return ctx.backend.grant_workspace_access(args.namespace, ctx.src_dir)
+
+
+def credentials(namespace, name, owner, data, claim=None):
+    existing = owned("secret", name, owner, namespace)
+    if existing:
+        return {key: base64.b64decode(existing["data"][key]).decode() for key in data}
+    if claim and oc_get_json("pvc", name=claim, namespace=namespace, ignore_not_found=True):
+        raise RuntimeError(f"Missing credentials for existing volume {claim}")
+    secret = {
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "metadata": {"name": name, "namespace": namespace, "labels": {OWNER: owner}},
+        "stringData": data,
+    }
+    oc("create", "-f", "-", input_text=json.dumps(secret), handled_secretly=True)
+    return data
+
+
+@task
+def ensure_credentials(args, ctx):
+    """Reuse credentials on retries and keep secret payloads out of artifacts."""
+    ns = args.namespace
+    pg = credentials(
+        ns,
+        "postgresql",
+        ns,
+        {
+            "POSTGRESQL_USER": "mlflow",
+            "POSTGRESQL_DATABASE": "mlflow",
+            "POSTGRESQL_PASSWORD": token_hex(32),
+        },
+        claim="postgresql",
+    )
+    s3 = credentials(
+        ns,
+        "forge-mlflow-s3",
+        ns,
+        {
+            "AWS_ACCESS_KEY_ID": token_hex(16),
+            "AWS_SECRET_ACCESS_KEY": token_hex(32),
+            "MLFLOW_S3_ENDPOINT_URL": f"http://seaweedfs.{ns}.svc:9000",
+        },
+        claim="seaweedfs",
+    )
+    uri = f"postgresql://mlflow:{pg['POSTGRESQL_PASSWORD']}@postgresql.{ns}.svc:5432/mlflow?sslmode=disable"
+    for name, data in (("forge-mlflow-db", {"backend-store-uri": uri}), ("forge-mlflow-s3", s3)):
+        if credentials(ctx.applications, name, ns, data) != data:
+            raise RuntimeError(f"Existing {name} does not match storage credentials")
+
+    return "Database and artifact credentials are ready"
+
+
+@task
+def apply_postgresql(args, ctx):
+    """Apply the PostgreSQL volume, deployment and service."""
+    rendered = render_template(
+        "postgresql.yaml.j2",
+        context={
+            "namespace": args.namespace,
+            "image": args.postgresql_image,
+            "exporter": args.postgres_exporter_image,
+            "storage_host": ctx.storage_host,
+            "storage_class": args.storage_class,
+        },
+    )
+    for manifest in yaml.safe_load_all(rendered):
+        oc_apply(ctx.src_dir / f"postgresql-{manifest['kind']}.yaml", manifest)
+    return f"Applied PostgreSQL with image {args.postgresql_image}"
+
+
+@task
+def apply_seaweedfs(args, ctx):
+    """Apply SeaweedFS and restrict access to the S3 endpoint."""
+    rendered = render_template(
+        "seaweedfs.yaml.j2",
+        context={
+            "namespace": args.namespace,
+            "applications": ctx.applications,
+            "image": args.seaweedfs_image,
+            "storage_host": ctx.storage_host,
+            "storage_class": args.storage_class,
+        },
+    )
+    for manifest in yaml.safe_load_all(rendered):
+        oc_apply(ctx.src_dir / f"seaweedfs-{manifest['kind']}.yaml", manifest)
+    return f"Applied SeaweedFS with image {args.seaweedfs_image}"
+
+
+@retry(attempts=60, delay=5, backoff=1.0)
+@task
+def wait_for_storage(args, ctx):
+    """Wait for both storage deployments to finish rolling out."""
+    for name in ("postgresql", "seaweedfs"):
+        if not deployment_ready(name, args.namespace):
+            return False, f"Waiting for {name} in {args.namespace}"
+    return "PostgreSQL and SeaweedFS are available"
+
+
+@task
+def enable_io_timing(args, ctx):
+    """Apply timing to the disposable PostgreSQL instance before MLflow connects."""
+    ctx.psql = [
+        "exec",
+        "-n",
+        args.namespace,
+        "deployment/postgresql",
+        "-c",
+        "postgresql",
+        "--",
+        "psql",
+        "-XAt",
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-U",
+        "postgres",
+        "-d",
+        "mlflow",
+    ]
+    # ALTER SYSTEM must run outside a transaction, one statement per -c.
+    oc(
+        *ctx.psql,
+        "-c",
+        "ALTER SYSTEM SET track_io_timing = on",
+        "-c",
+        "ALTER SYSTEM SET track_wal_io_timing = on",
+        "-c",
+        "SELECT pg_reload_conf()",
+    )
+    return "Requested PostgreSQL I/O timing and configuration reload"
+
+
+@retry(attempts=10, delay=2, backoff=1.0)
+@task
+def verify_io_timing(args, ctx):
+    """Verify both settings from a fresh connection after the asynchronous reload."""
+    result = oc(
+        *ctx.psql,
+        "-c",
+        "SELECT current_setting('track_io_timing'), current_setting('track_wal_io_timing')",
+    )
+    settings = result.stdout.strip()
+    if settings != "on|on":
+        return False, f"Waiting for PostgreSQL track_io_timing|track_wal_io_timing: {settings}"
+    return "PostgreSQL block and WAL I/O timing are enabled"
+
+
+@task
+def create_bucket(args, ctx):
+    """Recreate the initialization Job to ensure the artifact bucket exists."""
+    manifest = yaml.safe_load(
+        render_template(
+            "bucket.yaml.j2",
+            context={
+                "namespace": args.namespace,
+                "image": args.aws_cli_image,
+            },
+        )
+    )
+    oc("delete", "job/seaweedfs-init", "-n", args.namespace, "--ignore-not-found")
+    oc_apply(ctx.src_dir / "bucket.yaml", manifest)
+    return "Started the SeaweedFS bucket Job"
+
+
+@retry(attempts=32, delay=5, backoff=1.0)
+@task
+def wait_for_bucket(args, ctx):
+    """Fail immediately if the bucket Job reports a terminal failure."""
+    job = oc_get_json("job", name="seaweedfs-init", namespace=args.namespace)
+    if condition_status(job, "Failed") == "True":
+        raise RuntimeError(f"Job seaweedfs-init failed in {args.namespace}")
+    if condition_status(job, "Complete") != "True":
+        return False, "Waiting for the SeaweedFS bucket Job"
+    return "Artifact bucket is ready"
+
+
+@task
+def apply_collector(args, ctx):
+    """Deploy the OTLP gateway in the disposable benchmark namespace."""
+    rendered = render_template(
+        "collector.yaml.j2",
+        context={
+            "namespace": args.namespace,
+            "applications": ctx.applications,
+            "image": args.collector_image,
+            "hosts": sorted({ctx.storage_host, *ctx.mlflow_workers}),
+            "trace_endpoint": ctx.backend.trace_endpoint,
+            "auth_enabled": ctx.backend.auth_enabled,
+            "tls_enabled": ctx.backend.metrics_tls,
+        },
+    )
+    for manifest in yaml.safe_load_all(rendered):
+        oc_apply(
+            ctx.src_dir / f"collector-{manifest['metadata']['name']}-{manifest['kind']}.yaml",
+            manifest,
+        )
+    return "Applied OpenTelemetry Collector"
+
+
+@retry(attempts=60, delay=5, backoff=1.0)
+@task
+def wait_for_collector(args, ctx):
+    """Wait for the Collector's TLS receiver."""
+    if not deployment_ready("collector", args.namespace, "collector", args.collector_image):
+        return False, "Waiting for the Collector"
+    return "Collector is ready"
+
+
+@task
+def apply_mlflow(args, ctx):
+    """Apply either the upstream server Deployment or operator-managed instance."""
+    return ctx.backend.apply_server(args, ctx)
+
+
+@retry(attempts=120, delay=5, backoff=1.0)
+@task
+def wait_for_mlflow(args, ctx):
+    """Check the tracking server rollout and its worker placement."""
+    return ctx.backend.wait_for_server(args, ctx)
+
+
+if __name__ == "__main__":
+    run.main()

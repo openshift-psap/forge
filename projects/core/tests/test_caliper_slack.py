@@ -87,10 +87,13 @@ def _write_report(tmp_path: Path, payload: dict) -> Path:
 
 class _FakeProject:
     def __init__(self, tmp_path: Path | None = None, *, notify_always: bool = False):
+        self.settings = {}
         self._tmp = tmp_path
         self._notify_always = notify_always
 
     def get_config(self, key, default=None, print=False, warn=False):
+        if key in self.settings:
+            return self.settings[key]
         if key == "notifications.slack.channel_id":
             return "C0BEBS6929L"
         if key == "notifications.slack.notify_always":
@@ -412,3 +415,94 @@ def test_read_test_duration_does_not_use_another_phase_when_test_is_missing(
     )
 
     assert read_test_duration(context) == ""
+
+
+def test_first_run_groups_current_values_by_numeric_dimension(tmp_path, fake_config):
+    project = fake_config(tmp_path)
+    project.settings = {
+        "notifications.slack.dimension": "agents",
+        "notifications.slack.always_send": True,
+    }
+    rows = [
+        {
+            "kpi_id": "throughput",
+            "unit": "spans/s",
+            "verdict": "NO_BASELINE",
+            "current_value": {"value": value},
+            "labels": {
+                "distinct_keys": {"agents": count, "workers": "8"},
+                "comparison_keys": {"upstream_ref": "abc123"},
+            },
+        }
+        for count, value in [("1024", 155), ("64", 11)]
+    ]
+    _write_report(tmp_path, {"overall": {"verdict": "NO_TEST_PERFORMED"}, "results": rows})
+    ctx = NotificationContext({}, FINISH_REASON_COMPLETED, "mlflow", artifact_dir=tmp_path)
+    provider = CaliperSlackProvider()
+    assert provider.should_notify(ctx)
+    message = provider.format_message(ctx)
+    assert message.index("agents=64") < message.index("agents=1024")
+    assert "throughput: 11 spans/s" in message and "155 spans/s" in message
+    assert "abc123" in message
+    assert "Changes:" not in message and "→" not in message and "workers" not in message
+    project.settings["notifications.slack.always_send"] = False
+    assert not provider.should_notify(ctx)
+
+
+@pytest.mark.parametrize("option", ["always_send", "notify_always"])
+def test_always_send_quiet_comparison(tmp_path, fake_config, option):
+    project = fake_config(tmp_path)
+    project.settings[f"notifications.slack.{option}"] = True
+    row = _result_row({"kpi_id": "throughput", "baseline": 10, "current": 10, "pct": 0}, "PASS")
+    _write_report(tmp_path, {"overall": {"verdict": "PASS"}, "results": [row]})
+    ctx = NotificationContext({}, FINISH_REASON_COMPLETED, "demo", artifact_dir=tmp_path)
+    provider = CaliperSlackProvider()
+    assert provider.should_notify(ctx)
+    assert "No significant KPI changes (1 KPI compared)" in provider.format_message(ctx)
+
+
+def test_partial_matrix_uses_report_units_and_median(tmp_path, fake_config):
+    project = fake_config(tmp_path)
+    project.settings = {
+        "notifications.slack.dimension": "agents",
+        "notifications.slack.always_send": True,
+    }
+    delivery = {
+        "kpi_id": "delivery_percent",
+        "verdict": "REGRESSION",
+        "unit": "%",
+        "current_value": {"value": 96},
+        "labels": {"distinct_keys": {"agents": "128"}},
+        "details": {
+            "baseline_median": 98,
+            "relative_change": -0.020408,
+            "absolute_change": -2,
+            "config": {"max_absolute_regression": 1},
+        },
+    }
+    rows = [
+        delivery,
+        {**delivery, "verdict": "NO_BASELINE", "details": {}, "labels": {"agents": "256"}},
+        {
+            **delivery,
+            "kpi_id": "drain",
+            "unit": "s",
+            "current_value": {"value": 3},
+            "details": {"baseline_median": 0, "relative_change": None, "absolute_change": 3},
+        },
+        {
+            **delivery,
+            "kpi_id": "throughput",
+            "verdict": "PASS",
+            "unit": "spans/s",
+            "details": {"baseline_median": 80, "relative_change": 0.2},
+        },
+    ]
+    _write_report(tmp_path, {"results": rows})
+    ctx = NotificationContext({}, FINISH_REASON_COMPLETED, "mlflow", artifact_dir=tmp_path)
+    message = CaliperSlackProvider().format_message(ctx)
+    assert "agents=128" in message and "agents=256" in message
+    assert "dropped 2 pp (98.00% → 96.00%)" in message
+    assert "increased 3 s (0 s → 3 s)" in message
+    assert "improved 20.0% (80 spans/s → 96 spans/s)" in message
+    assert "delivery percent: 96.00%" in message

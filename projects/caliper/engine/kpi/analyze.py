@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 from projects.caliper.engine.kpi.dataclasses import (
@@ -52,6 +53,13 @@ class AnalysisConfig:
     sorting_labels: Label keys used to order entries in the output report.
     max_relative_regression: Fraction threshold for flagging regression (0.1 = 10%).
     min_baseline_points: Minimum number of baseline data points required to run a test.
+    regression_config["kpis"]: Optional allowlist mapping KPI IDs to threshold overrides.
+        max_absolute_regression uses native units instead of a relative threshold.
+    regression_config["max_baseline_points"]: Limit to the newest distinct versions per KPI.
+    directional: Set per algorithm to flag only unfavorable changes according to
+        higher_is_better. The default checks both directions.
+    two_sided_kpis: KPI IDs that still check both directions in directional mode.
+    SCALAR_RELATIVE_CHANGE.use_median: Use the median instead of the mean.
     """
 
     comparison_labels: list[str] = field(default_factory=list)
@@ -253,7 +261,7 @@ def _build_baseline_index(
 
     Records with unexpected labels or irrelevant values are excluded.
     Deduplication by comparison keys: only one record per unique comparison
-    key combination is kept (last one wins across baseline files).
+    key combination is kept (newest timestamp wins for bounded history).
 
     Returns mapping from (kpi_id, match_key) -> {comparison_keys_frozenset: (kpi, test)}.
     Same-version entries are excluded at query time by the caller.
@@ -272,7 +280,11 @@ def _build_baseline_index(
                 ck = frozenset(
                     (k, test_labels[k]) for k in config.comparison_labels if k in test_labels
                 )
-                index.setdefault((kpi_id, mk), {})[ck] = (kpi, test_entry)
+                versions = index.setdefault((kpi_id, mk), {})
+                if config.regression_config.get("max_baseline_points") and ck in versions:
+                    if versions[ck][1].metadata.timestamp > test_entry.metadata.timestamp:
+                        continue
+                versions[ck] = (kpi, test_entry)
     return index
 
 
@@ -320,6 +332,11 @@ def _run_regression_test(
 
     current_comparison_keys = labels["comparison_keys"]
 
+    if limit := config.regression_config.get("max_baseline_points"):
+        baselines = sorted(baselines, key=lambda entry: entry[1].metadata.timestamp, reverse=True)[
+            :limit
+        ]
+
     baseline_values_list = [
         {
             "comparison_keys": {
@@ -356,27 +373,67 @@ def _run_regression_test(
 
     if is_curve:
         return _curve_auc_change_regression(
-            base, value, higher_is_better, baseline_values_list, config.regression_config
+            base, value, baseline_values_list, config.regression_config
         )
     else:
         return _scalar_relative_change_regression(
-            base, value, higher_is_better, baseline_values_list, config.regression_config
+            base, value, baseline_values_list, config.regression_config
         )
+
+
+def _score_change(
+    base: RegressionTestResult, current: float, baseline: float, settings: dict, details: dict
+) -> RegressionTestResult:
+    """Use two-sided checks by default, with opt-in directional scoring."""
+    delta = current - baseline
+    direction = "decrease" if delta < 0 else "increase"
+    directional = settings.get("directional", False)
+    two_sided = not directional or base.kpi_id in settings.get("two_sided_kpis", [])
+    deterioration = abs(delta) if two_sided else (-delta if base.higher_is_better else delta)
+    relative = delta / abs(baseline) if baseline else 0.0
+
+    if "max_absolute_regression" in settings:
+        threshold = abs(settings["max_absolute_regression"])
+        regression = deterioration > threshold
+        reason = f"{direction} of {deterioration:g} exceeds absolute threshold {threshold:g}"
+        limits = {"max_absolute_regression": threshold}
+    else:
+        threshold = abs(settings.get("max_relative_regression", 0.1))
+        limits = {"max_relative_regression": threshold}
+        # Legacy two-sided checks ignore changes from a zero baseline.
+        if not baseline:
+            regression = directional and deterioration > 0
+            reason = f"{direction} from zero baseline to {current:g}"
+        else:
+            # Ignore floating-point noise at the directional threshold.
+            epsilon = 1e-12 if directional else 0.0
+            regression = deterioration / abs(baseline) - threshold > epsilon
+            reason = (
+                f"relative {direction} of {abs(relative):.1%} exceeds threshold {threshold:.0%}"
+            )
+
+    base.verdict = Verdict.REGRESSION if regression else Verdict.PASS
+    base.reason = reason if regression else None
+    base.details = {
+        **details,
+        "absolute_change": delta,
+        "relative_change": None if directional and not baseline and delta else round(relative, 6),
+        "config": limits,
+    }
+    return base
 
 
 def _scalar_relative_change_regression(
     base: RegressionTestResult,
     current_value: float | int,
-    higher_is_better: bool,
     baseline_values_list: list[dict[str, Any]],
     regression_config: dict[str, Any],
 ) -> RegressionTestResult:
-    """Scalar regression mechanism: compare current value against baseline mean via relative change."""
+    """Compare a scalar against the configured baseline and threshold."""
 
     relative_change_config = regression_config.get(Algorithm.SCALAR_RELATIVE_CHANGE, {})
     min_baseline_points = relative_change_config.get("min_baseline_points", 1)
-    max_relative_regression = relative_change_config.get("max_relative_regression", 0.1)
-    directional = relative_change_config.get("directional", False)
+    settings = {**relative_change_config, **regression_config.get("kpis", {}).get(base.kpi_id, {})}
 
     scalar_entries = [e for e in baseline_values_list if isinstance(e["value"], (int, float))]
 
@@ -391,53 +448,23 @@ def _scalar_relative_change_regression(
         return base
 
     scalar_values = [entry["value"] for entry in scalar_entries]
-    baseline_mean = sum(scalar_values) / len(scalar_values)
-    relative_change = (
-        0.0 if baseline_mean == 0 else (float(current_value) - baseline_mean) / abs(baseline_mean)
+    use_median = settings.get("use_median", False)
+    baseline = median(scalar_values) if use_median else sum(scalar_values) / len(scalar_values)
+    return _score_change(
+        base,
+        current_value,
+        baseline,
+        settings,
+        {
+            "algorithm": Algorithm.SCALAR_RELATIVE_CHANGE,
+            "baseline_median" if use_median else "baseline_mean": round(baseline, 6),
+        },
     )
-
-    regression = abs(relative_change) > abs(max_relative_regression)
-    reason = None
-    change_from_zero = directional and baseline_mean == 0 and current_value != 0
-    if directional:
-        signed_regression = -relative_change if higher_is_better else relative_change
-        two_sided = base.kpi_id in relative_change_config.get("two_sided_kpis", [])
-        change = abs(relative_change) if two_sided else signed_regression
-        # A small tolerance keeps floating-point noise at the threshold from flagging a change.
-        regression = change - abs(max_relative_regression) > 1e-12
-        if change_from_zero:
-            regression = two_sided or (
-                (current_value < 0) if higher_is_better else (current_value > 0)
-            )
-
-    if regression:
-        if change_from_zero:
-            reason = "unfavorable change from a zero baseline"
-        else:
-            decrease = relative_change < 0 if directional else higher_is_better
-            direction = "decrease" if decrease else "increase"
-            reason = (
-                f"relative {direction} of {abs(relative_change * 100):.1f}% "
-                f"exceeds threshold {max_relative_regression * 100:.0f}%"
-            )
-
-    details = {
-        "algorithm": Algorithm.SCALAR_RELATIVE_CHANGE,
-        "baseline_mean": round(baseline_mean, 6),
-        "relative_change": round(relative_change, 6),
-        "config": {"max_relative_regression": max_relative_regression},
-    }
-
-    base.verdict = Verdict.REGRESSION if regression else Verdict.PASS
-    base.reason = reason
-    base.details = details
-    return base
 
 
 def _curve_auc_change_regression(
     base: RegressionTestResult,
     current_value: list,
-    higher_is_better: bool,
     baseline_values_list: list[dict[str, Any]],
     regression_config: dict[str, Any],
 ) -> RegressionTestResult:
@@ -449,7 +476,7 @@ def _curve_auc_change_regression(
     """
     curve_config = regression_config.get(Algorithm.CURVE_AUC_CHANGE, {})
     min_baseline_points = curve_config.get("min_baseline_points", 1)
-    max_relative_regression = curve_config.get("max_relative_regression", 0.1)
+    settings = {**curve_config, **regression_config.get("kpis", {}).get(base.kpi_id, {})}
 
     # Filter for curve baselines that have coordinate pair data
     auc_baselines = [
@@ -473,33 +500,18 @@ def _curve_auc_change_regression(
     baseline_auc_values = [entry["value"] for entry in baseline_auc_entries]
     baseline_mean_auc = sum(baseline_auc_values) / len(baseline_auc_values)
 
-    relative_change = (
-        0.0
-        if baseline_mean_auc == 0
-        else (current_auc - baseline_mean_auc) / abs(baseline_mean_auc)
+    return _score_change(
+        base,
+        current_auc,
+        baseline_mean_auc,
+        settings,
+        {
+            "algorithm": Algorithm.CURVE_AUC_CHANGE,
+            "current_auc": round(current_auc, 6),
+            "baseline_mean_auc": round(baseline_mean_auc, 6),
+            "baseline_aucs": baseline_auc_entries,
+        },
     )
-    regression = abs(relative_change) > abs(max_relative_regression)
-    reason = None
-    if regression:
-        direction = "decrease" if higher_is_better else "increase"
-        reason = (
-            f"AUC relative {direction} of {abs(relative_change * 100):.1f}% "
-            f"exceeds threshold {max_relative_regression * 100:.0f}%"
-        )
-
-    details = {
-        "algorithm": Algorithm.CURVE_AUC_CHANGE,
-        "current_auc": round(current_auc, 6),
-        "baseline_mean_auc": round(baseline_mean_auc, 6),
-        "baseline_aucs": baseline_auc_entries,
-        "relative_change": round(relative_change, 6),
-        "config": {"max_relative_regression": max_relative_regression},
-    }
-
-    base.verdict = Verdict.REGRESSION if regression else Verdict.PASS
-    base.reason = reason
-    base.details = details
-    return base
 
 
 def _compute_auc(curve: list) -> float:
@@ -538,7 +550,7 @@ def _sort_results(
     }
 
     def sort_key(r: RegressionTestResult) -> tuple:
-        label_key = tuple(str(r.labels.get(k, "")) for k in sorting_labels)
+        label_key = tuple(str(r.labels["distinct_keys"].get(k, "")) for k in sorting_labels)
         return (verdict_order.get(r.verdict, 9), *label_key, r.kpi_id)
 
     return sorted(results, key=sort_key)
@@ -717,13 +729,10 @@ def _build_report(
             )
             continue
 
-        # Extract labels for ResultLabels
-        current_labels = current_value_info.comparison_keys
-
         entry = ResultEntry(
             kpi_id=result.kpi_id,
             verdict=result.verdict,  # Already a Verdict enum
-            labels=ResultLabels(comparison_keys=current_labels, distinct_keys={}, ignore_keys={}),
+            labels=ResultLabels.from_dict(result.labels),
             run_id=result.run_id,
             is_curve=result.is_curve,
             higher_is_better=result.higher_is_better,
@@ -861,6 +870,11 @@ def run_kpi_analysis(
                 exit_code=1,
             ), None
 
+        # A plugin may export additional diagnostics without scoring them.
+        if (selected := config.regression_config.get("kpis")) is not None:
+            for test in current_data.tests:
+                test.kpis = [kpi for kpi in test.kpis if kpi.kpi_id in selected]
+
         # Count total KPI records
         total_current_records = sum(len(test.kpis) for test in current_data.tests)
         if total_current_records == 0:
@@ -874,9 +888,7 @@ def run_kpi_analysis(
         # Load baseline KPIs
         baseline_kpi_data = find_baseline_kpis(historical_data_dir)
         if not baseline_kpi_data:
-            _write_no_baseline_report(
-                output_file, current_kpi_file, plugin_module, total_current_records, config
-            )
+            _write_no_baseline_report(output_file, current_kpi_file, current_data, config)
             return KpiAnalysisStatus(
                 status=StatusLevel.WARNING,
                 success=True,
@@ -1067,50 +1079,25 @@ def run_kpi_analysis(
 def _write_no_baseline_report(
     output_file: Path,
     current_kpi_file: Path,
-    plugin_module: str,
-    current_kpi_count: int,
+    current_data: HierarchicalKpiFormat,
     config: AnalysisConfig,
 ) -> None:
-    """Write a warning-level report when no baselines are available."""
-    # Create an empty RegressionReport for no-baseline case
-    timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-    analysis = AnalysisSection(status=OverallStatus.NO_BASELINE, timestamp=timestamp)
-
-    config_dict = {
-        "comparison_labels": config.comparison_labels,
-        "ignored_labels": config.ignored_labels,
-        "sorting_labels": config.sorting_labels,
-        "regression_config": config.regression_config,
-    }
-
-    tested = TestedSection(total_kpis=current_kpi_count, pass_count=0, regression=0, skipped=0)
-
-    overall = OverallSection(
-        verdict=OverallStatus.NO_BASELINE,
-        regression_count=0,
-        total_tested=current_kpi_count,
-        total_skipped=0,
-    )
-
-    input_data = InputDataSection(
+    """Keep the current values and labels available for first-run notifications."""
+    results = [
+        _run_regression_test(kpi, test, [], config)
+        for test in current_data.tests
+        for kpi in test.kpis
+    ]
+    _, report = _build_report(
+        results=_sort_results(results, config.sorting_labels),
+        config=config,
         current_source={"file": str(current_kpi_file)},
-        baseline_sources={
-            "relevant_sources": [],
-            "irrelevant_sources": [],
-            "baseline_source_count": 0,
-            "baseline_skipped": {},
-        },
+        relevant_sources=[],
+        irrelevant_sources=[],
+        baseline_skipped={},
     )
-
-    report = RegressionReport(
-        analysis=analysis,
-        config=config_dict,
-        tested=tested,
-        overall=overall,
-        input_data=input_data,
-        results=[],
-    )
+    report.analysis.status = OverallStatus.NO_BASELINE
+    report.overall.verdict = OverallStatus.NO_BASELINE
     output_file.parent.mkdir(parents=True, exist_ok=True)
     with open(output_file, "w") as f:
         json.dump(report.to_dict(), f, indent=2, ensure_ascii=False)

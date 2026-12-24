@@ -1,0 +1,152 @@
+presets:
+    mlflow-benchmark:
+        test.replay: true
+        test.source: exgentic
+        platform.replicas: 1
+    midstream:
+        extends:
+        - mlflow-benchmark
+        platform.mode: standalone
+        images.operator: quay.io/opendatahub/mlflow-operator:odh-stable
+        images.mlflow: quay.io/opendatahub/mlflow:odh-stable
+        caliper.export.backend.mlflow.config.experiment: forge-mlflow-trace-reply-midstream
+        caliper.export.backend.mlflow.config.run_naming.prefix: forge-mlflow-midstream
+    upstream:
+        extends:
+        - mlflow-benchmark
+        platform.mode: upstream
+        platform.upstream_ref: master
+        caliper.export.backend.mlflow.config.experiment: forge-mlflow-trace-reply-upstream
+        caliper.export.backend.mlflow.config.run_naming.prefix: forge-mlflow-upstream
+    nightly-matrix:
+        test.matrix_benchmarking.dimensions:
+            test.agents:
+            - 1
+            - 2
+            - 4
+            - 8
+            - 16
+            platform.replicas:
+            - 1
+    nightly-matrix-midstream:
+        extends:
+        - midstream
+        - nightly-matrix
+    nightly-matrix-upstream:
+        extends:
+        - upstream
+        - nightly-matrix
+    one-agent-midstream:
+        extends:
+        - midstream
+        test.agents: 1
+        test.matrix_benchmarking.dimensions:
+            test.agents:
+            - 1
+            platform.replicas:
+            - 1
+    one-agent-upstream:
+        extends:
+        - upstream
+        test.agents: 1
+        test.matrix_benchmarking.dimensions:
+            test.agents:
+            - 1
+            platform.replicas:
+            - 1
+    lot-agent-midstream:
+        extends:
+        - midstream
+        test.agents: 128
+        test.matrix_benchmarking.dimensions:
+            test.agents:
+            - 128
+            platform.replicas:
+            - 1
+    lot-agent-upstream:
+        extends:
+        - upstream
+        test.agents: 128
+        test.matrix_benchmarking.dimensions:
+            test.agents:
+            - 128
+            platform.replicas:
+            - 1
+    full-matrix-midstream:
+        extends:
+        - midstream
+        test.matrix_benchmarking.dimensions:
+            test.agents:
+            - 1
+            - 2
+            - 4
+            - 8
+            - 16
+            - 32
+            - 64
+            - 128
+            - 256
+            - 512
+            - 1024
+            - 2048
+            platform.replicas:
+            - 1
+    full-matrix-upstream:
+        extends:
+        - upstream
+        test.matrix_benchmarking.dimensions:
+            test.agents:
+            - 1
+            - 2
+            - 4
+            - 8
+            - 16
+            - 32
+            - 64
+            - 128
+            - 256
+            - 512
+            - 1024
+            - 2048
+            platform.replicas:
+            - 1
+    smoke-test:
+        extends:
+        - mlflow-benchmark
+        test.source: synthetic
+        test.agents: 1
+        test.matrix_benchmarking.dimensions:
+            test.agents:
+            - 1
+            - 2
+            - 4
+    downstream:
+        extends:
+        - mlflow-benchmark
+        platform.mode: rhoai
+        caliper.export.backend.mlflow.config.experiment: forge-mlflow-trace-reply-downstream
+        caliper.export.backend.mlflow.config.run_naming.prefix: forge-mlflow-downstream
+    nightly-status-midstream:
+        nightly.source: midstream
+        nightly.forge.args:
+        - nightly-matrix-midstream
+        nightly.forge.version_key: caliper.export.backend.mlflow.config.parameters.mlflow_image_digest
+        caliper.export.backend.mlflow.config.experiment: nightly-status-midstream
+        caliper.export.backend.mlflow.config.run_naming.prefix: forge-mlflow-nightly-midstream
+        caliper.export.backend.mlflow.config.run_naming.single_run: '{prefix}-{timestamp}-{outcome}'
+    nightly-status-upstream:
+        nightly.source: upstream
+        nightly.forge.args:
+        - nightly-matrix-upstream
+        nightly.forge.version_key: caliper.export.backend.mlflow.config.parameters.mlflow_commit_sha
+        caliper.export.backend.mlflow.config.experiment: nightly-status-upstream
+        caliper.export.backend.mlflow.config.run_naming.prefix: forge-mlflow-nightly-upstream
+        caliper.export.backend.mlflow.config.run_naming.single_run: '{prefix}-{timestamp}-{outcome}'
+    nightly-status-downstream:
+        nightly.source: downstream
+        caliper.export.backend.mlflow.config.experiment: nightly-status-downstream
+        caliper.export.backend.mlflow.config.run_naming.prefix: forge-mlflow-nightly-downstream
+        caliper.export.backend.mlflow.config.run_naming.single_run: '{prefix}-{timestamp}-{outcome}'
+    nightly-status:
+        extends:
+        - nightly-status-midstream

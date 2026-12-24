@@ -102,7 +102,15 @@ class Config:
             "project": dict.fromkeys(["name", "args"]),
             "ci_job": {
                 **dict.fromkeys(
-                    ["display_name", "fjob_name", "cluster", "exclusive", "hardware", "owner"]
+                    [
+                        "display_name",
+                        "fjob_name",
+                        "pipeline",
+                        "cluster",
+                        "exclusive",
+                        "hardware",
+                        "owner",
+                    ]
                 ),
                 "gh": {
                     "from_gh": False,

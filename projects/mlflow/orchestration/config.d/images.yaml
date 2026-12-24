@@ -1,0 +1,3 @@
+__defaults: projects/mlflow/toolbox/apply_infra/images.yaml
+operator: ""
+k6: docker.io/grafana/k6:1.4.2

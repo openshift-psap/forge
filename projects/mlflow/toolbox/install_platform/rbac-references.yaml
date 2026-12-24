@@ -1,0 +1,6 @@
+# The manager's bind rule names the generated edit and view ClusterRoles.
+nameReference:
+  - kind: ClusterRole
+    group: rbac.authorization.k8s.io
+    fieldSpecs:
+      - {kind: ClusterRole, path: rules/resourceNames}

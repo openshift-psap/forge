@@ -1,0 +1,7 @@
+namespace: mlflow-perf-testing
+mode: rhoai
+datasciencecluster_name: default-dsc
+replicas: 1
+workers: 8
+upstream_ref: master
+storage_class: ""

@@ -15,6 +15,7 @@ from projects.core.library.oci_registry import (
     get_pull_token,
     platform_digests,
     registry_get,
+    registry_session,
     validate_sha256_digest,
 )
 
@@ -43,7 +44,7 @@ def run(*, repository: str, tag: str, product_version_prefix: str, pull_secret_p
 
 @contextmanager
 def _quay_session():
-    with requests.Session() as session:
+    with registry_session() as session:
         token = _session.set(session)
         try:
             yield

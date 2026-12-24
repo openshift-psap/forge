@@ -1,0 +1,17 @@
+session,harness,models,spans,chat_spans,failed_chat_spans,tool_spans,duration_s,content_kb,failed_chat_pct
+c0d1d84c7898_f1a9e364,tool_calling,Kimi-K2.5,174,86,0,87,494.9,8728.3,0.0
+8d558bd01979_6caf6adb,smolagents_code,DeepSeek-V3.2,126,66,0,59,506.1,5266.1,0.0
+8d558bd01979_6e8f50b8,smolagents_code,DeepSeek-V3.2,125,52,0,72,517.7,4565.4,0.0
+c0d1d84c7898_a0fca2f5,tool_calling,Kimi-K2.5,154,76,0,77,520.8,4477.7,0.0
+b208193b3ce4_ac9ec1db,tool_calling,DeepSeek-V3.2,138,68,0,69,556.2,5737.0,0.0
+b208193b3ce4_61ac59ca,tool_calling,DeepSeek-V3.2,186,92,0,93,567.7,7419.8,0.0
+8d558bd01979_bb6bdae6,smolagents_code,DeepSeek-V3.2,117,64,0,52,583.3,6774.7,0.0
+8169c7b3047e_99201311,openai_solo,DeepSeek-V3.2,75,37,0,37,589.8,1231.5,0.0
+8d558bd01979_af6b9c5d,smolagents_code,DeepSeek-V3.2,125,65,0,59,600.0,5534.6,0.0
+8169c7b3047e_a563700d,openai_solo,DeepSeek-V3.2,141,71,0,69,608.3,5004.0,0.0
+8d558bd01979_ac301f79,smolagents_code,DeepSeek-V3.2,65,35,0,29,628.5,2213.5,0.0
+140646846ae7_96093401,smolagents_code,Kimi-K2.5,144,77,0,66,639.1,6592.2,0.0
+8169c7b3047e_cd9f1020,openai_solo,DeepSeek-V3.2,123,61,0,61,644.6,3633.7,0.0
+b208193b3ce4_066584a5,tool_calling,DeepSeek-V3.2,166,82,0,83,654.2,6929.7,0.0
+140646846ae7_dc51b0d6,smolagents_code,Kimi-K2.5,98,53,0,44,654.9,5159.4,0.0
+b208193b3ce4_c155bba2,tool_calling,DeepSeek-V3.2,152,75,0,76,675.4,5682.8,0.0

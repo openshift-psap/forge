@@ -193,6 +193,12 @@ def transform_fournos_config_to_variable_overrides(fjob: dict) -> dict:
         - spec.cluster before admission for a pinned or primary-cluster job -> ci_job.cluster
         - spec.owner -> ci_job.owner
         - spec.displayName -> ci_job.display_name
+
+        spec.pipeline is deliberately NOT mapped: it selects the pipeline this
+        run executes, and the variable overrides are re-applied after the
+        presets during config.init() -- mapping it would always override a
+        preset's ci_job.pipeline choice. The FournosJob resolver rewrites
+        spec.pipeline from ci_job.pipeline instead (see fournos_resolve.py).
     """
     variable_overrides = {}
 
