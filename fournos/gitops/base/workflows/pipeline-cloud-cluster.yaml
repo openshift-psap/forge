@@ -135,6 +135,9 @@ spec:
           value: 04__ibmcloud-destroy
 
     - name: 05-export-artifacts
+      # Above the forge-wait-duration budget: the default 60m TaskRun timeout
+      # would kill the export before it starts when destroy runs long.
+      timeout: 75m
       taskRef:
         name: forge-step
         kind: Task
@@ -155,3 +158,8 @@ spec:
           value: 05__export-artifacts
         - name: forge-wait-for-step
           value: 04__ibmcloud-destroy
+          # Cover the full destroy budget (59m task timeout): the wait
+          # default (600s) flags STEP_SYNC_FAILED while teardown is still
+          # running — IBM Cloud deprovisioning regularly takes >10 minutes.
+        - name: forge-wait-duration
+          value: "3600"

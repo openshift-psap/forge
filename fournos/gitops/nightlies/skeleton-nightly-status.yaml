@@ -20,6 +20,9 @@ metadata:
   name: skeleton-nightly-status
 spec:
   schedule: "0 3 * * *" # every day at 03:00 UTC
+  # TTL of the child FournosJobs spawned on every cron tick — the recurring
+  # template itself is never garbage-collected by it.
+  ttl: "12h"
   owner: kpouget
   displayName: skeleton nightly-status
   clusterless: true
