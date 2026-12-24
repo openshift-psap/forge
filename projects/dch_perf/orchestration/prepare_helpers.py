@@ -56,7 +56,7 @@ def resolve_dcs_namespace(cfg: dict, cluster: dict) -> str | None:
 def delete_namespace(ns: str, cluster: dict) -> None:
     try:
         if cluster.get("expected_api_server"):
-            from forge.projects.dch_perf.orchestration.target import _verify_api_server
+            from projects.dch_perf.orchestration.target import _verify_api_server
 
             _verify_api_server(cluster)
         base = ["oc"]

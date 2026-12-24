@@ -7,7 +7,7 @@ perf/README-status.md. This script parses the markdown tables so the baseline
 is reproducible without manual CSV export.
 
 Usage:
-    python -m forge.projects.dch_perf.toolbox.analyze.build_baseline \\
+    python -m projects.dch_perf.toolbox.analyze.build_baseline \\
         --source perf/README-status.md \\
         --out forge/docs/baseline-report-20261203.json
 """

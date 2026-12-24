@@ -28,17 +28,17 @@ logger = logging.getLogger(__name__)
 
 ROOT = pathlib.Path(__file__).resolve().parents[4]
 
-from forge.projects.dch_perf.orchestration.artifacts import (  # noqa: E402
+from projects.dch_perf.orchestration.artifacts import (  # noqa: E402
     artifact_dirs,
     cfg_backends,
     write_json,
 )
-from forge.projects.dch_perf.orchestration.prepare_helpers import (  # noqa: E402
+from projects.dch_perf.orchestration.prepare_helpers import (  # noqa: E402
     delete_namespace,
     pick_manifest,
     resolve_dcs_namespace,
 )
-from forge.projects.dch_perf.orchestration.target import (  # noqa: E402
+from projects.dch_perf.orchestration.target import (  # noqa: E402
     cluster_target,
     have_forge_config,
 )
@@ -64,7 +64,7 @@ def prepare() -> int:
         )
         logger.info("artifact_dir=%s cfg_keys=%s", base, list(cfg.keys())[:12])
 
-        from forge.projects.dch_perf.toolbox.preflight.main import run as preflight
+        from projects.dch_perf.toolbox.preflight.main import run as preflight
 
         rc = preflight(
             namespace=cfg.get("namespace", "opendatahub")
@@ -75,7 +75,7 @@ def prepare() -> int:
         if rc not in (0, None):
             raise RuntimeError(f"preflight failed rc={rc}")
 
-        from forge.projects.dch_perf.toolbox.ensure_namespace.main import run as ensure_ns
+        from projects.dch_perf.toolbox.ensure_namespace.main import run as ensure_ns
 
         for ns in [
             cfg.get("namespace", "opendatahub") if isinstance(cfg, dict) else "opendatahub",
@@ -90,8 +90,8 @@ def prepare() -> int:
             if ok is False:
                 raise RuntimeError(f"ensure_namespace {ns} failed")
 
-        from forge.projects.dch_perf.toolbox.apply_manifest.main import run as apply_manifest
-        from forge.projects.dch_perf.toolbox.wait_dcs_ready.main import run as wait_ready
+        from projects.dch_perf.toolbox.apply_manifest.main import run as apply_manifest
+        from projects.dch_perf.toolbox.wait_dcs_ready.main import run as wait_ready
 
         dcs_ns = resolve_dcs_namespace(cfg, cluster)
         if dcs_ns is None:
@@ -146,7 +146,7 @@ def prepare() -> int:
 
 
 def _install_backends(cfg: dict, cluster: dict) -> None:
-    from forge.projects.dch_perf.toolbox.install_backend.main import run as install_backend
+    from projects.dch_perf.toolbox.install_backend.main import run as install_backend
 
     for backend, bcfg in cfg_backends(cfg).items():
         if not (bcfg or {}).get("enabled"):
@@ -167,7 +167,7 @@ def _install_backends(cfg: dict, cluster: dict) -> None:
 
 
 def _seed_datasets(cfg: dict) -> None:
-    from forge.projects.dch_perf.toolbox.dataset_seed.main import run as seed
+    from projects.dch_perf.toolbox.dataset_seed.main import run as seed
 
     for backend, bcfg in cfg_backends(cfg).items():
         if not (bcfg or {}).get("enabled"):
@@ -180,7 +180,7 @@ def _seed_datasets(cfg: dict) -> None:
 
 
 def _provision_fixtures(cfg: dict, cluster: dict) -> None:
-    from forge.projects.dch_perf.toolbox.provision_fixtures.main import run as provision
+    from projects.dch_perf.toolbox.provision_fixtures.main import run as provision
 
     endpoint = (
         cfg.get("rest_endpoint", "dch-rest-service.opendatahub.svc:8443")
@@ -206,7 +206,7 @@ def _provision_fixtures(cfg: dict, cluster: dict) -> None:
 
 
 def _verify(cluster: dict) -> None:
-    from forge.projects.dch_perf.toolbox.verify_dch.main import run as verify
+    from projects.dch_perf.toolbox.verify_dch.main import run as verify
 
     rc = verify(
         kubeconfig=cluster.get("kubeconfig"),
@@ -226,7 +226,7 @@ def cleanup() -> int:
     try:
         cluster = cluster_target(cfg)
         logger.info("=== DCH Forge Cleanup Phase (symmetric) ===")
-        from forge.projects.dch_perf.toolbox.prune_loadgen.main import run as prune
+        from projects.dch_perf.toolbox.prune_loadgen.main import run as prune
 
         try:
             prune(

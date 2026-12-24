@@ -225,7 +225,7 @@ if HAS_FORGE:
     @ci_lib.safe_ci_entrypoint
     def preflight(ctx: click.Context) -> int:
         logger.info("Preflight: validating cluster readiness for DCH perf")
-        from forge.projects.dch_perf.toolbox.preflight.main import run as preflight_run
+        from projects.dch_perf.toolbox.preflight.main import run as preflight_run
 
         rc = preflight_run(strict=True)
         if rc != 0:
@@ -255,7 +255,7 @@ if HAS_FORGE:
     )
 
 else:
-    from forge.projects.dch_perf.orchestration.ci_standalone import fallback_group as _fallback
+    from projects.dch_perf.orchestration.ci_standalone import fallback_group as _fallback
 
     main = _fallback()  # type: ignore[no-redef]
 

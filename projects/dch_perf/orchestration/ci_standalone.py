@@ -45,7 +45,7 @@ def fallback_group():
 
     @main.command()
     def preflight() -> int:
-        from forge.projects.dch_perf.toolbox.preflight.main import run as pr
+        from projects.dch_perf.toolbox.preflight.main import run as pr
 
         rc = pr(strict=True)
         if rc != 0:

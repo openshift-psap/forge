@@ -10,7 +10,7 @@ import pathlib
 logger = logging.getLogger(__name__)
 
 ROOT = pathlib.Path(__file__).resolve().parents[5]
-ORCH = ROOT / "forge" / "projects" / "dch_perf" / "orchestration"
+ORCH = pathlib.Path(__file__).resolve().parents[2] / "orchestration"
 
 
 def load_settings(settings_path: str | pathlib.Path | None = None) -> dict:

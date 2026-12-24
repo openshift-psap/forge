@@ -155,7 +155,7 @@ def _do_test() -> int:
     success = True
     msg = "Test completed"
     try:
-        from forge.projects.dch_perf.toolbox.loadgen.main import run as loadgen
+        from projects.dch_perf.toolbox.loadgen.main import run as loadgen
 
         logger.info("Running loadgen toolbox (dch-perf Campaign)…")
         result = loadgen(cfg)
@@ -183,7 +183,7 @@ def _do_test() -> int:
 
     # 2. analyze — even on partial failure, produce KPIs from whatever runs landed
     try:
-        from forge.projects.dch_perf.toolbox.analyze.main import run as analyze
+        from projects.dch_perf.toolbox.analyze.main import run as analyze
 
         logger.info("Running analyze toolbox …")
         analyze(cfg)

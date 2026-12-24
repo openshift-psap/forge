@@ -188,7 +188,7 @@ def test(
     if dry_run:
         logger.info("[dry-run] test would run: loadgen campaign + analyze")
         # quick matrix dump without cluster
-        from forge.projects.dch_perf.toolbox.loadgen.main import describe_matrix
+        from projects.dch_perf.toolbox.loadgen.main import describe_matrix
 
         describe_matrix()
         return
@@ -218,7 +218,7 @@ def matrix_cmd(ctx: click.Context, config: pathlib.Path | None, as_json: bool) -
 
         os.environ["DCH_FORGE_SETTINGS"] = str(config)
     try:
-        from forge.projects.dch_perf.toolbox.loadgen.main import describe_matrix
+        from projects.dch_perf.toolbox.loadgen.main import describe_matrix
 
         describe_matrix(as_json=as_json)
     except Exception as exc:

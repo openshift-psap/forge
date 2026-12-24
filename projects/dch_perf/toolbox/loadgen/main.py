@@ -9,13 +9,13 @@ from __future__ import annotations
 import logging
 import pathlib
 
-from forge.projects.dch_perf.library.paths import artifact_dir as resolve_artifact_dir
-from forge.projects.dch_perf.toolbox.loadgen.config import (
+from projects.dch_perf.library.paths import artifact_dir as resolve_artifact_dir
+from projects.dch_perf.toolbox.loadgen.config import (
     build_plan,
     effective_matrix_config,
     load_settings,
 )
-from forge.projects.dch_perf.toolbox.loadgen.runner import LoadgenResult, run_campaign
+from projects.dch_perf.toolbox.loadgen.runner import LoadgenResult, run_campaign
 
 logger = logging.getLogger(__name__)
 

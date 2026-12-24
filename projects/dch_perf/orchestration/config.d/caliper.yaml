@@ -25,7 +25,7 @@ caliper:
   postprocess:
     enabled: true
     artifacts_dir: null
-    plugin_module: forge.projects.dch_perf.postprocess.plugin
+    plugin_module: projects.dch_perf.postprocess.plugin
     postprocess_config: null
     parse:
       enabled: true

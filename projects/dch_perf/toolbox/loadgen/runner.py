@@ -28,7 +28,7 @@ def run_campaign(
     dry_run: bool = False,
 ) -> LoadgenResult:
     """Execute Forge campaign with explicit validation (Rule 5,6)."""
-    from forge.projects.dch_perf.toolbox.loadgen.config import build_plan
+    from projects.dch_perf.toolbox.loadgen.config import build_plan
 
     artifact_dir.mkdir(parents=True, exist_ok=True)
 
@@ -166,7 +166,7 @@ def run_campaign(
         return LoadgenResult(False, f"bad settings: {exc}", artifact_dir, plan.run_count())
 
     # Auto-mint a fresh token when the current one is missing or expired (§8.2 token_provider)
-    from forge.projects.dch_perf.library.token import ensure_token
+    from projects.dch_perf.library.token import ensure_token
 
     provider_config = settings_dict.get("token_provider") or {}
     settings = ensure_token(settings, provider_config=provider_config)
@@ -177,10 +177,10 @@ def run_campaign(
     collection = settings_dict.get("collection") or {}
     state_dir = pathlib.Path(collection.get("state_dir") or results_root / ".state")
 
-    from forge.projects.dch_perf.toolbox.loadgen.otel import (
+    from projects.dch_perf.toolbox.loadgen.otel import (
         collect as _otel_collect,
     )
-    from forge.projects.dch_perf.toolbox.loadgen.otel import (
+    from projects.dch_perf.toolbox.loadgen.otel import (
         patch_cluster as _otel_patch,
     )
 
@@ -191,7 +191,7 @@ def run_campaign(
 
     # Enforce explicit cluster target for pod mode (avoid wrong cluster)
     try:
-        from forge.projects.dch_perf.orchestration.target import cluster_target as _ct
+        from projects.dch_perf.orchestration.target import cluster_target as _ct
 
         _cluster = _ct({})
         if _cluster.get("kubeconfig"):

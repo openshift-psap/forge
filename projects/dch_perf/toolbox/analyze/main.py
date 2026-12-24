@@ -59,7 +59,8 @@ def analyze_standalone(
     out_dir = out_dir or results_dir.parent / "kpis_and_reports"
     try:
         from dch_perf.analysis import pair_dataset  # type: ignore
-        from forge.projects.dch_perf.toolbox.analyze.pipeline import (
+
+        from projects.dch_perf.toolbox.analyze.pipeline import (
             build_kpis,
             load_dataset,
             write_csv,
@@ -89,11 +90,11 @@ def analyze_standalone(
     baseline_json = ROOT / "forge" / "docs" / "baseline-report-20261203.json"
     baseline_csv = ROOT / "forge" / "docs" / "legacy-baseline.csv"
     if baseline_json.exists() or baseline_csv.exists():
-        from forge.projects.dch_perf.toolbox.analyze.pipeline import run_regression
+        from projects.dch_perf.toolbox.analyze.pipeline import run_regression
 
         run_regression(results_dir, md_path.parent, ROOT)
         try:
-            from forge.projects.dch_perf.toolbox.analyze.legacy import compare_legacy
+            from projects.dch_perf.toolbox.analyze.legacy import compare_legacy
 
             delta_path = md_path.parent / "delta-vs-legacy.md"
             compare_legacy(

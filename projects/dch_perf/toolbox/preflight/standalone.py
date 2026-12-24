@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from forge.projects.dch_perf.toolbox.preflight.checks_standalone import (
+from projects.dch_perf.toolbox.preflight.checks_standalone import (
     check_crd,
     check_flight,
     check_gateway,
@@ -12,7 +12,7 @@ from forge.projects.dch_perf.toolbox.preflight.checks_standalone import (
     check_whoami,
     write_summary,
 )
-from forge.projects.dch_perf.toolbox.preflight.common import artifact_dir
+from projects.dch_perf.toolbox.preflight.common import artifact_dir
 
 
 def standalone_checks(namespace: str = "opendatahub", strict: bool = True) -> int:

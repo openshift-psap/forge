@@ -6,7 +6,7 @@ import base64
 import json
 import time
 
-from forge.projects.dch_perf.library.token import token_expired
+from projects.dch_perf.library.token import token_expired
 
 
 def _make_jwt(exp: float) -> str:

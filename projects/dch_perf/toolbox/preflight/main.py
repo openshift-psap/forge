@@ -7,14 +7,14 @@ import logging
 import os
 import pathlib
 
-from forge.projects.dch_perf.toolbox.preflight.common import HAS_DSL
+from projects.dch_perf.toolbox.preflight.common import HAS_DSL
 
 logger = logging.getLogger(__name__)
 
 if HAS_DSL:
-    from forge.projects.dch_perf.toolbox.preflight.dsl_tasks import run  # noqa: F401
+    from projects.dch_perf.toolbox.preflight.dsl_tasks import run  # noqa: F401
 else:
-    from forge.projects.dch_perf.toolbox.preflight.standalone import standalone_checks
+    from projects.dch_perf.toolbox.preflight.standalone import standalone_checks
 
     def run(  # type: ignore[no-redef]
         namespace: str = "opendatahub",

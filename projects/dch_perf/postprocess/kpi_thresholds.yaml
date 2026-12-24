@@ -8,7 +8,8 @@ throttling_max: 0.01           # <1% at C=16 §13.5
 throttling_invalid_default: 0.05  # >5% invalidates default overhead §6.4
 p99_min_samples: 10000         # §10.4 p99 requires ≥10k samples else p90 only
 repeats_gate: 3                # §10.5 repeats 3 at C≤16 gate
-# Regression vs baseline 2026-12-03 (see forge/kpi_thresholds.yaml)
+# Regression vs baseline 2026-12-03
+overhead_p95_pct_tolerance: 15.0
 tps_floor_factor: 0.85
 p95_ceiling_factor: 1.25
 # Prometheus metric names §11.1 (shipped)

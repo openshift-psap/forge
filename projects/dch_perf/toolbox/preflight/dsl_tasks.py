@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 
-from forge.projects.dch_perf.toolbox.preflight.common import (
+from projects.dch_perf.toolbox.preflight.common import (
     HAS_DSL,
     entrypoint,
     execute_tasks,

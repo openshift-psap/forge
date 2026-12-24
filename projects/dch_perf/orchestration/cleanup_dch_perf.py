@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 def cleanup() -> int:
     """Delegate to prepare module's symmetric cleanup (keeps single source of truth)."""
-    from forge.projects.dch_perf.orchestration.prepare_dch_perf import cleanup as _cleanup
+    from projects.dch_perf.orchestration.prepare_dch_perf import cleanup as _cleanup
 
     return _cleanup()
 

@@ -10,9 +10,9 @@ import statistics
 import sys
 from pathlib import Path
 
-from forge.projects.dch_perf.toolbox.analyze.parity_baseline import parse_baseline
-from forge.projects.dch_perf.toolbox.analyze.parity_report import build_report
-from forge.projects.dch_perf.toolbox.analyze.parity_report import verdict as verdict
+from projects.dch_perf.toolbox.analyze.parity_baseline import parse_baseline
+from projects.dch_perf.toolbox.analyze.parity_report import build_report
+from projects.dch_perf.toolbox.analyze.parity_report import verdict as verdict
 
 ROOT = Path(__file__).resolve().parents[5]
 DEFAULT_BASELINE = ROOT / "forge" / "docs" / "baseline-report-20261203.json"

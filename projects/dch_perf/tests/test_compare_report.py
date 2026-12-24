@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import textwrap
 
-from forge.projects.dch_perf.toolbox.analyze.compare_report import parse_baseline
+from projects.dch_perf.toolbox.analyze.compare_report import parse_baseline
 
 BASELINE_SNIPPET = textwrap.dedent(
     """
@@ -56,7 +56,7 @@ def test_parse_baseline_postgres_rows(tmp_path) -> None:
 
 
 def test_verdict_higher_is_better() -> None:
-    from forge.projects.dch_perf.toolbox.analyze.compare_report import verdict
+    from projects.dch_perf.toolbox.analyze.compare_report import verdict
 
     # throughput: higher is better
     assert verdict(100, 105, 0.10, higher_is_better=True) == "OK"
@@ -72,7 +72,7 @@ def test_verdict_higher_is_better() -> None:
 
 
 def test_verdict_zero_baseline_no_divzero() -> None:
-    from forge.projects.dch_perf.toolbox.analyze.compare_report import verdict
+    from projects.dch_perf.toolbox.analyze.compare_report import verdict
 
     # Ensure no ZeroDivisionError when baseline is 0
     assert verdict(0, 0, 0.2) == "OK"

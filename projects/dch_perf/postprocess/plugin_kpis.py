@@ -7,8 +7,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from forge.projects.dch_perf.postprocess import kpis as kpi_module
-from forge.projects.dch_perf.postprocess.caliper_compat import (
+from projects.dch_perf.postprocess import kpis as kpi_module
+from projects.dch_perf.postprocess.caliper_compat import (
     HAS_CALIPER,
     KpiComputationStatus,
     KpiRecord,
@@ -141,7 +141,7 @@ def compute_kpis(model: UnifiedRunModel) -> tuple[list[Any], Any]:
                     continue
                 kpis.append(rec)
         try:
-            from forge.projects.dch_perf.toolbox.analyze.main import (
+            from projects.dch_perf.toolbox.analyze.main import (
                 _analyze_standalone,  # type: ignore
             )
 

@@ -9,9 +9,9 @@ import pathlib
 ROOT = pathlib.Path(__file__).resolve().parents[5]
 DEFAULT_BASELINE_JSON = ROOT / "forge" / "docs" / "baseline-report-20261203.json"
 DEFAULT_BASELINE_CSV = ROOT / "forge" / "docs" / "legacy-baseline.csv"
-THRESHOLDS_YAML = ROOT / "forge" / "kpi_thresholds.yaml"
+THRESHOLDS_YAML = pathlib.Path(__file__).resolve().parents[4] / "kpi_thresholds.yaml"
 POSTPROCESS_THRESHOLDS = (
-    ROOT / "forge" / "projects" / "dch_perf" / "postprocess" / "kpi_thresholds.yaml"
+    pathlib.Path(__file__).resolve().parents[2] / "postprocess" / "kpi_thresholds.yaml"
 )
 
 

@@ -36,7 +36,7 @@ dch_perf:
 caliper:
   postprocess:
     enabled: true
-    plugin_module: forge.projects.dch_perf.postprocess.plugin
+    plugin_module: projects.dch_perf.postprocess.plugin
 
 platform:
   rhoai:

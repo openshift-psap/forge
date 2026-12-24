@@ -6,7 +6,7 @@ import json
 import logging
 import pathlib
 
-from forge.projects.dch_perf.toolbox.preflight.common import run_oc
+from projects.dch_perf.toolbox.preflight.common import run_oc
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +99,7 @@ def check_flight(art: pathlib.Path, namespace: str, failures: list[str]) -> None
 
 def check_serviceaccount(namespace: str, failures: list[str], warnings: list[str]) -> None:
     try:
-        from forge.projects.dch_perf.library.token import service_account_exists
+        from projects.dch_perf.library.token import service_account_exists
 
         sa = "dch-perf-user"
         if service_account_exists(namespace=namespace, service_account=sa):

@@ -6,7 +6,7 @@ import pathlib
 
 
 def test_quick_preset() -> None:
-    from forge.projects.dch_perf.toolbox.loadgen.config import (
+    from projects.dch_perf.toolbox.loadgen.config import (
         build_plan,
         effective_matrix_config,
         load_settings,
@@ -23,7 +23,7 @@ def test_quick_preset() -> None:
 
 
 def test_full_no_duplicates() -> None:
-    from forge.projects.dch_perf.toolbox.loadgen.config import (
+    from projects.dch_perf.toolbox.loadgen.config import (
         build_plan,
         effective_matrix_config,
         load_settings,
@@ -40,7 +40,7 @@ def test_full_no_duplicates() -> None:
 
 
 def test_minimal_single_run() -> None:
-    from forge.projects.dch_perf.toolbox.loadgen.config import (
+    from projects.dch_perf.toolbox.loadgen.config import (
         build_plan,
         effective_matrix_config,
         load_settings,
@@ -55,13 +55,13 @@ def test_minimal_single_run() -> None:
 
 
 def test_paths_helper() -> None:
-    from forge.projects.dch_perf.library.paths import artifact_dir
+    from projects.dch_perf.library.paths import artifact_dir
 
     assert artifact_dir("/tmp/x") == pathlib.Path("/tmp/x")
 
 
 def test_artifact_dir_env_precedence(monkeypatch) -> None:
-    from forge.projects.dch_perf.library.paths import artifact_dir
+    from projects.dch_perf.library.paths import artifact_dir
 
     monkeypatch.setenv("ARTIFACT_DIR", "/tmp/a")
     monkeypatch.setenv("FORGE_ARTIFACT_DIR", "/tmp/b")
@@ -74,7 +74,7 @@ def test_artifact_dir_env_precedence(monkeypatch) -> None:
 
 
 def test_effective_matrix_unknown_preset() -> None:
-    from forge.projects.dch_perf.toolbox.loadgen.config import effective_matrix_config
+    from projects.dch_perf.toolbox.loadgen.config import effective_matrix_config
 
     raw = {"matrix": {"cells": ["pg-S-narrow"]}}
     matrix = effective_matrix_config(raw, ["does-not-exist"])
@@ -83,7 +83,7 @@ def test_effective_matrix_unknown_preset() -> None:
 
 
 def test_verdict_zero_baseline_handled() -> None:
-    from forge.projects.dch_perf.toolbox.analyze.compare_report import verdict
+    from projects.dch_perf.toolbox.analyze.compare_report import verdict
 
     # Zero baseline should not raise ZeroDivisionError
     assert verdict(0, 0, 0.2) == "OK"

@@ -6,8 +6,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from forge.projects.dch_perf.postprocess import kpis as kpi_module
-from forge.projects.dch_perf.postprocess.caliper_compat import (
+from projects.dch_perf.postprocess import kpis as kpi_module
+from projects.dch_perf.postprocess.caliper_compat import (
     HAS_CALIPER,
     BaseTestNode,
     ParseResult,
@@ -16,33 +16,33 @@ from forge.projects.dch_perf.postprocess.caliper_compat import (
     UnifiedResultRecord,
     UnifiedRunModel,
 )
-from forge.projects.dch_perf.postprocess.parsing import parse_run_directory
-from forge.projects.dch_perf.postprocess.plots import (
+from projects.dch_perf.postprocess.parsing import parse_run_directory
+from projects.dch_perf.postprocess.plots import (
     LatencyChartPlot,
     SummaryTablePlot,
     ThrottlingChartPlot,
     ThroughputChartPlot,
 )
-from forge.projects.dch_perf.postprocess.plugin_kpis import compute_kpis
-from forge.projects.dch_perf.postprocess.standalone import (
+from projects.dch_perf.postprocess.plugin_kpis import compute_kpis
+from projects.dch_perf.postprocess.standalone import (
     build_kpis as build_kpis,
 )
-from forge.projects.dch_perf.postprocess.standalone import (
+from projects.dch_perf.postprocess.standalone import (
     generate_kpis as generate_kpis,
 )
-from forge.projects.dch_perf.postprocess.standalone import (
+from projects.dch_perf.postprocess.standalone import (
     parse as parse,
 )
-from forge.projects.dch_perf.postprocess.standalone import (
+from projects.dch_perf.postprocess.standalone import (
     parse_artifacts as parse_artifacts,
 )
-from forge.projects.dch_perf.postprocess.standalone import (
+from projects.dch_perf.postprocess.standalone import (
     render as render,
 )
-from forge.projects.dch_perf.postprocess.standalone import (
+from projects.dch_perf.postprocess.standalone import (
     run as run,
 )
-from forge.projects.dch_perf.postprocess.standalone import (
+from projects.dch_perf.postprocess.standalone import (
     visualize as visualize,
 )
 
