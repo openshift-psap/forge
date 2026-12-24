@@ -111,7 +111,7 @@ def test_gateway_command_uses_only_the_explicit_target_and_helm_inputs(
     monkeypatch.setattr(gateway, "_run", command)
 
     def run_tasks(arguments):
-        args = SimpleNamespace(**arguments)
+        args = SimpleNamespace(**arguments, artifact_dir=tmp_path)
         ctx = SimpleNamespace()
         for task in (gateway.verify_review, gateway.install_gateway, gateway.wait_for_gateway):
             task.original_func(args, ctx)
@@ -174,6 +174,13 @@ def test_gateway_command_uses_only_the_explicit_target_and_helm_inputs(
         namespace,
         "--timeout=600s",
     ]
+    evidence = json.loads((tmp_path / "helm-release.json").read_text())
+    assert evidence == {
+        "kind": "HelmRelease",
+        "name": release,
+        "namespace": namespace,
+        "result": "installed",
+    }
 
 
 def test_planner_restart_command_round_trips_configuration_and_paths(

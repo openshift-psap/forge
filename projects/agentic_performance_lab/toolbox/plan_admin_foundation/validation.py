@@ -67,17 +67,28 @@ def explicit_target(kubeconfig: Path, context: str, expected_api_server: str) ->
     """Build the command prefix only for an explicit, credential-free cluster target."""
     if not kubeconfig.is_absolute() or not context:
         raise AdminFoundationError("an absolute kubeconfig and explicit context are required")
-    server = urlsplit(expected_api_server)
+    validate_api_server(expected_api_server)
+    return _oc_prefix(kubeconfig, context)
+
+
+def validate_api_server(value: str) -> None:
+    """Reject malformed or credential-bearing API server URLs before logging them."""
+    message = "expected API server must be a credential-free HTTPS URL"
+    try:
+        server = urlsplit(value)
+        port = server.port
+    except ValueError:
+        raise AdminFoundationError(message) from None
     if (
         server.scheme != "https"
         or not server.hostname
-        or server.username
-        or server.password
-        or server.query
-        or server.fragment
+        or port == 0
+        or server.username is not None
+        or "?" in value
+        or "#" in value
+        or any(character.isspace() or ord(character) < 32 for character in value)
     ):
-        raise AdminFoundationError("expected API server must be a credential-free HTTPS URL")
-    return _oc_prefix(kubeconfig, context)
+        raise AdminFoundationError(message)
 
 
 def _verify_target(

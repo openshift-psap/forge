@@ -258,6 +258,28 @@ def test_prepare_cli_forwards_the_review_hash(monkeypatch: pytest.MonkeyPatch) -
     run.assert_called_once_with(review_sha256=digest)
 
 
+@pytest.mark.parametrize("command", ["prepare", "cleanup"])
+def test_cli_rejects_credentials_in_target_url_before_config_is_saved(
+    command: str, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    args = [
+        "--target-kubeconfig",
+        str(tmp_path / "target.kubeconfig"),
+        "--target-context",
+        "explicit-target",
+        "--target-api-server",
+        "https://user:dummy-api-password@api.example.com:6443",
+        command,
+    ]
+    with patch.object(ci, "_init") as initialize:
+        result = CliRunner().invoke(ci.main, args)
+
+    assert result.exit_code != 0
+    assert "credential-free HTTPS URL" in result.output
+    assert "dummy-api-password" not in result.output + caplog.text
+    initialize.assert_not_called()
+
+
 def test_prepare_failure_finalizes_both_reports(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -14,6 +14,7 @@ from projects.agentic_performance_lab.toolbox.plan_admin_foundation.foundation i
 from projects.agentic_performance_lab.toolbox.plan_admin_foundation.validation import (
     _verify_target,
     explicit_target,
+    validate_api_server,
 )
 from projects.agentic_performance_lab.toolbox.verify_admin_foundation.checks import (
     _validate_tls_secret,
@@ -34,6 +35,7 @@ def run(
     gateway_name: str,
 ) -> dict[str, Any]:
     """Verify the installed CRD, controller, Gateway endpoint, and TLS bundles."""
+    validate_api_server(expected_api_server)
     kubeconfig = Path(kubeconfig)
     return execute_tasks(locals()).report
 

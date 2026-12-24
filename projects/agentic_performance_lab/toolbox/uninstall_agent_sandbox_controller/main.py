@@ -8,12 +8,15 @@ from types import SimpleNamespace
 from projects.agentic_performance_lab.toolbox.cleanup_admin_foundation.approval import (
     CONTROLLER_CRD,
     can_delete,
-    read_optional_resource,
+    delete_owned_resource,
     report_namespaces,
     require_approved_installation,
     require_installation_ownership,
 )
-from projects.agentic_performance_lab.toolbox.plan_admin_foundation.foundation import _run
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.foundation import _write_json
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.validation import (
+    validate_api_server,
+)
 from projects.core.dsl import entrypoint, execute_tasks, task
 
 
@@ -28,6 +31,7 @@ def run(
     review_sha256: str,
 ) -> None:
     """Delete installation-owned controller objects while retaining the shared CRD."""
+    validate_api_server(expected_api_server)
     kubeconfig = Path(kubeconfig)
     install_report = Path(install_report)
     execute_tasks(locals())
@@ -47,74 +51,76 @@ def verify_review(args: SimpleNamespace, ctx: SimpleNamespace) -> None:
         review_sha256=args.review_sha256,
         namespaces={"controller": args.namespace},
     )
-    ctx.resources = ctx.install["resource_names"]["controller_install"]
-    crds = [
-        resource for resource in ctx.resources if resource["kind"] == "CustomResourceDefinition"
-    ]
+    inventory = ctx.install["resource_names"]["controller_install"]
+    crds = [resource for resource in inventory if resource["kind"] == "CustomResourceDefinition"]
     if len(crds) != 1 or crds[0]["name"] != CONTROLLER_CRD:
         raise RuntimeError("controller cleanup inventory does not contain the expected shared CRD")
+    ctx.resources = sorted(
+        (
+            resource
+            for resource in inventory
+            if resource["kind"] not in {"CustomResourceDefinition", "Namespace"}
+        ),
+        key=_delete_priority,
+    )
 
 
 @task
-def remove_controller_resources(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
-    """Delete only labeled controller objects, then delete its owned namespace last."""
-    namespace_resource = next(
-        resource for resource in ctx.resources if resource["kind"] == "Namespace"
+def verify_controller_ownership(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
+    """Check ownership and permissions before deleting any controller objects."""
+    installation_id = ctx.install["installation_id"]
+    existing_namespace = require_installation_ownership(
+        ctx.oc,
+        kind="Namespace",
+        name=args.namespace,
+        namespace=None,
+        installation_id=installation_id,
     )
-    controller_namespace = namespace_resource["name"]
-    existing_namespace = read_optional_resource(ctx.oc, kind="namespace", name=controller_namespace)
     if existing_namespace is not None:
-        labels = existing_namespace.get("metadata", {}).get("labels") or {}
-        if labels.get("forge.openshift.io/installation") != ctx.install["installation_id"]:
-            raise RuntimeError(f"refusing to delete unowned namespace {controller_namespace}")
         can_delete(ctx.oc, kind="Namespace")
 
-    resources = [
-        resource
-        for resource in ctx.resources
-        if resource["kind"] not in {"CustomResourceDefinition", "Namespace"}
-    ]
-    for resource in resources:
+    for resource in ctx.resources:
         resource_namespace = resource.get("namespace") or None
         require_installation_ownership(
             ctx.oc,
             kind=resource["kind"],
             name=resource["name"],
             namespace=resource_namespace,
-            installation_id=ctx.install["installation_id"],
+            installation_id=installation_id,
         )
         can_delete(ctx.oc, kind=resource["kind"], namespace=resource_namespace)
+    return f"Checked ownership and delete permissions for the controller in {args.namespace}"
 
-    resources.sort(key=_delete_priority)
-    for resource in resources:
-        resource_namespace = resource.get("namespace") or None
-        command = [*ctx.oc, "delete", resource["kind"], resource["name"]]
-        if resource_namespace:
-            command.extend(("-n", resource_namespace))
-        command.extend(("--ignore-not-found=true", "--wait=true", "--timeout=180s"))
-        _run(command, timeout=240)
 
-    if existing_namespace is not None:
-        _run(
-            [
-                *ctx.oc,
-                "delete",
-                "namespace",
-                controller_namespace,
-                "--ignore-not-found=true",
-                "--wait=true",
-                "--timeout=180s",
-            ],
-            timeout=240,
+@task
+def remove_controller_resources(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
+    """Remove the reviewed controller workload and RBAC."""
+    results = [
+        delete_owned_resource(
+            ctx.oc,
+            kind=resource["kind"],
+            name=resource["name"],
+            namespace=resource.get("namespace") or None,
+            installation_id=ctx.install["installation_id"],
         )
-    if read_optional_resource(ctx.oc, kind="namespace", name=controller_namespace) is not None:
-        raise RuntimeError(
-            f"controller namespace still exists after deletion: {controller_namespace}"
-        )
-    return (
-        f"Removed controller resources and namespace {controller_namespace}; "
-        f"retained {CONTROLLER_CRD}"
+        for resource in ctx.resources
+    ]
+    _write_json(args.artifact_dir / "controller-resources.json", {"resources": results})
+    return f"Verified {len(results)} reviewed controller objects are absent"
+
+
+@task
+def delete_controller_namespace(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
+    """Delete the reviewed controller namespace after the controller objects."""
+    result = delete_owned_resource(
+        ctx.oc,
+        kind="Namespace",
+        name=args.namespace,
+        namespace=None,
+        installation_id=ctx.install["installation_id"],
     )
+    _write_json(args.artifact_dir / "controller-namespace.json", dict(result))
+    return f"Controller namespace {args.namespace}: {result['result']}"
 
 
 def _delete_priority(resource: dict[str, str]) -> tuple[int, str, str]:

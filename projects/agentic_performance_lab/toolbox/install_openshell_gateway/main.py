@@ -11,6 +11,10 @@ from projects.agentic_performance_lab.toolbox.plan_admin_foundation.approval imp
 from projects.agentic_performance_lab.toolbox.plan_admin_foundation.foundation import (
     AdminFoundationError,
     _run,
+    _write_json,
+)
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.validation import (
+    validate_api_server,
 )
 from projects.core.dsl import entrypoint, execute_tasks, task
 
@@ -30,6 +34,7 @@ def run(
     review_sha256: str,
 ) -> None:
     """Install the reviewed Helm release and wait for the OpenShell Gateway."""
+    validate_api_server(expected_api_server)
     kubeconfig = Path(kubeconfig)
     chart = Path(chart)
     values = Path(values)
@@ -84,6 +89,16 @@ def install_gateway(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
             "10m",
         ],
         timeout=720,
+        operation=f"Install Helm release {args.release} in namespace {args.namespace}",
+    )
+    _write_json(
+        args.artifact_dir / "helm-release.json",
+        {
+            "kind": "HelmRelease",
+            "name": args.release,
+            "namespace": args.namespace,
+            "result": "installed",
+        },
     )
     return f"Installed OpenShell release {args.release} in {args.namespace}"
 
@@ -103,6 +118,7 @@ def wait_for_gateway(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
             "--timeout=600s",
         ],
         timeout=660,
+        operation=f"Wait for StatefulSet/{statefulset} in namespace {args.namespace}",
     )
     return f"OpenShell Gateway {statefulset} is ready"
 

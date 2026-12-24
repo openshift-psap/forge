@@ -28,6 +28,7 @@ def run(
     allow_auto_apply: bool = False,
 ) -> dict[str, Any]:
     """Render the reviewed manifests and preflight permissions for the explicit target."""
+    validation.validate_api_server(expected_api_server)
     kubeconfig = Path(kubeconfig)
     assets_dir = Path(assets_dir)
     output_dir = Path(output_dir)

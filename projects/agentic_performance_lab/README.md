@@ -22,7 +22,13 @@ controller objects, and delete its namespace. It verifies the result and keeps
 the cluster-wide `sandboxes.agents.x-k8s.io` CRD because other installations may
 use it. Cleanup requires `deployment.cluster_scoped_install_authorized: true`
 and preflights ownership and delete permissions before its first cluster change.
-It can be rerun after a partial failure.
+You can rerun cleanup if teardown stops partway through.
+
+Look in each toolbox run's artifact directory for its task log and JSON results.
+Install results identify the applied resources, and the readiness report records
+the observed controller and Gateway state. Cleanup records the Helm release
+result and which reviewed objects are confirmed absent. Failures name the affected
+operation and include a safe reason when available.
 
 The planner owns the release pins, Helm templates, and review artifacts. Each
 install command takes the explicit cluster target and the approved review hash.

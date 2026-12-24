@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -15,6 +16,7 @@ from projects.agentic_performance_lab.toolbox.delete_openshell_gateway_namespace
     main as gateway_namespace_cleanup,
 )
 from projects.agentic_performance_lab.toolbox.plan_admin_cleanup import main as cleanup_plan
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation import foundation
 from projects.agentic_performance_lab.toolbox.plan_admin_foundation.plan import _review_digest
 from projects.agentic_performance_lab.toolbox.plan_admin_foundation.validation import (
     AdminFoundationError,
@@ -300,6 +302,7 @@ metadata:
 
 
 def test_gateway_cleanup_removes_only_install_owned_cluster_resources(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     resource = {
@@ -307,7 +310,7 @@ def test_gateway_cleanup_removes_only_install_owned_cluster_resources(
         "name": f"{INSTALLATION_ID}-gateway-reader",
         "namespace": "",
     }
-    args = SimpleNamespace(kubeconfig=Path("/secure/target"), target_context=CONTEXT)
+    args = SimpleNamespace(artifact_dir=tmp_path)
     ctx = SimpleNamespace(
         oc=["oc", "--kubeconfig", "/secure/target", "--context", CONTEXT],
         install={"installation_id": INSTALLATION_ID},
@@ -316,17 +319,26 @@ def test_gateway_cleanup_removes_only_install_owned_cluster_resources(
         cluster_resources=[resource],
     )
     commands: list[list[str]] = []
-    monkeypatch.setattr(gateway_cleanup, "require_installation_ownership", Mock(return_value={}))
-    monkeypatch.setattr(gateway_cleanup, "can_delete", Mock())
+    ownership = Mock(return_value={})
+    monkeypatch.setattr(approval, "require_installation_ownership", ownership)
+    monkeypatch.setattr(approval, "can_delete", Mock())
+    monkeypatch.setattr(approval, "read_optional_resource", Mock(return_value=None))
     monkeypatch.setattr(
-        gateway_cleanup,
+        approval,
         "_run",
         lambda command, **_: commands.append(command) or "",
     )
 
-    result = gateway_cleanup.uninstall_gateway.original_func(args, ctx)
+    result = gateway_cleanup.remove_gateway_cluster_resources.original_func(args, ctx)
 
-    assert "leftover ClusterRole/" in result
+    assert "1 reviewed Gateway cluster objects are absent" in result
+    ownership.assert_called_once_with(
+        ctx.oc,
+        kind="ClusterRole",
+        name=resource["name"],
+        namespace=None,
+        installation_id=INSTALLATION_ID,
+    )
     assert commands == [
         [
             *ctx.oc,
@@ -338,13 +350,19 @@ def test_gateway_cleanup_removes_only_install_owned_cluster_resources(
             "--timeout=180s",
         ]
     ]
+    evidence = json.loads((tmp_path / "gateway-cluster-resources.json").read_text())
+    assert evidence["resources"] == [{**resource, "namespace": None, "result": "deleted"}]
 
 
 def test_gateway_cleanup_uninstalls_the_explicit_helm_release(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     args = SimpleNamespace(
-        kubeconfig=Path("/secure/target"), target_context=CONTEXT, namespace=NAMESPACES["gateway"]
+        kubeconfig=Path("/secure/target"),
+        target_context=CONTEXT,
+        namespace=NAMESPACES["gateway"],
+        artifact_dir=tmp_path,
     )
     ctx = SimpleNamespace(
         oc=["oc", "--kubeconfig", "/secure/target", "--context", CONTEXT],
@@ -362,9 +380,16 @@ def test_gateway_cleanup_uninstalls_the_explicit_helm_release(
         lambda command, **_: commands.append(command) or "",
     )
 
-    result = gateway_cleanup.uninstall_gateway.original_func(args, ctx)
+    gateway_cleanup.verify_gateway_ownership.original_func(args, ctx)
+    gateway_cleanup.uninstall_gateway.original_func(args, ctx)
 
-    assert result == f"Uninstalled OpenShell Gateway release {INSTALLATION_ID}-os"
+    evidence = json.loads((tmp_path / "helm-release.json").read_text())
+    assert evidence == {
+        "kind": "HelmRelease",
+        "name": f"{INSTALLATION_ID}-os",
+        "namespace": NAMESPACES["gateway"],
+        "result": "uninstalled",
+    }
     assert commands == [
         [
             "helm",
@@ -395,55 +420,88 @@ def test_gateway_namespace_delete_requires_installation_ownership(
         "metadata": {"labels": {"forge.openshift.io/installation": "another-install"}}
     }
     monkeypatch.setattr(
-        gateway_namespace_cleanup,
+        approval,
         "read_optional_resource",
         lambda *_args, **_kwargs: foreign_namespace,
     )
     delete = Mock()
-    monkeypatch.setattr(gateway_namespace_cleanup, "_run", delete)
+    monkeypatch.setattr(approval, "_run", delete)
 
-    with pytest.raises(RuntimeError, match="unowned namespace"):
+    with pytest.raises(RuntimeError, match="unowned Namespace"):
         gateway_namespace_cleanup.delete_namespace.original_func(args, ctx)
 
     delete.assert_not_called()
 
 
 def test_controller_cleanup_skips_shared_crd_and_deletes_namespace_last(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     installation_label = "forge.openshift.io/installation"
     namespace = NAMESPACES["controller"]
-    args = SimpleNamespace(namespace=namespace)
-    ctx = SimpleNamespace(
-        oc=["oc", "--kubeconfig", "/secure/target", "--context", CONTEXT],
-        install={"installation_id": INSTALLATION_ID},
-        resources=[
-            {"kind": "Deployment", "namespace": namespace, "name": "controller"},
+    args = SimpleNamespace(
+        namespace=namespace,
+        kubeconfig=tmp_path / "target.kubeconfig",
+        target_context=CONTEXT,
+        expected_api_server=SERVER,
+        install_report=tmp_path / "install.json",
+        review_sha256="a" * 64,
+        artifact_dir=tmp_path,
+    )
+    inventory = {
+        "controller_install": [
             {"kind": "ClusterRole", "namespace": "", "name": "controller-role"},
+            {"kind": "Deployment", "namespace": namespace, "name": "controller"},
             {"kind": "CustomResourceDefinition", "namespace": "", "name": approval.CONTROLLER_CRD},
             {"kind": "Namespace", "namespace": "", "name": namespace},
-        ],
-    )
-    existing_namespace = {"metadata": {"labels": {installation_label: INSTALLATION_ID}}}
-    namespace_reads = Mock(side_effect=[existing_namespace, None])
-    commands: list[list[str]] = []
-    monkeypatch.setattr(controller_cleanup, "read_optional_resource", namespace_reads)
-    monkeypatch.setattr(controller_cleanup, "require_installation_ownership", Mock())
-    monkeypatch.setattr(controller_cleanup, "can_delete", Mock())
+        ]
+    }
+    oc = ["oc", "--kubeconfig", str(args.kubeconfig), "--context", CONTEXT]
+    monkeypatch.setattr(controller_cleanup, "report_namespaces", Mock(return_value=NAMESPACES))
     monkeypatch.setattr(
-        controller_cleanup, "_run", lambda command, **_: commands.append(command) or ""
+        controller_cleanup,
+        "require_approved_installation",
+        Mock(return_value=(oc, {"installation_id": INSTALLATION_ID, "resource_names": inventory})),
     )
+    ctx = SimpleNamespace()
+    existing = {"metadata": {"labels": {installation_label: INSTALLATION_ID}}}
+    commands: list[list[str]] = []
+    removed = set()
 
-    result = controller_cleanup.remove_controller_resources.original_func(args, ctx)
+    def delete(command, **_):
+        commands.append(command)
+        removed.add(command[command.index("delete") + 2])
+        return ""
 
-    assert "retained" in result and approval.CONTROLLER_CRD in result
+    monkeypatch.setattr(
+        approval,
+        "read_optional_resource",
+        lambda *_args, **kw: None if kw["name"] in removed else existing,
+    )
+    monkeypatch.setattr(approval, "can_delete", Mock())
+    monkeypatch.setattr(controller_cleanup, "can_delete", Mock())
+    monkeypatch.setattr(approval, "_run", delete)
+
+    controller_cleanup.verify_review.original_func(args, ctx)
+    controller_cleanup.verify_controller_ownership.original_func(args, ctx)
+    controller_cleanup.remove_controller_resources.original_func(args, ctx)
+    assert removed == {"controller", "controller-role"}
+    controller_cleanup.delete_controller_namespace.original_func(args, ctx)
+
     assert [command[command.index("delete") + 1] for command in commands] == [
         "Deployment",
         "ClusterRole",
-        "namespace",
+        "Namespace",
     ]
-    assert commands[-1][commands[-1].index("namespace") + 1] == namespace
+    assert commands[-1][commands[-1].index("Namespace") + 1] == namespace
     assert all(approval.CONTROLLER_CRD not in command for command in commands)
+    namespace_result = json.loads((tmp_path / "controller-namespace.json").read_text())
+    assert namespace_result == {
+        "kind": "Namespace",
+        "name": namespace,
+        "namespace": None,
+        "result": "deleted",
+    }
 
 
 def test_controller_cleanup_refuses_foreign_namespace_before_deleting_resources(
@@ -456,13 +514,41 @@ def test_controller_cleanup_refuses_foreign_namespace_before_deleting_resources(
         resources=[{"kind": "Namespace", "namespace": "", "name": NAMESPACES["controller"]}],
     )
     namespace = {"metadata": {"labels": {"forge.openshift.io/installation": "another-install"}}}
-    monkeypatch.setattr(
-        controller_cleanup, "read_optional_resource", lambda *_args, **_kwargs: namespace
-    )
+    monkeypatch.setattr(approval, "read_optional_resource", lambda *_args, **_kwargs: namespace)
     run_command = Mock()
-    monkeypatch.setattr(controller_cleanup, "_run", run_command)
+    monkeypatch.setattr(approval, "_run", run_command)
 
-    with pytest.raises(RuntimeError, match="unowned namespace"):
-        controller_cleanup.remove_controller_resources.original_func(args, ctx)
+    with pytest.raises(RuntimeError, match="unowned Namespace"):
+        controller_cleanup.verify_controller_ownership.original_func(args, ctx)
 
     run_command.assert_not_called()
+
+
+def test_delete_failure_names_the_resource_without_exposing_command_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(approval, "require_installation_ownership", Mock(return_value={}))
+    monkeypatch.setattr(approval, "can_delete", Mock())
+    monkeypatch.setattr(
+        foundation.subprocess,
+        "run",
+        lambda command, **_: subprocess.CompletedProcess(
+            command,
+            1,
+            stdout="private output",
+            stderr="Error from server (Forbidden): dummy-secret",
+        ),
+    )
+
+    with pytest.raises(AdminFoundationError) as failure:
+        approval.delete_owned_resource(
+            ["oc", "--context", CONTEXT],
+            kind="Role",
+            name="gateway-reader",
+            namespace=NAMESPACES["gateway"],
+            installation_id=INSTALLATION_ID,
+        )
+
+    assert str(failure.value) == (
+        f"Delete Role/gateway-reader in namespace {NAMESPACES['gateway']} failed (forbidden)"
+    )

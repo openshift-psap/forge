@@ -18,6 +18,9 @@ from projects.agentic_performance_lab.toolbox.plan_admin_foundation.foundation i
     AdminFoundationError,
     _write_json,
 )
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.validation import (
+    validate_api_server,
+)
 from projects.core.dsl import entrypoint, execute_tasks, task
 
 
@@ -33,6 +36,7 @@ def run(
     cleanup_report: str | Path,
 ) -> dict[str, Any]:
     """Verify the exact admin-foundation cleanup and persist its result."""
+    validate_api_server(expected_api_server)
     kubeconfig = Path(kubeconfig)
     install_report = Path(install_report)
     cleanup_plan_report = Path(cleanup_plan_report)
@@ -97,14 +101,19 @@ def verify_review(args: SimpleNamespace, ctx: SimpleNamespace) -> None:
 
 
 @task
-def check_namespaces_and_release(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
-    """Require both install namespaces and its exact Helm release to be absent."""
+def check_namespaces_removed(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
+    """Confirm the two reviewed infrastructure namespaces are absent."""
     for namespace in ctx.namespaces.values():
         if read_optional_resource(ctx.oc, kind="namespace", name=namespace) is not None:
             raise AdminFoundationError(
                 f"infrastructure namespace remains after cleanup: {namespace}"
             )
+    return f"Infrastructure namespaces are absent: {', '.join(ctx.namespaces.values())}"
 
+
+@task
+def check_gateway_removed(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
+    """Confirm the reviewed Gateway release and its objects are absent."""
     release = f"{ctx.install['installation_id']}-os"
     resources = gateway_release_objects(
         kubeconfig=args.kubeconfig,
@@ -139,15 +148,15 @@ def check_namespaces_and_release(args: SimpleNamespace, ctx: SimpleNamespace) ->
             raise AdminFoundationError(
                 f"Gateway cluster resource remains after cleanup: {resource['kind']} {resource['name']}"
             )
-    return "Both infrastructure namespaces and the Gateway Helm release are absent"
+    return f"Gateway release {release} and its reviewed objects are absent"
 
 
 @task
-def check_controller_and_shared_crd(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
-    """Require all install-owned controller objects gone and the shared CRD retained."""
+def check_controller_removed(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
+    """Confirm the reviewed controller objects are absent."""
     controller_resources = ctx.install["resource_names"]["controller_install"]
     for resource in controller_resources:
-        if resource["kind"] == "CustomResourceDefinition":
+        if resource["kind"] in {"CustomResourceDefinition", "Namespace"}:
             continue
         existing = read_optional_resource(
             ctx.oc,
@@ -159,7 +168,12 @@ def check_controller_and_shared_crd(args: SimpleNamespace, ctx: SimpleNamespace)
             raise AdminFoundationError(
                 f"controller resource remains after cleanup: {resource['kind']} {resource['name']}"
             )
+    return f"Reviewed controller objects are absent for {ctx.namespaces['controller']}"
 
+
+@task
+def check_shared_crd(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
+    """Verify the shared Sandbox API remains established."""
     crd = read_optional_resource(ctx.oc, kind="customresourcedefinition", name=CONTROLLER_CRD)
     established = any(
         condition.get("type") == "Established" and condition.get("status") == "True"
@@ -167,6 +181,13 @@ def check_controller_and_shared_crd(args: SimpleNamespace, ctx: SimpleNamespace)
     )
     if not established:
         raise AdminFoundationError("shared Sandbox CRD is absent or no longer Established")
+    ctx.retained_shared_crd = {"name": CONTROLLER_CRD, "established": established}
+    return f"Shared CRD {CONTROLLER_CRD} is established"
+
+
+@task
+def record_cleanup_result(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
+    """Write the verified cleanup result."""
     ctx.report = {
         "schema": "aharush-tandem/admin-foundation-cleanup/v1",
         "status": "CLEANED_ADMIN_FOUNDATION",
@@ -181,10 +202,10 @@ def check_controller_and_shared_crd(args: SimpleNamespace, ctx: SimpleNamespace)
         "gateway_release_removed": True,
         "removed_controller_resources": [
             resource
-            for resource in controller_resources
+            for resource in ctx.install["resource_names"]["controller_install"]
             if resource["kind"] not in {"CustomResourceDefinition", "Namespace"}
         ],
-        "retained_shared_crd": {"name": CONTROLLER_CRD, "established": established},
+        "retained_shared_crd": ctx.retained_shared_crd,
     }
     _write_json(args.cleanup_report, ctx.report)
     return f"Verified cleanup; retained shared CRD {CONTROLLER_CRD}"

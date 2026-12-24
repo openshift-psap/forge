@@ -62,8 +62,9 @@ class FoundationPlan:
     report: dict[str, Any]
 
 
-def _run(arguments: list[str], *, timeout: int = 600) -> str:
-    """Run an explicit-target command without logging its output or secrets."""
+def _run(arguments: list[str], *, timeout: int = 600, operation: str | None = None) -> str:
+    """Report the requested operation and a safe failure reason."""
+    description = operation or Path(arguments[0]).name
     try:
         result = subprocess.run(
             arguments,
@@ -72,14 +73,24 @@ def _run(arguments: list[str], *, timeout: int = 600) -> str:
             text=True,
             timeout=timeout,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise AdminFoundationError(
-            f"command could not complete ({Path(arguments[0]).name})"
-        ) from exc
+    except subprocess.TimeoutExpired:
+        raise AdminFoundationError(f"{description} timed out after {timeout}s") from None
+    except OSError:
+        raise AdminFoundationError(f"{description} failed to start") from None
     if result.returncode:
-        raise AdminFoundationError(
-            f"command failed ({Path(arguments[0]).name}, exit {result.returncode})"
-        )
+        diagnostics = result.stderr.lower()
+        reason = f"exit {result.returncode}"
+        for pattern, category in (
+            ("forbidden", "forbidden"),
+            ("unauthorized", "authentication failed"),
+            ("not found", "resource not found"),
+            ("timed out", "timed out"),
+            ("connection refused", "connection refused"),
+        ):
+            if pattern in diagnostics:
+                reason = category
+                break
+        raise AdminFoundationError(f"{description} failed ({reason})")
     return result.stdout
 
 
@@ -96,7 +107,14 @@ def _oc_prefix(kubeconfig: Path, context: str) -> list[str]:
 
 
 def _read_json(oc: list[str], *arguments: str, timeout: int = 600) -> dict[str, Any]:
-    output = _run([*oc, *arguments, "-o", "json"], timeout=timeout)
+    operation = (
+        f"Read {arguments[1]}/{arguments[2]}"
+        if len(arguments) >= 3 and arguments[0] == "get"
+        else None
+    )
+    if operation and "-n" in arguments:
+        operation += f" in namespace {arguments[arguments.index('-n') + 1]}"
+    output = _run([*oc, *arguments, "-o", "json"], timeout=timeout, operation=operation)
     try:
         value = json.loads(output)
     except json.JSONDecodeError as exc:

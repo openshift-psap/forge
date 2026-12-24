@@ -14,6 +14,10 @@ FORGE_ROOT = pathlib.Path(__file__).resolve().parents[3]
 if str(FORGE_ROOT) not in sys.path:
     sys.path.insert(0, str(FORGE_ROOT))
 
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.validation import (  # noqa: E402
+    AdminFoundationError,
+    validate_api_server,
+)
 from projects.core.library import ci as ci_lib  # noqa: E402
 from projects.core.library import config, env, run  # noqa: E402
 
@@ -28,10 +32,21 @@ def _init(variables: dict[str, object]) -> None:
     config.init(pathlib.Path(__file__).parent, apply_cluster_config=False)
 
 
+def _validate_target_api_server(
+    _context: click.Context, _parameter: click.Parameter, value: str | None
+) -> str | None:
+    if value is not None:
+        try:
+            validate_api_server(value)
+        except AdminFoundationError as exc:
+            raise click.BadParameter(str(exc)) from None
+    return value
+
+
 @click.group(cls=ci_lib.HelpfulGroup)
 @click.option("--target-kubeconfig", type=click.Path(path_type=Path))
 @click.option("--target-context")
-@click.option("--target-api-server")
+@click.option("--target-api-server", callback=_validate_target_api_server)
 @click.pass_context
 @ci_lib.safe_ci_function
 def main(ctx, target_kubeconfig, target_context, target_api_server):

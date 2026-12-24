@@ -6,15 +6,21 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from projects.agentic_performance_lab.toolbox.cleanup_admin_foundation.approval import (
-    CONTROLLER_CRD,
     can_delete,
+    delete_owned_resource,
     gateway_cluster_resources,
     gateway_release_objects,
     report_namespaces,
     require_approved_installation,
     require_installation_ownership,
 )
-from projects.agentic_performance_lab.toolbox.plan_admin_foundation.foundation import _run
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.foundation import (
+    _run,
+    _write_json,
+)
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.validation import (
+    validate_api_server,
+)
 from projects.core.dsl import entrypoint, execute_tasks, task
 
 
@@ -29,7 +35,8 @@ def run(
     install_report: str | Path,
     review_sha256: str,
 ) -> None:
-    """Uninstall one approved OpenShell Gateway release."""
+    """Uninstall one approved OpenShell release and remove its leftover cluster objects."""
+    validate_api_server(expected_api_server)
     kubeconfig = Path(kubeconfig)
     install_report = Path(install_report)
     execute_tasks(locals())
@@ -63,8 +70,8 @@ def verify_review(args: SimpleNamespace, ctx: SimpleNamespace) -> None:
 
 
 @task
-def uninstall_gateway(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
-    """Uninstall only this Forge-owned Helm release; succeed if already absent."""
+def verify_gateway_ownership(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
+    """Check ownership of the installed Gateway objects before any deletion."""
     for resource in ctx.cluster_resources:
         existing = require_installation_ownership(
             ctx.oc,
@@ -77,12 +84,6 @@ def uninstall_gateway(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
             can_delete(ctx.oc, kind=resource["kind"])
 
     for resource in ctx.resources:
-        if resource["kind"] == "CustomResourceDefinition":
-            if resource["name"] != CONTROLLER_CRD:
-                raise RuntimeError(
-                    "refusing to remove an unexpected shared CustomResourceDefinition"
-                )
-            continue
         require_installation_ownership(
             ctx.oc,
             kind=resource["kind"],
@@ -90,10 +91,14 @@ def uninstall_gateway(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
             namespace=resource.get("namespace") or None,
             installation_id=ctx.install["installation_id"],
         )
+    return f"Checked ownership of resources for Helm release {ctx.release} in {args.namespace}"
 
-    if not ctx.resources:
-        result = f"OpenShell Gateway release {ctx.release} was already absent"
-    else:
+
+@task
+def uninstall_gateway(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
+    """Uninstall the reviewed Helm release."""
+    result = "already_absent"
+    if ctx.resources:
         _run(
             [
                 "helm",
@@ -110,37 +115,36 @@ def uninstall_gateway(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
                 "10m",
             ],
             timeout=720,
+            operation=f"Uninstall Helm release {ctx.release} in namespace {args.namespace}",
         )
-        result = f"Uninstalled OpenShell Gateway release {ctx.release}"
+        result = "uninstalled"
+    _write_json(
+        args.artifact_dir / "helm-release.json",
+        {
+            "kind": "HelmRelease",
+            "name": ctx.release,
+            "namespace": args.namespace,
+            "result": result,
+        },
+    )
+    return f"Helm release {ctx.release} in {args.namespace}: {result}"
 
-    removed_cluster_resources = []
-    for resource in ctx.cluster_resources:
-        existing = require_installation_ownership(
+
+@task
+def remove_gateway_cluster_resources(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
+    """Remove reviewed cluster objects left by the Gateway release."""
+    results = [
+        delete_owned_resource(
             ctx.oc,
             kind=resource["kind"],
             name=resource["name"],
             namespace=None,
             installation_id=ctx.install["installation_id"],
         )
-        if existing is None:
-            continue
-        can_delete(ctx.oc, kind=resource["kind"])
-        _run(
-            [
-                *ctx.oc,
-                "delete",
-                resource["kind"],
-                resource["name"],
-                "--ignore-not-found=true",
-                "--wait=true",
-                "--timeout=180s",
-            ],
-            timeout=240,
-        )
-        removed_cluster_resources.append(f"{resource['kind']}/{resource['name']}")
-    if removed_cluster_resources:
-        return f"{result}; removed leftover {', '.join(removed_cluster_resources)}"
-    return result
+        for resource in ctx.cluster_resources
+    ]
+    _write_json(args.artifact_dir / "gateway-cluster-resources.json", {"resources": results})
+    return f"Verified {len(results)} reviewed Gateway cluster objects are absent"
 
 
 if __name__ == "__main__":

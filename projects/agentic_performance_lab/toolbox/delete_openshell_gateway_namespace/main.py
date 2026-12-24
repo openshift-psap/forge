@@ -6,12 +6,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from projects.agentic_performance_lab.toolbox.cleanup_admin_foundation.approval import (
-    can_delete,
-    read_optional_resource,
+    delete_owned_resource,
     report_namespaces,
     require_approved_installation,
 )
-from projects.agentic_performance_lab.toolbox.plan_admin_foundation.foundation import _run
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.foundation import _write_json
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.validation import (
+    validate_api_server,
+)
 from projects.core.dsl import entrypoint, execute_tasks, task
 
 
@@ -26,6 +28,7 @@ def run(
     review_sha256: str,
 ) -> None:
     """Delete only the reviewed OpenShell Gateway infrastructure namespace."""
+    validate_api_server(expected_api_server)
     kubeconfig = Path(kubeconfig)
     install_report = Path(install_report)
     execute_tasks(locals())
@@ -50,30 +53,15 @@ def verify_review(args: SimpleNamespace, ctx: SimpleNamespace) -> None:
 @task
 def delete_namespace(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
     """Delete the namespace after verifying its Forge ownership label."""
-    namespace = read_optional_resource(ctx.oc, kind="namespace", name=args.namespace)
-    if namespace is None:
-        return f"Gateway namespace {args.namespace} is already absent"
-    labels = namespace.get("metadata", {}).get("labels") or {}
-    installation_id = ctx.install["installation_id"]
-    if labels.get("forge.openshift.io/installation") != installation_id:
-        raise RuntimeError(f"refusing to delete unowned namespace {args.namespace}")
-
-    can_delete(ctx.oc, kind="Namespace")
-    _run(
-        [
-            *ctx.oc,
-            "delete",
-            "namespace",
-            args.namespace,
-            "--ignore-not-found=true",
-            "--wait=true",
-            "--timeout=180s",
-        ],
-        timeout=240,
+    result = delete_owned_resource(
+        ctx.oc,
+        kind="Namespace",
+        name=args.namespace,
+        namespace=None,
+        installation_id=ctx.install["installation_id"],
     )
-    if read_optional_resource(ctx.oc, kind="namespace", name=args.namespace) is not None:
-        raise RuntimeError(f"Gateway namespace still exists after deletion: {args.namespace}")
-    return f"Deleted Gateway namespace {args.namespace}"
+    _write_json(args.artifact_dir / "gateway-namespace.json", dict(result))
+    return f"Gateway namespace {args.namespace}: {result['result']}"
 
 
 if __name__ == "__main__":

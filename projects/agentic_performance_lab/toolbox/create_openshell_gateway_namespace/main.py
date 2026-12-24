@@ -8,7 +8,13 @@ from types import SimpleNamespace
 from projects.agentic_performance_lab.toolbox.plan_admin_foundation.approval import (
     require_approved_inputs,
 )
-from projects.agentic_performance_lab.toolbox.plan_admin_foundation.foundation import _run
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.foundation import (
+    _run,
+    _write_json,
+)
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.validation import (
+    validate_api_server,
+)
 from projects.core.dsl import entrypoint, execute_tasks, task
 
 
@@ -24,6 +30,7 @@ def run(
     review_sha256: str,
 ) -> None:
     """Apply the reviewed OpenShell Gateway namespace manifest."""
+    validate_api_server(expected_api_server)
     kubeconfig = Path(kubeconfig)
     manifest = Path(manifest)
     review_report = Path(review_report)
@@ -48,7 +55,14 @@ def verify_review(args: SimpleNamespace, ctx: SimpleNamespace) -> None:
 @task
 def create_namespace(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
     """Apply the OpenShell Gateway namespace manifest."""
-    _run([*ctx.oc, "apply", "-f", str(args.manifest)])
+    _run(
+        [*ctx.oc, "apply", "-f", str(args.manifest)],
+        operation=f"Apply Namespace/{args.namespace}",
+    )
+    _write_json(
+        args.artifact_dir / "gateway-namespace.json",
+        {"kind": "Namespace", "name": args.namespace, "namespace": None, "result": "applied"},
+    )
     return f"Created or verified namespace {args.namespace}"
 
 

@@ -6,12 +6,14 @@ import json
 import os
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from projects.agentic_performance_lab.toolbox.delete_openshell_gateway_namespace import (
     main as delete_gateway_namespace,
 )
 from projects.agentic_performance_lab.toolbox.plan_admin_cleanup import main as plan_cleanup
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.validation import (
+    validate_api_server,
+)
 from projects.agentic_performance_lab.toolbox.uninstall_agent_sandbox_controller import (
     main as uninstall_controller,
 )
@@ -73,16 +75,7 @@ def run(*, install_report: str | Path, review_sha256: str) -> int:
         kubeconfig = Path(target["kubeconfig"])
         if not kubeconfig.is_absolute():
             raise RuntimeError("target kubeconfig path must be absolute")
-        api_server = urlsplit(target["expected_api_server"])
-        if (
-            api_server.scheme != "https"
-            or not api_server.hostname
-            or api_server.username
-            or api_server.password
-            or api_server.query
-            or api_server.fragment
-        ):
-            raise RuntimeError("expected API server must be a credential-free HTTPS URL")
+        validate_api_server(target["expected_api_server"])
         if len(review_sha256) != 64 or any(
             character not in "0123456789abcdef" for character in review_sha256
         ):

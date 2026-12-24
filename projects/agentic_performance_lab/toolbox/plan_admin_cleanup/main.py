@@ -18,6 +18,9 @@ from projects.agentic_performance_lab.toolbox.cleanup_admin_foundation.approval 
 from projects.agentic_performance_lab.toolbox.plan_admin_foundation.foundation import (
     _write_json,
 )
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.validation import (
+    validate_api_server,
+)
 from projects.core.dsl import entrypoint, execute_tasks, task
 
 
@@ -32,6 +35,7 @@ def run(
     output_report: str | Path,
 ) -> dict[str, Any]:
     """Preflight cleanup against the successful installation report."""
+    validate_api_server(expected_api_server)
     kubeconfig = Path(kubeconfig)
     install_report = Path(install_report)
     output_report = Path(output_report)

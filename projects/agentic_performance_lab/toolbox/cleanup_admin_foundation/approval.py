@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, TypedDict
 
 import yaml
 
@@ -27,6 +26,13 @@ from projects.agentic_performance_lab.toolbox.plan_admin_foundation.validation i
 
 CONTROLLER_CRD = "sandboxes.agents.x-k8s.io"
 INSTALL_REPORT_SCHEMA = "aharush-tandem/admin-foundation/v1"
+
+
+class DeletionResult(TypedDict):
+    kind: str
+    name: str
+    namespace: str | None
+    result: Literal["deleted", "already_absent"]
 
 
 def require_approved_installation(
@@ -255,18 +261,16 @@ def read_optional_resource(
     if namespace:
         command.extend(("-n", namespace))
     command.extend(("-o", "json", "--ignore-not-found"))
-    try:
-        result = subprocess.run(command, check=False, capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise AdminFoundationError(f"could not inspect {kind} {name}") from exc
-    if result.returncode:
-        raise AdminFoundationError(f"could not inspect {kind} {name}")
-    if not result.stdout.strip():
+    scope = f" in namespace {namespace}" if namespace else " at cluster scope"
+    output = _run(command, timeout=60, operation=f"Read {kind}/{name}{scope}")
+    if not output.strip():
         return None
     try:
-        document = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise AdminFoundationError(f"target returned invalid JSON for {kind} {name}") from exc
+        document = json.loads(output)
+    except json.JSONDecodeError:
+        raise AdminFoundationError(
+            f"target returned invalid JSON for {kind}/{name}{scope}"
+        ) from None
     if not isinstance(document, dict):
         raise AdminFoundationError(f"target returned an invalid object for {kind} {name}")
     return document
@@ -293,9 +297,42 @@ def can_delete(oc: list[str], *, kind: str, namespace: str | None = None) -> Non
     command = [*oc, "auth", "can-i", "delete", resource]
     if namespace:
         command.extend(("-n", namespace))
-    if _run(command).strip().lower() != "yes":
-        scope = f" in namespace {namespace}" if namespace else " at cluster scope"
+    scope = f" in namespace {namespace}" if namespace else " at cluster scope"
+    if (
+        _run(command, operation=f"Check permission to delete {resource}{scope}").strip().lower()
+        != "yes"
+    ):
         raise AdminFoundationError(f"target identity cannot delete {resource}{scope}")
+
+
+def delete_owned_resource(
+    oc: list[str], *, kind: str, name: str, namespace: str | None, installation_id: str
+) -> DeletionResult:
+    """Delete a reviewed object after rechecking its ownership and confirm its absence."""
+    result: DeletionResult = {
+        "kind": kind,
+        "name": name,
+        "namespace": namespace,
+        "result": "already_absent",
+    }
+    if (
+        require_installation_ownership(
+            oc, kind=kind, name=name, namespace=namespace, installation_id=installation_id
+        )
+        is None
+    ):
+        return result
+    can_delete(oc, kind=kind, namespace=namespace)
+    command = [*oc, "delete", kind, name]
+    if namespace:
+        command.extend(("-n", namespace))
+    command.extend(("--ignore-not-found=true", "--wait=true", "--timeout=180s"))
+    scope = f" in namespace {namespace}" if namespace else " at cluster scope"
+    _run(command, timeout=240, operation=f"Delete {kind}/{name}{scope}")
+    if read_optional_resource(oc, kind=kind, name=name, namespace=namespace) is not None:
+        raise AdminFoundationError(f"{kind}/{name}{scope} still exists after deletion")
+    result["result"] = "deleted"
+    return result
 
 
 def gateway_release_objects(
