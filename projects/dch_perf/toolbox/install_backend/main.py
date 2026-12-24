@@ -83,7 +83,13 @@ def _install_standalone(kubeconfig, target_context, backend, namespace, artifact
         (art / "install.log").write_text(msg, encoding="utf-8")
         logger.warning(msg)
         return True
+    # postgres requires -p; use env or dummy for e2e (not prod credential)
+    import os as _os
+
     cmd = ["bash", str(script), "-n", namespace, "-r", f"perf-{backend}"]
+    if real == "postgresql":
+        pwd = _os.environ.get("DCH_PG_PASSWORD") or _os.environ.get("PGPASSWORD") or "test-password-123"
+        cmd += ["-p", pwd]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
     (art / "install.log").write_text(
         proc.stdout + "\n---stderr---\n" + proc.stderr, encoding="utf-8"
@@ -131,8 +137,14 @@ if HAS_DSL:
                 f"No installer for {args.backend} at {script}\n", encoding="utf-8"
             )
             return f"no installer for {args.backend} — skipped"
+        cmd = ["bash", str(script), "-n", args.namespace, "-r", f"perf-{args.backend}"]
+        if real == "postgresql":
+            import os as _os2
+
+            pwd = _os2.environ.get("DCH_PG_PASSWORD") or _os2.environ.get("PGPASSWORD") or "test-password-123"
+            cmd += ["-p", pwd]
         shell.run(
-            ["bash", str(script), "-n", args.namespace, "-r", f"perf-{args.backend}"],
+            cmd,
             stdout_dest=ctx.base / "install.log",
         )
 

@@ -12,6 +12,22 @@ ROOT = pathlib.Path(__file__).resolve().parents[4]
 
 
 def have_forge_config() -> tuple[dict, pathlib.Path]:
+    # CLI --config override (highest priority) — used by prepare/cleanup/test
+    if env_path := os.environ.get("DCH_FORGE_SETTINGS"):
+        p = pathlib.Path(env_path)
+        if p.exists():
+            try:
+                import yaml
+
+                data = yaml.safe_load(p.read_text()) or {}
+                if isinstance(data, dict):
+                    # support both top-level and dch_perf: wrapper
+                    cfg = data.get("dch_perf") if isinstance(data.get("dch_perf"), dict) else data
+                    art_raw = (cfg.get("collection", {}) or {}).get("artifact_dir") or (cfg.get("collection", {}) or {}).get("results_dir") if isinstance(cfg, dict) else None
+                    art = pathlib.Path(art_raw) if art_raw else ROOT / "forge-artifacts"
+                    return cfg if isinstance(cfg, dict) else {}, art
+            except Exception as exc:
+                logger.warning("failed to load DCH_FORGE_SETTINGS %s: %s", p, exc)
     try:
         from projects.core.library import config as forge_config  # type: ignore
 

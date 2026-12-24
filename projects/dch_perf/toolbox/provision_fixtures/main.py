@@ -47,7 +47,9 @@ except Exception:
 def _run_fixtures(endpoint: str, artifact_dir: pathlib.Path | None) -> bool:
     art = artifact_dir or pathlib.Path("forge-artifacts") / "provision_fixtures"
     art.mkdir(parents=True, exist_ok=True)
-    cmd = ["python", "-m", "perf.fixtures", "--endpoint", endpoint]
+    import sys as _sys
+
+    cmd = [_sys.executable, "-m", "perf.fixtures", "--endpoint", endpoint]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     (art / "fixtures.log").write_text(
         proc.stdout + "\n---stderr---\n" + proc.stderr, encoding="utf-8"
@@ -85,8 +87,10 @@ if HAS_DSL:
 
     @task
     def provision(args, ctx):  # type: ignore
+        import sys as _sys2
+
         shell.run(
-            ["python", "-m", "perf.fixtures", "--endpoint", args.endpoint],
+            [_sys2.executable, "-m", "perf.fixtures", "--endpoint", args.endpoint],
             stdout_dest=ctx.base / "fixtures.log",
         )
 

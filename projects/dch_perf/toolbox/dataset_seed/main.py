@@ -79,7 +79,18 @@ def _seed_one(backend: str, tier: str, shape: str = "narrow", verify_only: bool 
                 "No seeder for %s at %s — treating as seeded (bring-your-own)", backend, seeder
             )
         else:
-            cmd = ["bash", str(seeder), "--tier", tier, "--shape", shape]
+            # pass namespace/release if known (seed-postgres derives connection from secret)
+            # for pg the expected ns/release is perf-postgres; use env or fall back
+            import os as _os2
+
+            env_ns = _os2.environ.get("DCH_PG_NAMESPACE") or _os2.environ.get("PERF_PG_NS")
+            env_rel = _os2.environ.get("DCH_PG_RELEASE")
+            # infer from backend: postgres uses perf-postgres, s3 uses seaweedfs etc
+            default_ns = {"postgres": "perf-postgres", "s3": "seaweedfs"}.get(backend, "perf-postgres")
+            default_rel = {"postgres": "perf-postgres", "s3": "seaweedfs"}.get(backend, "perf-postgres")
+            ns = env_ns or default_ns
+            rel = env_rel or default_rel
+            cmd = ["bash", str(seeder), "--tier", tier, "--shape", shape, "-n", ns, "-r", rel]
             logger.info("$ %s", " ".join(cmd))
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
             (art / "seed.log").write_text(
@@ -91,7 +102,7 @@ def _seed_one(backend: str, tier: str, shape: str = "narrow", verify_only: bool 
 
     # 2. verify gate §7.3
     if verifier.exists():
-        cmd = ["bash", str(verifier), "--backend", backend, "--tier", tier]
+        cmd = ["bash", str(verifier), "--backend", backend, "--tier", tier, "-n", ns, "-r", rel]
         if backend == "s3":
             # S3 verifier needs bucket/endpoint — read from config
             cmd += ["--bucket", "dch-perf", "--endpoint", "http://seaweedfs.seaweedfs.svc:8333"]
