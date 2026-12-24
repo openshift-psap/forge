@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FORGE command for installing the Agent Sandbox and OpenShell foundation."""
+"""FORGE commands for installing and cleaning the Agent Sandbox/OpenShell foundation."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def _init(variables: dict[str, object]) -> None:
 @click.pass_context
 @ci_lib.safe_ci_function
 def main(ctx, target_kubeconfig, target_context, target_api_server):
-    """Install and verify the first Agent Sandbox and OpenShell checkpoint."""
+    """Install or clean the first Agent Sandbox and OpenShell checkpoint."""
     ctx.ensure_object(types.SimpleNamespace)
     target_values = (target_kubeconfig, target_context, target_api_server)
     if any(value is not None for value in target_values) and not all(
@@ -66,6 +66,27 @@ def prepare(ctx, review_sha256):
     from projects.agentic_performance_lab.orchestration.prepare_phase import run as run_prepare
 
     return run_prepare(review_sha256=review_sha256)
+
+
+@main.command()
+@click.option(
+    "--install-report",
+    required=True,
+    type=click.Path(path_type=Path, exists=True, file_okay=True, dir_okay=False, resolve_path=True),
+    help="Successful admin-foundation readiness report produced by prepare.",
+)
+@click.option(
+    "--review-sha256",
+    required=True,
+    help="The SHA-256 install review from the matching successful prepare run.",
+)
+@click.pass_context
+@ci_lib.safe_ci_entrypoint
+def cleanup(ctx, install_report, review_sha256):
+    """Remove the reviewed foundation while retaining its shared Sandbox CRD."""
+    from projects.agentic_performance_lab.orchestration.cleanup_phase import run as run_cleanup
+
+    return run_cleanup(install_report=install_report, review_sha256=review_sha256)
 
 
 if __name__ == "__main__":
