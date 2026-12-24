@@ -55,6 +55,10 @@ maas:
   repo_ref: 7a652d9aa3b7320f3b0e81ad49e3190a713cc9b1
   operator_type: rhoai
   tenant_namespace: models-as-a-service
+  # Namespace where maas-api and postgres run (rhoai installs separate the
+  # infra namespace: odh -> odh-ai-gateway-infra, rhoai ->
+  # redhat-ai-gateway-infra).
+  infra_namespace: redhat-ai-gateway-infra
   maas_gateway_label: maas-gateway
   llmisvc_name: sim-llm-maas
   # Token quota on the MaaSSubscription registered for the sim model. Deliberately
@@ -66,6 +70,14 @@ maas:
   gateway:
     name: maas-default-gateway
     namespace: openshift-ingress
+  # Go sql.DB connection pool of maas-api (DB_MAX_OPEN_CONNS /
+  # DB_MAX_IDLE_CONNS env vars; product defaults 25 open / 5 idle conns). No
+  # CR exposes them: the Deployment is rendered by maas-controller with a
+  # fixed env list, so these are applied as a live patch by
+  # ensure_maas_api_db_pool right before each benchmark endpoint (a change
+  # rolls maas-api). null keeps/restores the platform default.
+  api_db_max_open_conns: null
+  api_db_max_idle_conns: null
 
 default_gateway:
   namespace: openshift-ingress
@@ -159,7 +171,28 @@ praxis:
   # Verified against the authorino Deployment rolled by the authorino-operator
   # (the --evaluator-cache-size container arg). null keeps the default (1).
   auth_evaluator_cache_size: 3
+  # Replica count of the authorino Deployment (spec.replicas on the Authorino
+  # CR, kuadrant default 1). The gateway's wasm shim sends one Check per
+  # request, so authorino is a hot-path service: a single pod is the auth
+  # bottleneck at high concurrency (the auth_timeout 500s come from Checks
+  # queued behind it). CAVEAT: the evaluator cache is per-pod (an in-process
+  # freecache, NOT shared), so N replicas mean N independent caches -- the
+  # first Check routed to each pod is a full-pipeline miss regardless of
+  # auth_cache_ttl, which is why the warmup benchmark
+  # (workloads.warmup_benchmark_key) must run before a cached measurement.
+  # Enforced and verified together with auth_evaluator_cache_size (one CR
+  # patch, one authorino roll). Campaign-scoped, not a global default: raised
+  # by the 5k preset, restored to the platform baseline by no_optim (the CR
+  # has no self-revert, unlike the AuthPolicy TTLs). null leaves the replica
+  # count alone (a leftover from a previous run persists until a run with a
+  # value or a maas/default endpoint resets it).
+  auth_replicas: null
   payload_processing:
+    # Scale of the payload-processing / payload-pre-processing deployments
+    # (spec.payloadProcessing / spec.payloadPreProcessing on the
+    # MaasTenantConfig, applied by enable_maas_praxis on every praxis
+    # activation -- self-correcting across runs, unlike the Authorino CR).
+    # Raised by the 5k preset.
     replicas: 1
     cpu_request: 100m
     cpu_limit: 8

@@ -31,6 +31,34 @@ no_optim:
   platform.praxis.auth_cache_ttl: null
   platform.praxis.auth_evaluator_cache_size: null
   platform.praxis.identity_metrics: true
+  # Active baseline restore: unlike the AuthPolicy TTLs (rewritten from the
+  # maas-controller template on model registration), the Authorino CR keeps
+  # whatever replica count a campaign preset left on it.
+  platform.praxis.auth_replicas: 1
+
+# 5k-user campaign: the ExtProc budget above the controller ceiling (5120 --
+# hard path: the operator chain is scaled down and the EnvoyFilter is
+# hand-patched) with the maas-api DB pool widened from the Go defaults
+# (25 open / 5 idle conns) so the apiKeyValidation / subscription-info hops
+# are not the next wall at ~5000 concurrent users.
+# Campaign-specific scale-ups (not global defaults, so other campaigns keep
+# their baselines): authorino at 2 pods (the auth bottleneck at this
+# concurrency; per-pod caches, hence the warmup) and the payload-processing
+# pair at 2 replicas each.
+# The warmup benchmark is enabled here and nowhere else: this is where the
+# auth path is cache-bound (auth_cache_ttl 3600 over per-pod caches on
+# auth_replicas pods), so the first measured level -- 1000 concurrent users
+# straight into a cold cache -- would otherwise measure the miss, not the
+# platform. Its results are excluded from post-processing.
+5k:
+  test.endpoints: [maas/praxis]
+  test.sweep: limit
+  platform.praxis.extproc_max_requests: 5120
+  platform.maas.api_db_max_open_conns: 100
+  platform.maas.api_db_max_idle_conns: 25
+  platform.praxis.auth_replicas: 2
+  platform.praxis.payload_processing.replicas: 2
+  workloads.warmup_benchmark_key: warmup
 
 large_sweep:
   test.sweep: large
@@ -52,5 +80,67 @@ no_prom:
 # child test results in nightly-rhoai-ag-praxis. The `nightly-force` preset
 # (shipped by the core module, projects/core/nightly/presets.yaml) stacks on
 # it for forced reruns.
+#
+# ci_job.pipeline makes the preset select the pipeline: the FournosJob
+# resolver rewrites spec.pipeline from it before the operator launches the
+# pipeline, so a job created with any pipeline (e.g. forge-full from a PR
+# test) runs the nightly status check when passed this preset.
 nightly-status:
+  ci_job.pipeline: nightly
   caliper.export.backend.mlflow.config.experiment: nightly-ag-praxis-status
+
+# Child-job profile of the `nightly` pipeline (nightly.yaml forge.args): ramp
+# up over 32 -> 1024 concurrent users (sweep `nightly`, workloads.yaml). The
+# platform knobs are pinned rather than inherited from the project defaults so
+# the nightly baseline stays stable across perf campaigns that move them: the
+# ext_proc concurrency budget at the annotation ceiling (1024 -- within the
+# valid annotation range, so no hard path) and the authorino auth-service
+# timeout at Red Hat's documented workaround value (AUTH_SERVICE_TIMEOUT=10s).
+nightly:
+  test.sweep: nightly
+  platform.praxis.auth_timeout: "10s"
+  platform.praxis.extproc_max_requests: 1024
+
+# Ephemeral IBM Cloud cluster shaped like kpouget-llmd (verified 2026-12-23):
+# one bx3d-16x80 control-plane node and three bx3d-16x80 workers, all in
+# eu-gb-1, so the auth chain holds the full nightly sweep. forge-smoke-testing
+# (fournos-fg) has 4-vCPU bx3d-4x20 workers and the authorino auth hop
+# saturates from ~256 concurrent users (all-500 cliff at the 10s
+# AUTH_SERVICE_TIMEOUT, run 41b6b3e7). The project defaults
+# (config.d/ibmcloud.yaml) keep the generic 3x bxf-8x32 / 3x bxf-16x64 shape.
+# base_domain and the release payload are not overridden here: the component
+# defaults (projects/ibmcloud_cluster/defaults.yaml) provide them, and a
+# FournosJob configOverride still beats them for one-off runs.
+kpouget-llmd-shape:
+  ibmcloud.region: eu-gb
+  ibmcloud.zones: [eu-gb-1]
+  ibmcloud.control_plane.count: 1
+  ibmcloud.control_plane.type: bx3d-16x80
+  ibmcloud.workers.count: 3
+  ibmcloud.workers.type: bx3d-16x80
+
+# Nightly child-job target: the persistent kpouget-llmd cluster — the default
+# (config.d/nightly.yaml, fjob.cluster). Explicit counterpart of
+# `nightly-ibmcloud` for parents that select the target by preset.
+nightly-llmd:
+  nightly.fjob.cluster: kpouget-llmd
+  nightly.fjob.pipeline: forge-full
+
+# Nightly child-job target: an ephemeral IBM Cloud cluster shaped like
+# kpouget-llmd. `cluster: null` + the forge-cloud-cluster pipeline make the
+# nightly handler submit the child as a clusterless job on the cloud-cluster
+# pipeline (projects/ibmcloud_cluster), which provisions the cluster before
+# the prepare/preflight/test phases and destroys it in `finally`. The
+# `kpouget-llmd-shape` preset appended to the child args carries the machine
+# shape and the per-job base_domain/release payload; the resolver requests
+# the ibmcloud-ipi vault for this pipeline (orchestration/ci.py,
+# _ibmcloud_lifecycle_vaults).
+nightly-ibmcloud:
+  nightly.fjob.cluster: null
+  nightly.fjob.pipeline: forge-cloud-cluster
+  nightly.forge.args:
+  - praxis
+  - nightly
+  - no_prom
+  - rhoai-3.7-nightly
+  - kpouget-llmd-shape

@@ -179,9 +179,13 @@ def test_create_hands_off_private_kubeconfig_and_workload_uses_it(tmp_path, monk
     monkeypatch.setenv("FJOB_NAME", "mcp-gateway-ibmcloud-smoke")
     monkeypatch.setenv("KUBECONFIG", "hub")
     config_dir = Path(__file__).resolve().parents[1] / "orchestration/config.d"
-    settings = yaml.safe_load((config_dir / "ibmcloud.yaml").read_text())
+    from projects.core.library.config import _apply_chunk_defaults
+
+    chunk_file = config_dir / "ibmcloud.yaml"
+    settings, _ = _apply_chunk_defaults(chunk_file, yaml.safe_load(chunk_file.read_text()))
     settings["base_domain"] = "test.example.com"
-    settings["release"]["image"] = "quay.example.com/ocp/release@sha256:" + "a" * 64
+    settings["ocp"]["image"] = "quay.example.com/ocp/release"
+    settings["ocp"]["sha"] = "a" * 64
     config_values = {"ibmcloud": settings, "ci_job.owner": "owner"}
     monkeypatch.setattr(
         ibmcloud.config,

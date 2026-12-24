@@ -44,7 +44,7 @@ def cache_ttl_entries(spec) -> list[tuple[str, int | None]]:
     return entries
 
 
-def _find_authorino_cr(kuadrant_namespace) -> dict | None:
+def find_authorino_cr(kuadrant_namespace) -> dict | None:
     """The Authorino CR of the kuadrant install, or None when absent.
 
     Raises on ambiguity: several CRs mean the deployment to verify cannot be
@@ -69,14 +69,14 @@ def _find_authorino_cr(kuadrant_namespace) -> dict | None:
 
 
 def _authorino_deployment_ready(
-    kuadrant_namespace, cr_name, evaluator_cache_size
+    kuadrant_namespace, cr_name, evaluator_cache_size, authorino_replicas
 ) -> tuple[bool, str]:
     """(ready, reason) for the authorino Deployment rolled from the CR.
 
     The authorino-operator renders spec.evaluatorCacheSize as the
-    --evaluator-cache-size container arg, so the arg is the proof the operator
-    has picked the CR change up (the pod roll follows it); readiness completes
-    the check.
+    --evaluator-cache-size container arg and spec.replicas as the Deployment's
+    replica count, so both are the proof the operator has picked the CR change
+    up (the pod roll follows it); readiness completes the check.
     """
     deployment = oc_get_json(
         "deployment", name=cr_name, namespace=kuadrant_namespace, ignore_not_found=True
@@ -84,22 +84,33 @@ def _authorino_deployment_ready(
     if deployment is None:
         return False, f"Deployment {cr_name} not found in {kuadrant_namespace} yet"
 
-    flag = f"--evaluator-cache-size={evaluator_cache_size}"
-    containers = (
-        deployment.get("spec", {}).get("template", {}).get("spec", {}).get("containers", [])
-    )
-    if not any(flag in (container.get("args") or []) for container in containers):
-        return False, (
-            f"authorino operator has not rolled the Deployment yet "
-            f"(no {flag} in the container args)"
+    proofs = []
+    if evaluator_cache_size is not None:
+        flag = f"--evaluator-cache-size={evaluator_cache_size}"
+        containers = (
+            deployment.get("spec", {}).get("template", {}).get("spec", {}).get("containers", [])
         )
+        if not any(flag in (container.get("args") or []) for container in containers):
+            return False, (
+                f"authorino operator has not rolled the Deployment yet "
+                f"(no {flag} in the container args)"
+            )
+        proofs.append(f"evaluatorCacheSize {evaluator_cache_size}")
+
+    desired = deployment.get("spec", {}).get("replicas", 1)
+    if authorino_replicas is not None:
+        if desired != authorino_replicas:
+            return False, (
+                f"authorino operator has not rolled the Deployment yet "
+                f"(spec.replicas {desired}, expected {authorino_replicas})"
+            )
+        proofs.append(f"replicas {authorino_replicas}")
 
     ready = deployment.get("status", {}).get("readyReplicas", 0)
-    desired = deployment.get("spec", {}).get("replicas", 1)
     if ready < desired:
         return False, f"authorino Deployment not ready yet ({ready}/{desired} replicas)"
 
-    return True, f"evaluatorCacheSize {evaluator_cache_size} in effect (CR and Deployment)"
+    return True, f"{', '.join(proofs)} in effect (CR and Deployment)"
 
 
 def enforce_once(
@@ -108,12 +119,13 @@ def enforce_once(
     kuadrant_namespace,
     auth_cache_ttl,
     evaluator_cache_size,
+    authorino_replicas=None,
 ):
-    """One check-and-heal pass over the auth caching settings.
+    """One check-and-heal pass over the authorino auth settings.
 
     Re-applies the JSON patch when maas-controller has reverted the AuthPolicy
     TTLs, waits for kuadrant to propagate them to the derived AuthConfigs, and
-    sets evaluatorCacheSize on the Authorino CR (waiting for the
+    sets evaluatorCacheSize and replicas on the Authorino CR (waiting for the
     authorino-operator roll). Returns (True, message) only when every
     configured value is in effect on its ground-truth layer; (False, reason)
     otherwise, for the caller's retry loop.
@@ -129,8 +141,9 @@ def enforce_once(
     - the TTL is verified on the AuthConfigs kuadrant derives from the
       AuthPolicy (what authorino actually evaluates; kuadrant propagates
       within seconds of the policy write), not on the AuthPolicy;
-    - evaluatorCacheSize is verified on the Deployment the authorino-operator
-      rolls from the Authorino CR (the --evaluator-cache-size container arg),
+    - evaluatorCacheSize and replicas are verified on the Deployment the
+      authorino-operator rolls from the Authorino CR (the
+      --evaluator-cache-size container arg, spec.replicas and readyReplicas),
       not on the CR.
 
     The evaluator cache size is not optional when raising the TTL
@@ -203,14 +216,25 @@ def enforce_once(
             f"cache ttl={auth_cache_ttl} on {policy_name} and {total}/{total} AuthConfig stanzas"
         )
 
-    if evaluator_cache_size is not None:
-        cr = _find_authorino_cr(kuadrant_namespace)
+    if evaluator_cache_size is not None or authorino_replicas is not None:
+        cr = find_authorino_cr(kuadrant_namespace)
         if cr is None:
             return False, f"No Authorino CR in {kuadrant_namespace} yet"
 
         cr_name = cr["metadata"]["name"]
-        current = (cr.get("spec") or {}).get("evaluatorCacheSize")
-        if current != evaluator_cache_size:
+        spec = cr.get("spec") or {}
+        # Both fields are rendered by the same operator reconcile: patch them
+        # together so a run that changes both costs one authorino roll.
+        wanted = {
+            "evaluatorCacheSize": evaluator_cache_size,
+            "replicas": authorino_replicas,
+        }
+        outdated = {
+            field: value
+            for field, value in wanted.items()
+            if value is not None and spec.get(field) != value
+        }
+        if outdated:
             oc(
                 "patch",
                 "authorino",
@@ -220,16 +244,18 @@ def enforce_once(
                 "--type",
                 "merge",
                 "-p",
-                json.dumps({"spec": {"evaluatorCacheSize": evaluator_cache_size}}),
+                json.dumps({"spec": outdated}),
+            )
+            changes = ", ".join(
+                f"{field} {spec.get(field)} -> {value}" for field, value in outdated.items()
             )
             return (
                 False,
-                f"Authorino CR {cr_name} evaluatorCacheSize {current} -> "
-                f"{evaluator_cache_size}: waiting for the authorino-operator roll",
+                f"Authorino CR {cr_name} {changes}: waiting for the authorino-operator roll",
             )
 
         ready, reason = _authorino_deployment_ready(
-            kuadrant_namespace, cr_name, evaluator_cache_size
+            kuadrant_namespace, cr_name, evaluator_cache_size, authorino_replicas
         )
         if not ready:
             return False, reason
@@ -248,10 +274,11 @@ def run(
     kuadrant_namespace: str = "kuadrant-system",
     auth_cache_ttl: int | None = None,
     evaluator_cache_size: int | None = None,
+    authorino_replicas: int | None = None,
 ):
-    """Enforce the authorino auth caching settings, self-healing.
+    """Enforce the authorino auth caching and sizing settings, self-healing.
 
-    Two companion knobs of the praxis auth path:
+    Three companion knobs of the praxis auth path:
 
     - auth_cache_ttl sets the TTL (seconds) of the evaluation caches on the
       gateway AuthPolicy (maas-gateway-auth, generated by maas-controller with
@@ -267,6 +294,13 @@ def run(
       silently refuses entries larger than 1/1024 of its size, and the cache
       keys embed the raw API key -- at the default 1 MB nothing may store,
       with no log or metric showing it.
+    - authorino_replicas sets the replica count of the authorino Deployment
+      (spec.replicas on the Authorino CR, default 1). The evaluator cache is
+      per-pod (an in-process freecache, not shared), so N replicas mean N
+      independent caches: the cold-miss count at the start of a run scales
+      with the replica count, and the run should drive warmup traffic through
+      the auth path before measuring (the orchestration's warmup benchmark,
+      workloads.warmup_benchmark_key).
 
     This is the single enforcement point of the knobs: the orchestration invokes
     it after model registration, right before the test (registration rewrites
@@ -284,13 +318,17 @@ def run(
             gateway AuthPolicy. None leaves the TTLs alone.
         evaluator_cache_size: Evaluator cache size (MB) to enforce on the
             Authorino CR. None leaves the cache size alone.
+        authorino_replicas: Replica count to enforce on the Authorino CR.
+            None leaves the replica count alone.
     """
-    for knob in (auth_cache_ttl, evaluator_cache_size):
+    knobs = {
+        "auth_cache_ttl": auth_cache_ttl,
+        "evaluator_cache_size": evaluator_cache_size,
+        "authorino_replicas": authorino_replicas,
+    }
+    for name, knob in knobs.items():
         if knob is not None and knob < 1:
-            raise ValueError(
-                f"Invalid auth caching value: {knob!r}. "
-                "auth_cache_ttl and evaluator_cache_size must be positive."
-            )
+            raise ValueError(f"Invalid {name}: {knob!r}. It must be a positive integer.")
 
     return execute_tasks(locals())
 
@@ -303,8 +341,12 @@ def enforce(args, ctx):
     Each pass re-patches the AuthPolicy if maas-controller reverted it, so the
     loop converges even against a reconcile that lands mid-verification.
     """
-    if args.auth_cache_ttl is None and args.evaluator_cache_size is None:
-        return "Skipped: no auth caching setting configured"
+    if (
+        args.auth_cache_ttl is None
+        and args.evaluator_cache_size is None
+        and args.authorino_replicas is None
+    ):
+        return "Skipped: no authorino setting configured"
 
     ok, message = enforce_once(
         args.gateway_name,
@@ -312,6 +354,7 @@ def enforce(args, ctx):
         args.kuadrant_namespace,
         args.auth_cache_ttl,
         args.evaluator_cache_size,
+        args.authorino_replicas,
     )
     if not ok:
         return False, message

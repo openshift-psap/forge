@@ -30,8 +30,8 @@ Pydantic model for the standalone settings YAML (the content of `ibmcloud`,
 without that outer key). Orchestration validates the configuration, writes
 `ibmcloud-settings.yaml` in the private shared workspace, and passes its path as
 `settings_file_path`. Create validates the file before preparing installation
-state. Unknown fields, wrong types, invalid counts/zones, and unpinned releases
-are rejected. Defaults remain in the orchestration configuration.
+state. Unknown fields, wrong types, invalid counts/zones, and malformed payload
+or revision references are rejected. Defaults remain in the orchestration configuration.
 
 The same public module exposes `validate_vault_directory(vault_dir, for_create=...)`
 and the required filename lists. Orchestration and toolbox entrypoints validate
@@ -73,15 +73,17 @@ name to use an existing group that the installer leaves in place.
 
 Provisioning defaults are owned by this component in `projects/ibmcloud_cluster/defaults.yaml`
 (closed schema): three `bxf-8x32` control-plane nodes, three `bxf-16x64` workers, the
-`ibm.rhperfscale.org` base domain, the digest-pinned OpenShift payload, and the pinned
-openshift/release scripts revision, with `region`/`zones` left for each project to fill. A
+`ibm.rhperfscale.org` base domain, the OpenShift payload, and the openshift/release
+scripts revision, with `region`/`zones` left for each project to fill. A
 consuming project declares `__defaults: projects/ibmcloud_cluster/defaults.yaml` in its
 `config.d/ibmcloud.yaml` chunk and overrides only what it needs — e.g. AG Praxis selects
 `eu-gb`, zone `eu-gb-1`.
 Those values are configurable through normal overrides: `ibmcloud.control_plane.count`,
 `ibmcloud.control_plane.type`, `ibmcloud.workers.count`, and `ibmcloud.workers.type`.
-`ibmcloud.release.commit` pins the openshift/release scripts revision;
-`ibmcloud.release.image` selects the OpenShift payload.
+`ibmcloud.release.commit` selects the openshift/release scripts revision: a 40-hex
+commit SHA, or `main` to follow the branch tip. The `ibmcloud.ocp.*` keys select the
+OpenShift payload: `sha` (a 64-hex SHA256 digest) pins it by digest when set, otherwise
+the `{version}-{arch}` tag of `image` is used.
 Tekton sets the task timeouts: four hours for create, 59 minutes for destroy.
 
 The workload project's Forge resolver requests the `ibmcloud-ipi` vault bundle, declared
