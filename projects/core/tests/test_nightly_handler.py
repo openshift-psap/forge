@@ -94,6 +94,7 @@ def test_base_config_defines_the_nightly_schema():
     base = yaml.safe_load(BASE_CONFIG.read_text())
 
     assert base.pop(EXTRA_KEYS_ALLOWED_KEY) is False, "the nightly section schema must be closed"
+    assert base["fjob"].pop("exclusive") is None
     # every key the project chunks may set must be declared here — exactly these
     assert set(base) == {"source", "sources", "forge", "fjob", "force"}
     assert set(base["forge"]) == {"args", "configOverrides", "version_key"}

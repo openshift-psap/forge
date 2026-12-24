@@ -12,6 +12,7 @@ nightly-status:
 nightly-epp-status:
   nightly.source: ghcr
   nightly.fjob.cluster: janus
+  nightly.fjob.exclusive: false
   nightly.fjob.pipeline: forge-test-only
   nightly.fjob.owner: tosokin
   nightly.forge.args: [gemma-nightly]
