@@ -1,3 +1,5 @@
+#!/usr/bin/env python3
+
 """Independent Forge lifecycle for the standalone multi-turn Praxis stack."""
 
 import re
@@ -38,6 +40,7 @@ def selected_inputs(praxis_image, praxis_version):
     get = config.project.get_config
     stack = dict(get("multiturn.stack"))
     unexpected = stack.keys() - {"praxis", "postgres", "results"}
+
     if unexpected:
         raise click.UsageError(
             f"Unknown multiturn.stack settings: {', '.join(sorted(unexpected))}. "
@@ -70,6 +73,7 @@ def selected_inputs(praxis_image, praxis_version):
 @ci.safe_ci_entrypoint
 def prepare(praxis_image, praxis_version):
     """Verify the existing stack, or provision missing application resources."""
+
     inputs = selected_inputs(praxis_image, praxis_version)
     lifecycle = config.project.get_config("multiturn.lifecycle")
     prepare_stack(**inputs, lifecycle=lifecycle)
@@ -103,11 +107,18 @@ def render(praxis_image, praxis_version):
     click.echo(yaml.safe_dump_all(objects, sort_keys=False), nl=False)
 
 
+def do_cleanup():
+    click.echo("Nothing right now")
+
+    return 0
+
+
 @main.command()
 @ci.safe_ci_entrypoint
 def cleanup():
     """Retain the namespace, application, credentials and PVCs for the next run."""
     click.echo("Retention policy: keep the standalone stack and PVCs between runs.")
+    do_cleanup()
 
 
 if __name__ == "__main__":
