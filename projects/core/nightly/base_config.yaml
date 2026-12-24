@@ -35,6 +35,8 @@ forge:
 fjob:
   # null = run the child job without a target cluster (clusterless mode).
   cluster: null
+  # null leaves exclusivity determined by whether a cluster is configured.
+  exclusive: null
   pipeline: forge-full
   owner: ashtarkb
   # Capture the child job pod stdout into the parent's public artifacts
