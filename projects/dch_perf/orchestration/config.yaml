@@ -1,0 +1,50 @@
+# DCH Forge — Base Configuration (deduplicated, P1 fix)
+# This file is the Forge base; domain overlays live in config.d/*.yaml:
+#   config.d/runtime.yaml   — cluster, auth, sizings, loadgen image
+#   config.d/workloads.yaml — backends, matrix, execution, collection
+#   config.d/caliper.yaml   — Caliper postprocess/KPI config
+#   config.d/platform.yaml  — RHOAI catalog, cpt, agentic_review
+#   presets.d/presets.yaml  — matrix presets (quick/full/nightly)
+#
+# Hierarchy: config.yaml → config.d/*.yaml → presets.d/presets.yaml
+#            → --config ~/dch-perf-forge-settings.yaml → --results /tmp/..
+# Effective config is dumped to $ARTIFACT_DIR/config.yaml for reproducibility.
+# See forge/README.md §3 for editing guide.
+
+vaults:
+  all: []
+  all-optional: []
+  prepare: []
+  prepare-optional: []
+  test: []
+  test-optional: []
+
+# Explicit cluster target — must be supplied together (PR 598 pattern).
+# Use ./cli.py --target-kubeconfig /abs/path --target-context <name> --target-api-server https://api.example.com:6443
+target:
+  kubeconfig: null
+  context: null
+  expected_api_server: null
+
+# Minimal dch_perf stub — real values come from config.d/runtime.yaml + workloads.yaml.
+# Kept here so `forge_config.init(ORCH)` validates even if config.d is missing.
+dch_perf:
+  namespace: opendatahub
+  load_namespace: perf-loadgen
+
+# Caliper/platform stubs — see config.d/caliper.yaml and config.d/platform.yaml
+caliper:
+  postprocess:
+    enabled: true
+    plugin_module: forge.projects.dch_perf.postprocess.plugin
+
+platform:
+  rhoai:
+    custom_catalog:
+      image: null
+cpt:
+  kpi:
+    labels:
+      product_version: null
+agentic_review:
+  enabled: false

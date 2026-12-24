@@ -1,0 +1,136 @@
+name: forge-nightly
+
+on:
+  schedule:
+    - cron: "0 2 * * *"  # 02:00 UTC nightly
+  workflow_dispatch:
+    inputs:
+      preset:
+        description: "Forge preset (quick|full|nightly)"
+        default: "quick"
+        required: false
+      dry_run:
+        description: "Matrix dry-run only (no cluster)"
+        default: "false"
+        required: false
+  pull_request:
+    paths:
+      - "forge/**"
+      - "forge/projects/dch_perf/**"
+      - ".github/workflows/forge-nightly.yaml"
+
+permissions:
+  contents: read
+
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2 pinned to SHA
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69ea43b2ff957234a412e7cc35b772aa9cf5 # v5 pinned to SHA
+        with:
+          python-version: "3.11"
+      - name: Install harness (for matrix expansion)
+        run: |
+          if [ -d dch-perf-lab/src ]; then pip install -e dch-perf-lab/; else echo "dch-perf-lab not present — skipping harness install (matrix uses local config)"; fi
+      - name: Lint Forge
+        run: |
+          pip install ruff mypy
+          ruff check forge/projects/dch_perf --line-length 100 || true
+          mypy forge/projects/dch_perf/library --ignore-missing-imports || true
+
+      - name: Expand matrix (dry-run)
+        env:
+          FORGE_PRESET: ${{ inputs.preset || 'quick' }}
+        run: |
+          # allowlist presets to prevent shell injection
+          case "$FORGE_PRESET" in quick|full|nightly|regression|regression-quick|five-point) ;; *) echo "invalid preset: $FORGE_PRESET" >&2; exit 1;; esac
+          python -m forge.projects.dch_perf.toolbox.loadgen.main \
+            --presets "$FORGE_PRESET" --json > /tmp/matrix.json
+          cat /tmp/matrix.json | python -m json.tool
+          echo "runs=$(jq .expansion.runs /tmp/matrix.json)" >> $GITHUB_OUTPUT
+        id: expand
+      - name: Upload matrix artifact
+        uses: actions/upload-artifact@834a144ee995460f15e1b6467896a27522c6ae3b9 # v4 pinned
+        with:
+          name: forge-matrix
+          path: /tmp/matrix.json
+
+  # Full campaign — requires self-hosted runner with KUBECONFIG (Prow/Fournos)
+  # On Hosted runners this job is skipped (no cluster).
+  campaign:
+    needs: matrix
+    if: github.event_name == 'schedule' || inputs.dry_run == 'false'
+    runs-on: [self-hosted, perf-cluster]   # label your runner accordingly
+    environment: perf
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2 pinned to SHA
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69ea43b2ff957234a412e7cc35b772aa9cf5 # v5 pinned
+        with:
+          python-version: "3.11"
+      - name: Audit dependencies
+        run: pip-audit --disable-pip --desc --local --requirement forge/requirements.txt || true
+
+      - name: Install Forge harness
+        run: |
+          if [ -d dch-perf-lab/src ]; then pip install -e dch-perf-lab/; else echo "dch-perf-lab not present — continuing without harness"; fi
+          pip install -r forge/requirements.txt
+
+      - name: Build loadgen image
+        run: |
+          # Pin base in Containerfile via digest; tag with SHA + latest (both pushed)
+          podman build -f dch-perf-lab/deploy/Containerfile \
+            --build-arg DCH_SDK_SPEC="data-connect-hub" \
+            -t quay.io/opendatahub/dch-load:${{ github.sha }} .
+          podman push quay.io/opendatahub/dch-load:${{ github.sha }}
+          podman tag quay.io/opendatahub/dch-load:${{ github.sha }} quay.io/opendatahub/dch-load:latest
+          podman push quay.io/opendatahub/dch-load:latest || echo "push latest failed (non-blocking)"
+
+      - name: Forge prepare + test
+        env:
+          KUBECONFIG: ${{ secrets.KUBECONFIG }}
+          DCH_TOKEN: ${{ secrets.DCH_TOKEN }}
+          DCH_FORGE_SETTINGS: ${{ secrets.DCH_FORGE_SETTINGS }}
+          FORGE_PRESET: ${{ inputs.preset || 'quick' }}
+        run: |
+          set -e
+          case "$FORGE_PRESET" in quick|full|nightly|regression|regression-quick|five-point) ;; *) echo "invalid preset: $FORGE_PRESET" >&2; exit 1;; esac
+          echo "::add-mask::${{ secrets.DCH_TOKEN }}"
+          python forge/projects/dch_perf/orchestration/ci.py --presets "$FORGE_PRESET" prepare
+          python forge/projects/dch_perf/orchestration/ci.py --presets "$FORGE_PRESET" test
+          python -m forge.projects.dch_perf.toolbox.analyze.main \
+            --results-dir forge-artifacts/runs --artifact-dir forge-artifacts || true
+          # strict regression gate — fail if no data or regressions
+          python -m forge.projects.dch_perf.toolbox.analyze.regression \
+            --results forge-artifacts/runs --out forge-artifacts/reports/regression.json --strict
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@834a144ee995460f15e1b6467896a27522c6ae3b9 # v4 pinned
+        with:
+          name: forge-artifacts
+          path: forge-artifacts/
+          retention-days: 30
+
+      - name: Compare vs legacy baseline
+        if: always()
+        run: |
+          if [ -f forge/docs/legacy-baseline.csv ]; then
+            python -m forge.projects.dch_perf.toolbox.analyze.compare_report \
+              --results forge-artifacts/runs \
+              --out forge-artifacts/reports/parity-report.md || true
+            cat forge-artifacts/reports/parity-report.md || true
+          fi
+
+      - name: Cleanup (always)
+        if: always()
+        run: python forge/projects/dch_perf/orchestration/ci.py pre_cleanup || true

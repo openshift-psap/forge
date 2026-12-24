@@ -1,0 +1,54 @@
+target:
+  kubeconfig: null
+  context: null
+  expected_api_server: null
+
+dch_perf:
+  # Deprecated — use target.* above (PR 598). Kept for backward compat.
+  kubeconfig: null
+  namespace: opendatahub
+  load_namespace: perf-loadgen
+  tenant_id: opendatahub
+  flight_endpoint: dch-flight-service.opendatahub.svc:8443
+  rest_endpoint: dch-rest-service.opendatahub.svc:8443
+  # For prod with proper service CA mount, set ca_cert to /etc/service-ca/service-ca.crt and insecure false.
+  # Current perf cluster uses insecure due to ConfigMap mount timing (TLS handshake eof on DoGet with CA); verified via live run tps>0.
+  ca_cert: null
+  insecure: true
+  token: ''
+  token_file: null
+  token_vault:
+    name: psap-dch-perf-token
+    key: bearer_token
+  token_provider:
+    service_account: dch-perf-user
+    namespace: opendatahub
+    duration: 24h
+    refresh_on_expiry: true
+  # Real IDs from perf/state/connections.json (auto-import if file exists; these are fallback)
+  connection_ids:
+    postgres: 8439f960-f467-4097-a626-97ed20a1aec9
+    s3: f9616fac-d533-4c28-ba06-858e90c40076
+    milvus: 208e8e38-fc9d-4eaf-aeda-74596eb954bf
+    elasticsearch: a07ab77d-6a44-42d1-81b0-c2f7c138d9b4
+    neo4j: f778f70b-4bec-4fae-9e77-8e1a6ea6a5d1
+  direct: {}
+  sizings:
+    default:
+      name: default
+      cpu_request: 100m
+      cpu_limit: '1'
+      memory_request: 256Mi
+      memory_limit: 512Mi
+    headroom:
+      name: headroom
+      cpu_request: '2'
+      cpu_limit: null
+      memory_request: 4Gi
+      memory_limit: null
+  loadgen:
+    # Pinned SHA via RELATED_IMAGE_DCH_LOAD env (PSAP compliance); fallback to quay.io with :latest allowed only with DCH_ALLOW_LATEST_IMAGE=1
+    image: quay.io/rh-ee-aharush/dch-load:latest
+    cpu: '8'
+    memory: 16Gi
+    pull_policy: IfNotPresent
