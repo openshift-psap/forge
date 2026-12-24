@@ -22,9 +22,9 @@ data:
     processors:
       batch:
         metadata_keys: [authorization, x-mlflow-workspace, x-mlflow-experiment-id]
-        send_batch_size: 5
-        send_batch_max_size: 5
-        timeout: 1s
+        send_batch_size: {{ collector_batch_size }}
+        send_batch_max_size: {{ collector_batch_size }}
+        timeout: {{ collector_batch_timeout | tojson }}
     exporters:
       otlphttp:
         traces_endpoint: {{ trace_endpoint | tojson }}
@@ -34,7 +34,7 @@ data:
 {% endif %}
         compression: none
         timeout: 60s
-        sending_queue: {num_consumers: 24, queue_size: 1000}
+        sending_queue: {num_consumers: 24, queue_size: {{ collector_queue_size }}}
         retry_on_failure: {initial_interval: 1s, max_interval: 10s, max_elapsed_time: 120s}
     service:
       extensions: [headers_setter]
@@ -72,7 +72,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata: {name: collector, namespace: {{ namespace | tojson }}}
 spec:
-  replicas: 2
+  replicas: {{ collector_replicas }}
   selector:
     matchLabels: {app: collector}
   template:

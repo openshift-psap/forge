@@ -55,6 +55,7 @@ def replay_labels(directory, paths, metrics):
         labels["collector_queue_size"] = str(queue["queue_size"])
         labels["collector_consumers"] = str(queue["num_consumers"])
         labels["collector_batch_size"] = str(config["processors"]["batch"]["send_batch_max_size"])
+        labels["collector_batch_timeout"] = str(config["processors"]["batch"]["timeout"])
     return labels
 
 

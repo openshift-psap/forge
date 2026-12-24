@@ -77,6 +77,10 @@ def test_per_test_lifecycle(commands, failure, monkeypatch):
         replicas=3,
         mode="standalone",
         workers=4,
+        collector_replicas=2,
+        collector_batch_size=64,
+        collector_batch_timeout="2s",
+        collector_queue_size=500,
         replay=True,
         monitoring=True,
         agents=28,
@@ -115,6 +119,10 @@ def test_per_test_lifecycle(commands, failure, monkeypatch):
         )
     assert [c[0] for c in commands.mock_calls] == expected
     assert commands.apply.call_args.kwargs["replicas"] == 3
+    assert commands.apply.call_args.kwargs["collector_replicas"] == 2
+    assert commands.apply.call_args.kwargs["collector_batch_size"] == 64
+    assert commands.apply.call_args.kwargs["collector_batch_timeout"] == "2s"
+    assert commands.apply.call_args.kwargs["collector_queue_size"] == 500
     assert commands.apply.call_args.kwargs["mlflow_image"] == "server:1"
     commands.cleanup.assert_called_once_with(namespace="bench")
     assert commands.capture.call_args.kwargs["mode"] == "standalone"
@@ -159,6 +167,10 @@ def test_replay_names_include_fixed_settings(monkeypatch, tmp_path, dimensions, 
         "test.agents": 28,
         "platform.replicas": 1,
         "platform.workers": 8,
+        "platform.collector_replicas": 2,
+        "platform.collector_batch_size": 5,
+        "platform.collector_batch_timeout": "1s",
+        "platform.collector_queue_size": 1000,
         "test.replay": True,
     }
     project = Mock()

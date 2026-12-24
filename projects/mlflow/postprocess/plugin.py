@@ -99,7 +99,7 @@ analysis_config = AnalysisConfig(
         "max_baseline_points": 5,
         "SCALAR_RELATIVE_CHANGE": {
             "min_baseline_points": 1,
-            "use_median": True,
+            "detector": "median",
             "directional": True,
         },
     },
@@ -134,6 +134,9 @@ class ReplayPlugin(PostProcessingPlugin):
                 ),
             )
             labels.update(replay_labels(directory, node.artifact_paths, metrics))
+            replay_start = directory / "replay-start.txt"
+            if replay_start.exists():
+                metrics["replay_started_at"] = replay_start.read_text().strip()
             metrics["samples"] = read_samples(directory, node.artifact_paths, metrics, labels)
             missing = REGRESSION_THRESHOLDS.keys() - metrics.keys()
             if missing:
@@ -163,7 +166,7 @@ class ReplayPlugin(PostProcessingPlugin):
             KpiRecord(
                 kpi_id=k,
                 run_id=r.test_base_path,
-                timestamp=timestamp,
+                timestamp=r.metrics.get("replay_started_at", timestamp),
                 labels=r.distinguishing_labels,
                 higher_is_better=higher,
                 is_curve=False,

@@ -26,13 +26,22 @@ def run_matrix(_cfg):
     if not _cfg.replay:
         return run_current()
     dimensions = _cfg.matrix.get("dimensions", {})
+    integer_dimensions = {
+        "test.agents",
+        "platform.workers",
+        "platform.replicas",
+        "platform.collector_replicas",
+        "platform.collector_batch_size",
+        "platform.collector_queue_size",
+    }
+    string_dimensions = {"test.source", "platform.collector_batch_timeout"}
     for key, values in dimensions.items():
-        if key not in ("test.agents", "test.source", "platform.workers", "platform.replicas"):
+        if key not in integer_dimensions | string_dimensions:
             raise ValueError(f"Unknown MLflow dimension: {key}")
         if not isinstance(values, list) or not values:
             raise ValueError(f"{key} requires a nonempty list")
-        if key == "test.source":
-            valid_values = all(isinstance(value, str) and value for value in values)
+        if key in string_dimensions:
+            valid_values = all(isinstance(value, str) and value.strip() for value in values)
             expected = "nonempty strings"
         else:
             valid_values = all(type(value) is int and value >= 1 for value in values)
@@ -58,6 +67,10 @@ def run_cells(combinations):
     images="images",
     replicas="platform.replicas",
     workers="platform.workers",
+    collector_replicas="platform.collector_replicas",
+    collector_batch_size="platform.collector_batch_size",
+    collector_batch_timeout="platform.collector_batch_timeout",
+    collector_queue_size="platform.collector_queue_size",
     agents="test.agents",
     source="test.source",
     replay="test.replay",
@@ -69,7 +82,19 @@ def run_current(_cfg):
     if not _cfg.replay:
         return run(_cfg)
     source = getattr(_cfg, "source", None) or "exgentic"
-    labels = {key: getattr(_cfg, key) for key in ("mode", "agents", "replicas", "workers")}
+    labels = {
+        key: getattr(_cfg, key)
+        for key in (
+            "mode",
+            "agents",
+            "replicas",
+            "workers",
+            "collector_replicas",
+            "collector_batch_size",
+            "collector_batch_timeout",
+            "collector_queue_size",
+        )
+    }
     labels["source"] = source
     labels["storage_class"] = _cfg.storage_class or "default"
     name = "mlflow-replay_{mode}_agents-{agents}_replicas-{replicas}_workers-{workers}".format(
@@ -118,6 +143,10 @@ def _apply_infra(cfg, *, monitoring: bool) -> None:
         namespace=cfg.namespace,
         replicas=cfg.replicas,
         workers=cfg.workers,
+        collector_replicas=cfg.collector_replicas,
+        collector_batch_size=cfg.collector_batch_size,
+        collector_batch_timeout=cfg.collector_batch_timeout,
+        collector_queue_size=cfg.collector_queue_size,
         collector_image=cfg.images["collector"],
         mlflow_image=cfg.images["mlflow"],
         postgres_exporter_image=cfg.images["postgres_exporter"] if monitoring else "",

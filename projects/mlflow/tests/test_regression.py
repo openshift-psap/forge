@@ -44,7 +44,7 @@ def test_replay_counters_and_postgres(tmp_path):
         )
     )
     config = {
-        "processors": {"batch": {"send_batch_max_size": 5}},
+        "processors": {"batch": {"send_batch_max_size": 5, "timeout": "1s"}},
         "exporters": {"otlphttp": {"sending_queue": {"num_consumers": 24, "queue_size": 100}}},
     }
     (tmp_path / "collector-collector-ConfigMap.yaml").write_text(
@@ -65,6 +65,10 @@ def test_replay_counters_and_postgres(tmp_path):
     assert record.metrics["pg_lock_contention_percent"] == 50
     assert record.metrics["pg_sql_ms_per_span"] == 0.5
     assert record.distinguishing_labels["collector_consumers"] == "24"
+    assert record.distinguishing_labels["collector_batch_timeout"] == "1s"
+    kpis, _ = plugin.ReplayPlugin().compute_kpis(SimpleNamespace(unified_result_records=[record]))
+    assert kpis
+    assert {kpi.timestamp for kpi in kpis} == {start.isoformat()}
 
 
 @pytest.mark.parametrize("mode", ["upstream", "midstream"])

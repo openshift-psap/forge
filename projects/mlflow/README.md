@@ -301,11 +301,29 @@ evenly spaced from 0 to 60 seconds. A single agent starts immediately.
 The ramp is part of the measured replay. Concurrency tapers as agents finish.
 Each agent uses fresh IDs, recorded parent links, events and span
 timings, and a private 2,048-span queue. It exports after five seconds,
-at 512 spans, or when the session ends. Two Contrib Collectors rebatch
-at five spans or one second. Each has 24 exporter consumers and a queue
-of 1,000 batches (up to 10,000 queued spans across both). Their configuration
-requires the `headers_setter` extension. Override `images.collector` and
-`images.k6` to select compatible images.
+at 512 spans, or when the session ends. By default, two Contrib Collectors
+rebatch at five spans or one second. Each has 24 exporter consumers and a
+queue of 1,000 batches. Their configuration requires the `headers_setter`
+extension. Override `images.collector` and `images.k6` to select compatible
+images.
+
+Collector capacity and batching are configurable with:
+
+- `platform.collector_replicas` (default `2`)
+- `platform.collector_batch_size` (default `5`; sets both the target and maximum batch size)
+- `platform.collector_batch_timeout` (default `1s`)
+- `platform.collector_queue_size` (default `1000` batches per Collector)
+
+These keys can also be used as `test.matrix_benchmarking.dimensions` to sweep
+values. For example:
+
+```yaml
+test.matrix_benchmarking.dimensions:
+  platform.collector_replicas: [1, 2]
+  platform.collector_batch_size: [5, 64, 512]
+  platform.collector_batch_timeout: [1s, 5s]
+  platform.collector_queue_size: [1000, 5000]
+```
 
 Replay input is source-independent after preparation: each registered source
 returns sessions of span records with base64 OTLP resource/span payloads,
@@ -335,8 +353,8 @@ at matching agent counts. The resource table includes PostgreSQL CPU and
 memory, active and idle connections, commit and rollback rates, row changes,
 shared buffer hit ratio, block I/O time, WAL activity, checkpoint writes and
 lock waits. PostgreSQL peak lock waiters, deadlocks and cache hit ratio are
-also included in the KPI outputs. Each replay's
-`run_k6_workload/postgresql_stats/` directory contains statement-level statistics,
+also included in the KPI outputs. Each run's `postgresql_stats/` directory
+under the `capture_postgresql_stats` task contains statement-level statistics,
 targeted span-read counts, lock details, table I/O and sizes, WAL/checkpoint
 counters, and representative query plans.
 Before MLflow starts, Forge enables PostgreSQL block and WAL I/O timing,
@@ -382,6 +400,8 @@ A build is identified by the image digest and, for upstream, the Git ref.
 The same build is excluded. Each KPI needs one comparable historical
 build. Older exports missing the new labels cannot provide that baseline.
 A regression produces a warning and does not stop the matrix.
+
+New KPI exports use the replay start time when that artifact is available.
 
 | KPI | Regression when deterioration exceeds |
 | --- | --- |

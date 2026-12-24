@@ -174,12 +174,24 @@ def test_delivery_and_caliper(monkeypatch, tmp_path):
 def test_matrix(monkeypatch):
     combos = Mock()
     monkeypatch.setattr(test_phase.postprocess, "run_and_postprocess", combos)
-    dims = {"test.agents": [28, 56], "platform.workers": [4, 8], "platform.replicas": [1, 2]}
+    dims = {
+        "test.agents": [28, 56],
+        "platform.workers": [4, 8],
+        "platform.replicas": [1, 2],
+        "platform.collector_replicas": [1, 2],
+        "platform.collector_batch_size": [5, 512],
+        "platform.collector_batch_timeout": ["1s", "5s"],
+        "platform.collector_queue_size": [1000, 2000],
+    }
     cfg = SimpleNamespace(matrix={"dimensions": dims}, replay=True, monitoring=False)
     test_phase.run_matrix.__wrapped__(cfg)
     cells = combos.call_args.args[1]
-    assert len({cell.artifact_dirname for cell in cells}) == 8
+    assert len({cell.artifact_dirname for cell in cells}) == 128
     assert cells[-1].overrides == {k: v[-1] for k, v in dims.items()}
     dims["platform.workers"] = [0]
     with pytest.raises(ValueError, match="positive"):
+        test_phase.run_matrix.__wrapped__(cfg)
+    dims["platform.workers"] = [4, 8]
+    dims["platform.collector_batch_timeout"] = [0]
+    with pytest.raises(ValueError, match="nonempty strings"):
         test_phase.run_matrix.__wrapped__(cfg)
