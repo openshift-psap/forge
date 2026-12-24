@@ -38,7 +38,7 @@ def phase(monkeypatch, tmp_path):
         namespace=defaults["namespace"], connection=defaults["connection"], stack=defaults["stack"]
     )
     objects, writes, classes = {}, [], []
-    from_files = []
+    deletes, from_files = [], []
 
     def get(
         kind, *, name=None, namespace, ignore_not_found=False, handled_secretly=False, selector=None
@@ -118,6 +118,12 @@ def phase(monkeypatch, tmp_path):
             if key[1] == stack["simulator"]["name"]:
                 obj["metadata"]["uid"] = "uid-" + key[0]
             return SimpleNamespace(returncode=0, stdout=json.dumps(obj))
+        elif cmd[0] == "delete":
+            key = (cmd[1], cmd[2])
+            assert key in objects
+            del objects[key]
+            deletes.append(key)
+            return SimpleNamespace(returncode=0, stdout="")
         elif cmd[:2] == ("get", "deployment"):
             return SimpleNamespace(stdout=objects["Deployment", cmd[2]]["metadata"]["uid"])
         elif cmd[:2] == ("get", "storageclass"):
@@ -176,7 +182,12 @@ def phase(monkeypatch, tmp_path):
     monkeypatch.setenv("ARTIFACT_DIR", str(tmp_path))
     with env.TempArtifactDir(tmp_path):
         yield SimpleNamespace(
-            args=args, objects=objects, writes=writes, classes=classes, from_files=from_files
+            args=args,
+            objects=objects,
+            writes=writes,
+            classes=classes,
+            deletes=deletes,
+            from_files=from_files,
         )
 
 
@@ -219,7 +230,10 @@ def test_provision_retry_preserves_credentials_and_does_not_read_classes(phase):
     phase.classes.clear()
     phase.writes.clear()
     provision(**vars(phase.args))
-    assert not phase.writes and not phase.classes and not phase.from_files
+    # A retried provision only rewrites the gateway Deployment, never the credentials.
+    assert phase.writes == [("Deployment", "praxis")]
+    assert phase.deletes == [("Deployment", "praxis")]
+    assert not phase.classes and not phase.from_files
 
 
 def test_collision_at_last_deployment_prevents_any_write(phase):
@@ -321,8 +335,9 @@ def test_provision_uses_selected_gateway_image(phase):
     assert gateway["image"] == image
 
 
-def test_repeated_prepare_preserves_existing_resource_limits(phase):
-    provision(**vars(phase.args))
+def test_repeated_prepare_preserves_postgres_limits_and_recreates_the_gateway(phase):
+    settings = vars(phase.args)
+    provision(**settings)
     for name in ("postgres", "praxis"):
         pod = phase.objects["Deployment", name]["spec"]["template"]["spec"]
         resources = pod["containers"][0]["resources"]
@@ -330,11 +345,34 @@ def test_repeated_prepare_preserves_existing_resource_limits(phase):
         resources["limits"] = {"cpu": "2", "memory": "2Gi"}
 
     phase.writes.clear()
-    provision(**vars(phase.args))
-    assert not phase.writes
-    for name in ("postgres", "praxis"):
-        pod = phase.objects["Deployment", name]["spec"]["template"]["spec"]
-        assert pod["containers"][0]["resources"]["limits"] == {"cpu": "2", "memory": "2Gi"}
+    phase.deletes.clear()
+    provision(**settings)
+    assert phase.writes == [("Deployment", "praxis")]
+    assert phase.deletes == [("Deployment", "praxis")]
+    pod = phase.objects["Deployment", "postgres"]["spec"]["template"]["spec"]
+    assert pod["containers"][0]["resources"]["limits"] == {"cpu": "2", "memory": "2Gi"}
+    preview = main.render_stack(**settings)
+    assert phase.objects["Deployment", "praxis"] == next(
+        obj
+        for obj in preview
+        if obj["kind"] == "Deployment" and obj["metadata"]["name"] == "praxis"
+    )
+
+
+@pytest.mark.parametrize("name", ["praxis-file-config", "praxis-file-policy"])
+def test_drifted_configmaps_are_rewritten_from_the_reviewed_manifest(phase, name):
+    settings = vars(phase.args)
+    provision(**settings)
+    key = ("ConfigMap", name)
+    filename = next(iter(phase.objects[key]["data"]))
+    phase.objects[key]["data"][filename] = "stale: true\n"
+    phase.writes.clear()
+    phase.deletes.clear()
+    provision(**settings)
+    assert phase.deletes == [key, ("Deployment", "praxis")]
+    assert phase.writes == [key, ("Deployment", "praxis")]
+    preview = main.render_stack(**settings)
+    assert phase.objects[key] == next(obj for obj in preview if obj["metadata"]["name"] == name)
 
 
 def test_simulator_service_retry_and_legacy_retention(phase, tmp_path):
@@ -356,14 +394,14 @@ def test_simulator_service_retry_and_legacy_retention(phase, tmp_path):
     del phase.objects[key]
     phase.writes.clear()
     provision(**settings)
-    assert phase.writes == [key]
+    assert phase.writes == [key, ("Deployment", "praxis")]
     assert phase.objects["Deployment", "sim-llm"] is original_deploy
     assert (tmp_path / "src/deployment.yaml").is_file()
     assert (tmp_path / "src/service.yaml").is_file()
     phase.objects[key]["metadata"].pop("ownerReferences")
     phase.writes.clear()
     provision(**settings)
-    assert not phase.writes
+    assert phase.writes == [("Deployment", "praxis")]
     assert "ownerReferences" not in phase.objects[key]["metadata"]
 
 
@@ -394,7 +432,9 @@ def test_invalid_simulator_name_precedes_writes(phase, name):
     assert not phase.writes
 
 
-def test_cli_provisions_via_shared_command_and_second_prepare_creates_nothing(phase, monkeypatch):
+def test_cli_provisions_via_shared_command_and_second_prepare_recreates_the_gateway(
+    phase, monkeypatch
+):
     args = vars(phase.args)
     args["stack"]["simulator"]["name"] = "alt-sim"
     monkeypatch.setattr(cli, "selected_inputs", lambda *_: args)
@@ -405,8 +445,10 @@ def test_cli_provisions_via_shared_command_and_second_prepare_creates_nothing(ph
     )
     assert phase.writes.index(("Service", "alt-sim")) < phase.writes.index(("Deployment", "praxis"))
     phase.writes.clear()
+    phase.deletes.clear()
     cli.prepare.callback.__wrapped__(None, None)
-    assert phase.writes == []
+    assert phase.writes == [("Deployment", "praxis")]
+    assert phase.deletes == [("Deployment", "praxis")]
 
 
 @pytest.mark.parametrize("pod_name", ["postgres", "another-consumer"])
@@ -448,20 +490,22 @@ def test_gateway_retry_keeps_service_and_certificate(phase, monkeypatch, owner_m
     )
     cert = phase.objects["Secret", "praxis-serving-cert"] = {"metadata": metadata}
     phase.writes.clear()
+    phase.deletes.clear()
     gateway.run(**settings)
     assert phase.writes == [("Deployment", "praxis")]
     deployment = phase.objects["Deployment", "praxis"]
     phase.writes.clear()
+    phase.deletes.clear()
     gateway.run(**settings)
-    assert phase.writes == []
+    # The Service and its certificate are kept, the gateway Deployment is recreated.
+    assert phase.writes == [("Deployment", "praxis")]
+    assert phase.deletes == [("Deployment", "praxis")]
     assert phase.objects["Service", "praxis"] is service
     assert phase.objects["Secret", "praxis-serving-cert"] is cert
-    assert phase.objects["Deployment", "praxis"] is deployment
+    assert phase.objects["Deployment", "praxis"] is not deployment
 
 
-@pytest.mark.parametrize(
-    "conflict", ["foreign_deployment", "service_drift", "foreign_cert", "orphan_cert"]
-)
+@pytest.mark.parametrize("conflict", ["foreign_deployment", "foreign_cert", "orphan_cert"])
 @pytest.mark.parametrize("entrypoint", [gateway.run, main.run])
 def test_gateway_conflict_precedes_writes(phase, conflict, entrypoint):
     settings = vars(phase.args)
@@ -477,17 +521,37 @@ def test_gateway_conflict_precedes_writes(phase, conflict, entrypoint):
             )
             phase.objects["Service", "praxis"] = service
             service["metadata"]["uid"] = "praxis-uid"
-        if conflict == "service_drift":
-            service["spec"]["ports"][0]["port"] = 8443
-            error = "differs"
-        else:
-            phase.objects["Secret", "praxis-serving-cert"] = {
-                "metadata": {"ownerReferences": [{"kind": "Service", "uid": "other-uid"}]}
-            }
-            error = "does not belong"
+        phase.objects["Secret", "praxis-serving-cert"] = {
+            "metadata": {"ownerReferences": [{"kind": "Service", "uid": "other-uid"}]}
+        }
+        error = "does not belong"
     with pytest.raises(ValueError, match=error):
         entrypoint(**settings)
     assert not phase.writes
+
+
+@pytest.mark.parametrize("kind", ["Service", "Deployment"])
+@pytest.mark.parametrize("entrypoint", [gateway.run, provision])
+def test_gateway_drift_is_rewritten_from_the_reviewed_manifest(phase, entrypoint, kind):
+    settings = vars(phase.args)
+    provision(**settings)
+    key = (kind, "praxis")
+    live = phase.objects[key]
+    if kind == "Service":
+        live["spec"]["ports"][0]["port"] = 8443
+    else:
+        live["spec"]["template"]["spec"]["containers"][0]["image"] = "example.org/other:tag"
+    phase.writes.clear()
+    phase.deletes.clear()
+    entrypoint(**settings)
+    # A drifted object is rewritten; the gateway Deployment is recreated regardless.
+    expected = [key] if kind == "Deployment" else [("Service", "praxis"), ("Deployment", "praxis")]
+    assert phase.deletes == expected
+    assert phase.writes == expected
+    preview = main.render_stack(**settings)
+    assert phase.objects[key] == next(
+        obj for obj in preview if (obj["kind"], obj["metadata"]["name"]) == key
+    )
 
 
 @pytest.mark.parametrize("kind", ["Service", "Deployment"])
@@ -498,10 +562,15 @@ def test_gateway_concurrent_creation(phase, monkeypatch, kind, outcome):
     attempts = []
 
     def race(*cmd, **opts):
+        if "input_text" not in opts:
+            return oc(*cmd, **opts)
         obj = json.loads(opts["input_text"])
         if obj["kind"] != kind:
             return oc(*cmd, **opts)
         attempts.append(cmd[0])
+        if attempts.count("create") > 1:
+            # The rewrite after the lost race goes through.
+            return oc(*cmd, **opts)
         obj["metadata"]["uid"] = "winner"
         if outcome == "not owned":
             obj["metadata"]["labels"] = {}
@@ -518,14 +587,34 @@ def test_gateway_concurrent_creation(phase, monkeypatch, kind, outcome):
     monkeypatch.setattr(resources, "oc", race)
     if outcome == "match":
         gateway.run(**vars(phase.args))
-        assert phase.objects[key]["metadata"]["uid"] == "winner"
-        assert phase.writes == [("Deployment" if kind == "Service" else "Service", "praxis")]
+        if kind == "Service":
+            # The concurrent creator's Service carries the reviewed manifest and is kept.
+            assert phase.objects[key]["metadata"]["uid"] == "winner"
+            assert phase.writes == [("Deployment", "praxis")]
+            assert attempts == ["create"]
+        else:
+            # The gateway Deployment is recreated even when the winner matches.
+            preview = main.render_stack(**vars(phase.args))
+            assert phase.objects[key] == next(
+                obj for obj in preview if (obj["kind"], obj["metadata"]["name"]) == key
+            )
+            assert phase.deletes == [key]
+            assert phase.writes == [("Service", "praxis"), key]
+            assert attempts == ["create", "create"]
+    elif outcome == "differs":
+        gateway.run(**vars(phase.args))
+        preview = main.render_stack(**vars(phase.args))
+        assert phase.objects[key] == next(
+            obj for obj in preview if (obj["kind"], obj["metadata"]["name"]) == key
+        )
+        assert phase.deletes == [key]
+        assert attempts == ["create", "create"]
     else:
         error = RuntimeError if outcome == "disappeared" else ValueError
         with pytest.raises(error, match=outcome):
             gateway.run(**vars(phase.args))
         assert phase.writes == ([] if kind == "Service" else [("Service", "praxis")])
-    assert attempts == ["create"]
+        assert attempts == ["create"]
 
 
 def test_concurrent_service_rechecks_serving_certificate(phase, monkeypatch):
@@ -616,23 +705,41 @@ def test_dependency_tasks_create_once_and_keep_credentials_out_of_artifacts(
                 assert base64.b64decode(encoded) not in artifacts
 
 
-def test_retained_policy_accepts_old_layout_but_rejects_policy_drift(phase):
-    provision(**vars(phase.args))
-    data = phase.objects["ConfigMap", "praxis-file-policy"]["data"]
-    key = "api-key-policy.yaml"
-    original = yaml.safe_load(data[key])
+def test_retained_policy_accepts_old_layout_but_rewrites_policy_drift(phase):
+    settings = vars(phase.args)
+    key = ("ConfigMap", "praxis-file-policy")
+    entry = "api-key-policy.yaml"
+    provision(**settings)
+    data = phase.objects[key]["data"]
+    original = yaml.safe_load(data[entry])
     legacy = yaml.safe_dump(original, sort_keys=False, default_flow_style=None)
-    assert legacy != data[key]
-    data[key] = legacy
+    assert legacy != data[entry]
+    data[entry] = legacy
     phase.writes.clear()
-    provision(**vars(phase.args))
-    assert not phase.writes and data[key] == legacy
-    for invalid in (
+    phase.deletes.clear()
+    provision(**settings)
+    assert (
+        phase.writes == [("Deployment", "praxis")] and phase.objects[key]["data"][entry] == legacy
+    )
+    assert phase.deletes == [("Deployment", "praxis")]
+
+    phase.objects[key]["data"][entry] = "broken: ["
+    phase.writes.clear()
+    with pytest.raises(ValueError, match="policy"):
+        provision(**settings)
+    assert not phase.writes
+
+    for drifted_policy in (
         legacy.replace("Authorization", "X-Other"),
-        "broken: [",
         legacy + "global: {}\n",
     ):
-        data[key] = invalid
-        with pytest.raises(ValueError, match="policy"):
-            provision(**vars(phase.args))
-        assert not phase.writes
+        phase.objects[key]["data"][entry] = drifted_policy
+        phase.writes.clear()
+        phase.deletes.clear()
+        provision(**settings)
+        assert phase.deletes == [key, ("Deployment", "praxis")]
+        assert phase.writes == [key, ("Deployment", "praxis")]
+        preview = main.render_stack(**settings)
+        assert phase.objects[key] == next(
+            obj for obj in preview if obj["metadata"]["name"] == key[1]
+        )

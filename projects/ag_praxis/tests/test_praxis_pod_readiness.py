@@ -13,7 +13,7 @@ import yaml
 from projects.ag_praxis.toolbox.praxis_standalone.multiturn_praxis.settings import OWNER
 from projects.ag_praxis.toolbox.praxis_standalone.prepare_praxis import main as gateway
 from projects.ag_praxis.toolbox.praxis_standalone.prepare_praxis import pod_readiness as readiness
-from projects.cluster.toolbox import workloads as diagnostics
+from projects.cluster.toolbox.deploy_postgres import workloads as diagnostics
 from projects.core.dsl.runtime import TaskExecutionError
 from projects.core.library import env
 
@@ -269,7 +269,7 @@ def test_capture_skips_unowned_resources_and_ignores_invalid_json(tmp_path, monk
     assert not list(tmp_path.rglob("*"))
 
 
-def test_prepare_toolbox_creates_gateway_once_and_waits_in_order(inputs, tmp_path):
+def test_prepare_toolbox_recreates_the_gateway_each_run_and_waits_in_order(inputs, tmp_path):
     import os
     import subprocess
     import sys
@@ -317,6 +317,9 @@ def test_prepare_toolbox_creates_gateway_once_and_waits_in_order(inputs, tmp_pat
         "    kind = obj['kind']\n"
         "    with (root / (kind + '-' + obj['metadata']['name'])).open('x') as f: json.dump(obj, f)\n"
         "    record('create ' + kind)\n"
+        "elif args[0] == 'delete':\n"
+        "    (root / (args[1] + '-' + args[2])).unlink()\n"
+        "    record('delete ' + args[1])\n"
         "else: sys.exit(2)\n"
     )
     script.chmod(0o700)
@@ -357,16 +360,23 @@ def test_prepare_toolbox_creates_gateway_once_and_waits_in_order(inputs, tmp_pat
                 f"pod-{name}-pod",
             ):
                 assert (directory / f"{stem}.yaml").is_file()
-                assert "Started" in (directory / f"{stem}.txt").read_text()
+                # Descriptions and logs are stored verbatim.
+                description = (directory / f"{stem}.txt").read_text()
+                assert "Started" in description and "CUSTOM: do-not-publish" in description
+            deployment = yaml.safe_load((directory / f"deployment-{name}.yaml").read_text())
+            assert deployment["metadata"]["annotations"] == {"private": "do-not-publish"}
             pod = yaml.safe_load((directory / f"pod-{name}-pod.yaml").read_text())
             assert pod["spec"]["nodeName"] == "worker-1"
+            assert pod["spec"]["containers"][0]["env"] == [
+                {"name": "LITERAL", "value": "do-not-publish"}
+            ]
             assert pod["status"]["containerStatuses"][0]["imageID"].endswith("a" * 64)
-            assert "started" in (directory / f"{name}-pod.log").read_text()
+            log = (directory / f"{name}-pod.log").read_text()
+            assert "Authorization: Bearer do-not-publish" in log
+            assert "https://host/path?sig=do-not-publish" in log
             assert not list(directory.glob("*foreign*"))
-    for path in (tmp_path / "artifacts").rglob("*"):
-        if path.is_file():
-            assert b"do-not-publish" not in path.read_bytes()
     assert (tmp_path / "calls").read_text().splitlines() == [
+        # First run: nothing exists yet, both gateway resources are created.
         "probe custom-sim",
         "probe custom-sim",
         "create Service",
@@ -375,8 +385,11 @@ def test_prepare_toolbox_creates_gateway_once_and_waits_in_order(inputs, tmp_pat
         "probe praxis",
         "probe praxis",
         "probe custom-sim",
+        # Second run: the Service is kept, the gateway Deployment is recreated.
         "probe custom-sim",
         "probe custom-sim",
+        "delete Deployment",
+        "create Deployment",
         "probe praxis",
         "probe praxis",
         "probe praxis",

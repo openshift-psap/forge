@@ -15,7 +15,7 @@ def test_prepare_reuse_stops_on_failed_service_lookup(tmp_path):
     meta = tmp_path / "run/000__ci_metadata"
     meta.mkdir(parents=True)
     (meta / "variable_overrides.yaml").write_text(
-        "multiturn.stack.praxis.image: example.org/praxis:test\n"
+        "multiturn.stack.praxis.image: example.org/praxis:test\nmultiturn.lifecycle: reuse\n"
     )
     calls = tmp_path / "calls"
     result = subprocess.run(
@@ -94,9 +94,10 @@ def test_render_uses_registry_port_literal_tag_and_packaged_templates(tmp_path):
             assert spec["storageClassName"] == storage_class
             assert spec["resources"]["requests"]["storage"] == size
         pg_spec = resources["Deployment", "postgres"]["spec"]["template"]["spec"]
-        assert pg_spec["containers"][0]["image"].startswith(
-            "quay.io/sclorg/postgresql-18-c10s@sha256:"
+        defaults = yaml.safe_load(
+            (root / "projects/ag_praxis/orchestration/config.d/multiturn.yaml").read_text()
         )
+        assert pg_spec["containers"][0]["image"] == defaults["stack"]["postgres"]["image"]
         assert pg_spec["initContainers"][0]["image"] == pg_spec["containers"][0]["image"]
         ca_name = "custom-service-ca"
         assert ("ConfigMap", ca_name) in resources

@@ -268,6 +268,7 @@ def test_cli_prepare_cleanup_prepare_retains_fixture_and_keeps_credentials_out_o
                 "platform.sim.image": run.inputs["stack"]["simulator"]["image"],
                 "multiturn.namespace": run.inputs["namespace"],
                 "multiturn.connection.ca_configmap": run.inputs["connection"]["ca_configmap"],
+                "multiturn.lifecycle": "reuse",
             }
         )
     )
