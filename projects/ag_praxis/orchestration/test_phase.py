@@ -439,6 +439,32 @@ def _make_api_key_refresher(namespace, maas_gateway_url, curl_connect_to, subscr
     return _refresh
 
 
+def _export_praxis_client_token():
+    """Write the standalone Praxis client token to a local file, return its path."""
+    import base64
+    import os
+    import tempfile
+
+    from projects.core.dsl.utils.k8s import oc_get_json
+
+    namespace = config.project.get_config("multiturn.namespace")
+    client_secret = config.project.get_config("multiturn.connection")["client_secret"]
+
+    client = oc_get_json("secret", name=client_secret, namespace=namespace, handled_secretly=True)
+    encoded = client.get("data", {}).get("token")
+    if not encoded:
+        raise ValueError(f"Secret/{client_secret} in {namespace} must contain a 'token' entry")
+
+    token = base64.b64decode(encoded, validate=True)
+
+    fd, path = tempfile.mkstemp(prefix="praxis-client-token-", suffix=".key")
+    os.write(fd, token)
+    os.close(fd)
+    logger.info("Praxis client token written to %s (%d bytes)", path, len(token))
+
+    return path
+
+
 def _toggle_praxis_for_endpoint(ep_name, maas_cfg):
     """Toggle praxis activation based on the endpoint name.
 
@@ -646,6 +672,9 @@ def _test_endpoint(
             refresh_api_key = _make_api_key_refresher(
                 test_namespace, maas_gateway_url, maas_curl_connect_to, subscription_name
             )
+
+        if ep_name == "praxis-standalone":
+            api_key_path = _export_praxis_client_token()
 
         _smoke_test(
             test_namespace,

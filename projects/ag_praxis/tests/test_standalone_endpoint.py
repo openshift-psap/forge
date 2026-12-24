@@ -11,6 +11,10 @@ def project_stub(values):
     return SimpleNamespace(get_config=lambda key, default=None: values.get(key, default))
 
 
+def fail_if_called(*args, **kwargs):
+    raise AssertionError(f"must not be called for the standalone endpoint: {args} {kwargs}")
+
+
 @pytest.fixture
 def multiturn_config(monkeypatch):
     from projects.core.library import config
@@ -89,3 +93,99 @@ def test_served_model_name_follows_the_selected_endpoint(multiturn_config, monke
     monkeypatch.setattr(config, "project", project_stub(multiturn_config))
 
     assert test_phase._served_model_name() == "simulated-model"
+
+
+def test_export_praxis_client_token_writes_decoded_token(multiturn_config, monkeypatch) -> None:
+    import base64
+    from pathlib import Path
+
+    from projects.core.dsl.utils import k8s
+    from projects.core.library import config
+
+    multiturn_config["multiturn.connection"] = {
+        "model": "simulated-model",
+        "client_secret": "praxis-file-client",
+    }
+    monkeypatch.setattr(config, "project", project_stub(multiturn_config))
+    monkeypatch.setattr(
+        k8s,
+        "oc_get_json",
+        lambda *cmd, **kwargs: {"data": {"token": base64.b64encode(b"the-token").decode()}},
+    )
+
+    from projects.ag_praxis.orchestration import test_phase
+
+    path = test_phase._export_praxis_client_token()
+
+    token_file = Path(path)
+    try:
+        assert token_file.read_bytes() == b"the-token"
+    finally:
+        token_file.unlink(missing_ok=True)
+
+
+def test_export_praxis_client_token_requires_the_token_entry(multiturn_config, monkeypatch) -> None:
+    from projects.core.dsl.utils import k8s
+    from projects.core.library import config
+
+    multiturn_config["multiturn.connection"] = {
+        "model": "simulated-model",
+        "client_secret": "praxis-file-client",
+    }
+    monkeypatch.setattr(config, "project", project_stub(multiturn_config))
+    monkeypatch.setattr(k8s, "oc_get_json", lambda *cmd, **kwargs: {"data": {}})
+
+    from projects.ag_praxis.orchestration import test_phase
+
+    with pytest.raises(ValueError, match="must contain a 'token' entry"):
+        test_phase._export_praxis_client_token()
+
+
+def test_standalone_endpoint_never_requests_the_maas_token(monkeypatch) -> None:
+
+    from projects.ag_praxis.orchestration import test_phase
+    from projects.core.library import config
+
+    monkeypatch.setattr(
+        config,
+        "project",
+        project_stub(
+            {
+                "test.payload": "default",
+                "test.sweep": "smoke",
+                "test.skip_finalizers": True,
+                "test.reuse_deployment": False,
+            }
+        ),
+    )
+    monkeypatch.setattr(test_phase, "_resolve_maas_gateway_url", fail_if_called)
+    monkeypatch.setattr(test_phase, "_create_maas_api_key", fail_if_called)
+    monkeypatch.setattr(test_phase, "_prepare_endpoint_state", lambda *args: None)
+    monkeypatch.setattr(test_phase, "create_test_metadata", lambda *args, **kwargs: None)
+    monkeypatch.setattr(test_phase, "update_test_labels_with_timing", lambda *args, **kwargs: "now")
+    monkeypatch.setattr(test_phase, "update_test_labels_with_status", lambda *args, **kwargs: None)
+
+    token_path = "/tmp/praxis-client-token-test.key"
+    monkeypatch.setattr(test_phase, "_export_praxis_client_token", lambda: token_path)
+
+    smoke_kwargs = {}
+    monkeypatch.setattr(
+        test_phase,
+        "_smoke_test",
+        lambda *args, **kwargs: smoke_kwargs.update(kwargs),
+    )
+
+    completed = []
+    test_phase._test_endpoint(
+        "praxis-standalone",
+        "https://praxis.praxis-multi-turn.svc:8080",
+        None,
+        "forge-praxis",
+        {},
+        "simulated-model",
+        False,
+        completed,
+    )
+
+    assert smoke_kwargs["api_key_file_path"] == token_path
+    assert completed == []  # run_benchmark=False returns before recording the endpoint
