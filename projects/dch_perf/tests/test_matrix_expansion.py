@@ -88,3 +88,19 @@ def test_verdict_zero_baseline_handled() -> None:
     # Zero baseline should not raise ZeroDivisionError
     assert verdict(0, 0, 0.2) == "OK"
     assert verdict(0, 5, 0.2) == "OK"
+
+
+def test_hosted_preview_matches_harness() -> None:
+    from projects.dch_perf.toolbox.loadgen.config import build_plan, effective_matrix_config
+    from projects.dch_perf.toolbox.loadgen.preview import preview
+
+    for preset in ("quick", "full", "nightly", "regression", "regression-quick", "five-point"):
+        plan = build_plan(effective_matrix_config({}, [preset]))
+        assert preview(preset)["expansion"] == {
+            "cells": [cell.id for cell in plan.cells],
+            "arms": [arm.label for arm in plan.arms],
+            "rungs": list(plan.rungs),
+            "repeats": plan.repeats,
+            "runs": plan.run_count(),
+            "estimated_hours": round(plan.estimated_seconds() / 3600, 2),
+        }, preset

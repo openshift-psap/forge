@@ -15,8 +15,7 @@ on:
         required: false
   pull_request:
     paths:
-      - "forge/**"
-      - "forge/projects/dch_perf/**"
+      - "projects/dch_perf/**"
       - ".github/workflows/forge-nightly.yaml"
 
 permissions:
@@ -31,42 +30,39 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2 pinned to SHA
         with:
           persist-credentials: false
-      - uses: actions/setup-python@a26af69ea43b2ff957234a412e7cc35b772aa9cf5 # v5 pinned to SHA
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5 pinned to SHA
         with:
           python-version: "3.11"
-      - name: Install harness (for matrix expansion)
-        run: |
-          if [ -d dch-perf-lab/src ]; then pip install -e dch-perf-lab/; else echo "dch-perf-lab not present — skipping harness install (matrix uses local config)"; fi
-      - name: Lint Forge
-        run: |
-          pip install ruff mypy
-          ruff check forge/projects/dch_perf --line-length 100 || true
-          mypy forge/projects/dch_perf/library --ignore-missing-imports || true
-
+      - name: Install matrix preview dependency
+        run: python -m pip install 'PyYAML>=6.0'
       - name: Expand matrix (dry-run)
         env:
           FORGE_PRESET: ${{ inputs.preset || 'quick' }}
         run: |
           # allowlist presets to prevent shell injection
           case "$FORGE_PRESET" in quick|full|nightly|regression|regression-quick|five-point) ;; *) echo "invalid preset: $FORGE_PRESET" >&2; exit 1;; esac
-          python -m forge.projects.dch_perf.toolbox.loadgen.main \
-            --presets "$FORGE_PRESET" --json > /tmp/matrix.json
-          cat /tmp/matrix.json | python -m json.tool
-          echo "runs=$(jq .expansion.runs /tmp/matrix.json)" >> $GITHUB_OUTPUT
-        id: expand
+          python -m projects.dch_perf.toolbox.loadgen.preview "$FORGE_PRESET" > "$RUNNER_TEMP/matrix.json"
+          cat "$RUNNER_TEMP/matrix.json"
       - name: Upload matrix artifact
-        uses: actions/upload-artifact@834a144ee995460f15e1b6467896a27522c6ae3b9 # v4 pinned
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 pinned
         with:
           name: forge-matrix
-          path: /tmp/matrix.json
+          path: ${{ runner.temp }}/matrix.json
 
   # Full campaign — requires self-hosted runner with KUBECONFIG (Prow/Fournos)
   # On Hosted runners this job is skipped (no cluster).
   campaign:
     needs: matrix
-    if: github.event_name == 'schedule' || inputs.dry_run == 'false'
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == 'false')
     runs-on: [self-hosted, perf-cluster]   # label your runner accordingly
     environment: perf
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      # The DCH toolboxes resolve external assets relative to the parent of Forge.
+      DCH_ROOT: ${{ github.workspace }}/..
+      DCH_BASELINE: ${{ vars.DCH_BASELINE }}
+      DCH_TARGET_CONTEXT: ${{ vars.DCH_TARGET_CONTEXT }}
+      DCH_TARGET_API_SERVER: ${{ vars.DCH_TARGET_API_SERVER }}
     permissions:
       contents: read
       actions: read
@@ -74,29 +70,39 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2 pinned to SHA
         with:
           persist-credentials: false
-      - uses: actions/setup-python@a26af69ea43b2ff957234a412e7cc35b772aa9cf5 # v5 pinned
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5 pinned
         with:
           python-version: "3.11"
-      - name: Audit dependencies
-        run: pip-audit --disable-pip --desc --local --requirement forge/requirements.txt || true
-
-      - name: Install Forge harness
+      - name: Check self-hosted DCH assets and target
         run: |
-          if [ -d dch-perf-lab/src ]; then pip install -e dch-perf-lab/; else echo "dch-perf-lab not present — continuing without harness"; fi
-          pip install -r forge/requirements.txt
+          test -f "$DCH_ROOT/dch-perf-lab/deploy/Containerfile"
+          test -d "$DCH_ROOT/sdk/python"
+          test -d "$DCH_ROOT/hack"
+          test -f "$DCH_BASELINE"
+          test -n "$DCH_TARGET_CONTEXT"
+          test -n "$DCH_TARGET_API_SERVER"
+
+      - name: Install Forge and DCH harness
+        run: python -m pip install -e . -e "$DCH_ROOT/dch-perf-lab" pip-audit
+
+      - name: Audit dependencies
+        continue-on-error: true
+        run: python -m pip_audit --desc --local
 
       - name: Build loadgen image
         run: |
           # Pin base in Containerfile via digest; tag with SHA + latest (both pushed)
-          podman build -f dch-perf-lab/deploy/Containerfile \
+          podman build -f "$DCH_ROOT/dch-perf-lab/deploy/Containerfile" \
             --build-arg DCH_SDK_SPEC="data-connect-hub" \
-            -t quay.io/opendatahub/dch-load:${{ github.sha }} .
+            -t quay.io/opendatahub/dch-load:${{ github.sha }} "$DCH_ROOT"
           podman push quay.io/opendatahub/dch-load:${{ github.sha }}
           podman tag quay.io/opendatahub/dch-load:${{ github.sha }} quay.io/opendatahub/dch-load:latest
           podman push quay.io/opendatahub/dch-load:latest || echo "push latest failed (non-blocking)"
 
       - name: Forge prepare + test
+        id: campaign_run
         env:
+          DCH_TARGET_KUBECONFIG: ${{ secrets.KUBECONFIG }}
           KUBECONFIG: ${{ secrets.KUBECONFIG }}
           DCH_TOKEN: ${{ secrets.DCH_TOKEN }}
           DCH_FORGE_SETTINGS: ${{ secrets.DCH_FORGE_SETTINGS }}
@@ -104,33 +110,36 @@ jobs:
         run: |
           set -e
           case "$FORGE_PRESET" in quick|full|nightly|regression|regression-quick|five-point) ;; *) echo "invalid preset: $FORGE_PRESET" >&2; exit 1;; esac
-          echo "::add-mask::${{ secrets.DCH_TOKEN }}"
-          python forge/projects/dch_perf/orchestration/ci.py --presets "$FORGE_PRESET" prepare
-          python forge/projects/dch_perf/orchestration/ci.py --presets "$FORGE_PRESET" test
-          python -m forge.projects.dch_perf.toolbox.analyze.main \
+          python -c 'from projects.dch_perf.orchestration.target import cluster_target; cluster_target({})'
+          python projects/dch_perf/orchestration/ci.py --presets "$FORGE_PRESET" prepare
+          echo "started=true" >> "$GITHUB_OUTPUT"
+          python projects/dch_perf/orchestration/ci.py --presets "$FORGE_PRESET" test
+          python -m projects.dch_perf.toolbox.analyze.main \
             --results-dir forge-artifacts/runs --artifact-dir forge-artifacts || true
           # strict regression gate — fail if no data or regressions
-          python -m forge.projects.dch_perf.toolbox.analyze.regression \
-            --results forge-artifacts/runs --out forge-artifacts/reports/regression.json --strict
+          python -m projects.dch_perf.toolbox.analyze.regression \
+            --baseline "$DCH_BASELINE" --results forge-artifacts/runs --out forge-artifacts/reports/regression.json --strict
+
+      - name: Compare vs legacy baseline
+        if: always() && steps.campaign_run.outputs.started == 'true'
+        continue-on-error: true
+        run: |
+          python -m projects.dch_perf.toolbox.analyze.compare_report \
+            --baseline "$DCH_BASELINE" --results forge-artifacts/runs \
+            --out forge-artifacts/reports/parity-report.md
 
       - name: Upload artifacts
         if: always()
-        uses: actions/upload-artifact@834a144ee995460f15e1b6467896a27522c6ae3b9 # v4 pinned
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4 pinned
         with:
           name: forge-artifacts
           path: forge-artifacts/
           retention-days: 30
 
-      - name: Compare vs legacy baseline
-        if: always()
+      - name: Prune campaign loadgen pods and jobs
+        if: always() && steps.campaign_run.outputs.started == 'true'
+        env:
+          KUBECONFIG: ${{ secrets.KUBECONFIG }}
         run: |
-          if [ -f forge/docs/legacy-baseline.csv ]; then
-            python -m forge.projects.dch_perf.toolbox.analyze.compare_report \
-              --results forge-artifacts/runs \
-              --out forge-artifacts/reports/parity-report.md || true
-            cat forge-artifacts/reports/parity-report.md || true
-          fi
-
-      - name: Cleanup (always)
-        if: always()
-        run: python forge/projects/dch_perf/orchestration/ci.py pre_cleanup || true
+          python -m projects.dch_perf.toolbox.prune_loadgen.main \
+            --kubeconfig "$KUBECONFIG" --target-context "$DCH_TARGET_CONTEXT"
