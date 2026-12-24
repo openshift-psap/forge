@@ -84,7 +84,7 @@ def prepare() -> int:
                 expected_api_server=cluster.get("expected_api_server"),
                 namespace=ns,
             )
-            if ok is False or ok == 1:
+            if ok is False:
                 raise RuntimeError(f"ensure_namespace {ns} failed")
 
         from forge.projects.dch_perf.toolbox.apply_manifest.main import run as apply_manifest
@@ -99,7 +99,7 @@ def prepare() -> int:
                 expected_api_server=cluster.get("expected_api_server"),
                 manifest=manifest,
             )
-            if ok is False or ok == 1:
+            if ok is False:
                 raise RuntimeError(f"apply_manifest {manifest} failed")
             dcs_ns = cfg.get("namespace", "opendatahub") if isinstance(cfg, dict) else "opendatahub"
         rc = wait_ready(
@@ -157,7 +157,7 @@ def _install_backends(cfg: dict, cluster: dict) -> None:
             tier=tier,
             namespace=ns,
         )
-        if rc is False or rc == 1:
+        if rc is False:
             raise RuntimeError(f"install_backend {backend} failed")
 
 
@@ -188,7 +188,7 @@ def _provision_fixtures(cfg: dict, cluster: dict) -> None:
         expected_api_server=cluster.get("expected_api_server"),
         endpoint=endpoint,
     )
-    if rc is False or rc == 1:
+    if rc is False:
         raise RuntimeError("provision_fixtures failed")
 
 
@@ -200,7 +200,7 @@ def _verify(cluster: dict) -> None:
         target_context=cluster.get("target_context"),
         expected_api_server=cluster.get("expected_api_server"),
     )
-    if rc is False or rc == 1:
+    if rc is False:
         raise RuntimeError("verify_dch failed")
 
 
@@ -225,6 +225,25 @@ def cleanup() -> int:
         except Exception as exc:
             logger.warning("prune_loadgen failed (ignored): %s", exc)
 
+        # delete all perf-* namespaces regardless of preset (full clean)
+        try:
+            import subprocess
+
+            base_oc = ["oc"]
+            if cluster.get("kubeconfig"):
+                base_oc += ["--kubeconfig", str(cluster["kubeconfig"])]
+            if cluster.get("target_context"):
+                base_oc += ["--context", str(cluster["target_context"])]
+            r = subprocess.run([*base_oc, "get", "ns", "-o", "name"], capture_output=True, text=True, timeout=15)
+            if r.returncode == 0:
+                for line in r.stdout.splitlines():
+                    ns = line.strip().removeprefix("namespace/")
+                    if ns.startswith("perf-"):
+                        delete_namespace(ns, cluster)
+        except Exception as exc:
+            logger.debug("list perf-ns failed: %s", exc)
+
+        # also delete any explicitly configured backends (covers custom namespace names)
         for backend, bcfg in cfg_backends(cfg).items():
             if not (bcfg or {}).get("enabled"):
                 continue
