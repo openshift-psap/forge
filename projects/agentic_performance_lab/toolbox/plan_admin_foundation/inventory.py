@@ -16,6 +16,7 @@ from .manifests import (
     label_installation,
     write_manifests,
 )
+from .workspace import RenderedWorkspace
 
 
 def _pod_template(document: Mapping[str, Any]) -> tuple[Mapping[str, Any] | None, int]:
@@ -175,19 +176,36 @@ def write_install_inventory(
     agent_sandbox_manifest: Path,
     gateway_chart: Path,
     gateway: RenderedGateway,
+    workspace_chart: Path,
+    workspace: RenderedWorkspace,
+    run_namespace_manifest: Path,
     documents: list[Manifest],
     apply_requested: bool,
+    gateway_client_config: dict[str, Any] | None = None,
+    runtime_workloads: dict[str, Any] | None = None,
+    runtime_managed_secrets: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
-    cluster_scoped, namespaced, secret_refs = _group_resources(documents, installation_id)
+    rendered_documents = [*documents, *workspace.documents]
+    cluster_scoped, namespaced, secret_refs = _group_resources(rendered_documents, installation_id)
     cluster_path = output_dir / "cluster-scoped.yaml"
     namespaced_path = output_dir / "namespaced.yaml"
+    gateway_client_config_path = output_dir / "gateway-client-config.json"
+    runtime_workloads_path = output_dir / "runtime-workloads.json"
     write_manifests(cluster_path, cluster_scoped)
     write_manifests(namespaced_path, namespaced)
+    _write_json(gateway_client_config_path, gateway_client_config)
+    _write_json(runtime_workloads_path, runtime_workloads)
     reviewed_files = {
         "cluster_scoped": cluster_path,
         "namespaced": namespaced_path,
         "gateway_values": gateway.values,
+        "gateway_operator_values": gateway.operator_values,
         "gateway_post_renderer": gateway.post_renderer,
+        "workspace_values": workspace.values,
+        "run_namespace": run_namespace_manifest,
+        "openshell_workspace_chart": workspace_chart,
+        "gateway_client_config": gateway_client_config_path,
+        "runtime_workloads": runtime_workloads_path,
     }
     files = {
         **reviewed_files,
@@ -213,6 +231,8 @@ def write_install_inventory(
             "agent_sandbox_manifest_sha256": _sha256(agent_sandbox_manifest),
             "gateway_chart_sha256": _sha256(gateway_chart),
             "patched_gateway_chart_sha256": chart_tree_sha256(gateway.chart),
+            "workspace_chart_version": "0.1.8",
+            "workspace_chart_sha256": _sha256(workspace_chart),
         },
         "files": {key: str(path) for key, path in files.items()},
         "sha256": {key: _sha256(path) for key, path in reviewed_files.items()},
@@ -222,8 +242,30 @@ def write_install_inventory(
         },
         "objects": objects,
         "secrets_created_by_helm": secret_refs,
+        "runtime_managed_secrets": runtime_managed_secrets or [],
         "pod_resource_inventory": _pod_resource_inventory(namespaced),
         "apply_requested": apply_requested,
+        "gateway_client_config": gateway_client_config,
+        "runtime_workloads": runtime_workloads,
     }
+    if gateway_client_config is not None and runtime_workloads is not None:
+        try:
+            backend = runtime_workloads["backend_sandbox"]
+            image = backend["image"]
+            resources = backend["resources"]
+            inventory["runtime_workload_inventory"] = {
+                "backend_sandbox": {
+                    "name": backend["name"],
+                    "namespace": gateway_client_config["run_namespace"],
+                    "image": image,
+                    "image_digest_pinned": bool(DIGEST_IMAGE.fullmatch(image)),
+                    "cpu": resources["cpu"],
+                    "memory": resources["memory"],
+                    "kubernetes_requests_match_limits": True,
+                    "resource_source": "OpenShell SandboxTemplate.resources.limits",
+                }
+            }
+        except (KeyError, TypeError) as exc:
+            raise InstallRenderError("runtime workload inventory is incomplete") from exc
     _write_json(output_dir / "install-inventory.json", inventory)
     return inventory

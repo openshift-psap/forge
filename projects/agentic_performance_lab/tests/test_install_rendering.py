@@ -12,6 +12,9 @@ from unittest.mock import patch
 import yaml
 
 from projects.agentic_performance_lab.toolbox.plan_admin_foundation import gateway
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.assets import (
+    OPENSHELL_WORKSPACE_CHART_ASSET,
+)
 from projects.agentic_performance_lab.toolbox.plan_admin_foundation.inventory import (
     write_install_inventory,
 )
@@ -21,6 +24,9 @@ from projects.agentic_performance_lab.toolbox.plan_admin_foundation.manifests im
     prefix_agent_sandbox_manifest,
 )
 from projects.agentic_performance_lab.toolbox.plan_admin_foundation.plan import _resource_names
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.workspace import (
+    RenderedWorkspace,
+)
 
 PLATFORM_IMAGES = {
     "agent_sandbox_controller": "registry.k8s.io/agent-sandbox/agent-sandbox-controller@sha256:"
@@ -193,21 +199,38 @@ def _render_install_inventory(
         output_dir=output_dir,
         installation_id=installation_id,
         namespace=namespace,
+        sandbox_namespace="aharush-tandem-lab01-run",
         workspace_size="2Gi",
         storage_class=storage_class,
         resources={
             "requests": {"cpu": "250m", "memory": "512Mi"},
             "limits": {"cpu": "2", "memory": "2Gi"},
         },
-        gateway_auth={"mode": "mtls"},
+        client_ca_secret_name="aharush-tandem-lab01-gateway-client-ca",
+        sandbox_client_tls_secret_name="aharush-tandem-lab01-sandbox-client-tls",
         platform_images=PLATFORM_IMAGES,
     )
+    workspace_chart = _create_asset(
+        output_dir / OPENSHELL_WORKSPACE_CHART_ASSET, "workspace chart fixture"
+    )
+    workspace_values = output_dir / "workspace-values.yaml"
+    workspace_values.write_text("reviewed", encoding="utf-8")
+    rendered_workspace = RenderedWorkspace(
+        chart=workspace_chart,
+        values=workspace_values,
+        documents=(),
+    )
+    run_namespace_path = output_dir / "run-namespace.yaml"
+    run_namespace_path.write_text("reviewed", encoding="utf-8")
     return write_install_inventory(
         output_dir=output_dir,
         installation_id=installation_id,
         agent_sandbox_manifest=manifest,
         gateway_chart=chart,
         gateway=rendered,
+        workspace_chart=workspace_chart,
+        workspace=rendered_workspace,
+        run_namespace_manifest=run_namespace_path,
         documents=[
             namespace_manifest(namespace, installation_id),
             *controller,
@@ -257,7 +280,7 @@ def test_install_inventory_separates_cluster_scope_and_namespaced_objects(tmp_pa
             manifest, gateway_chart, tmp_path / "review", apply_requested=True
         )
 
-    run.assert_called_once()
+    assert run.call_count == 1
     assert "apply_allowed" not in inventory
     assert len(
         {(obj["kind"], obj.get("namespace"), obj["name"]) for obj in inventory["objects"]}
@@ -284,7 +307,12 @@ def test_install_inventory_separates_cluster_scope_and_namespaced_objects(tmp_pa
     gateway_values = yaml.safe_load(
         (tmp_path / "review/values/gateway-values.yaml").read_text(encoding="utf-8")
     )
-    assert gateway_values["server"]["sandboxNamespace"] == "aharush-tandem-lab01-os"
+    assert gateway_values["server"]["sandboxNamespace"] == "aharush-tandem-lab01-run"
+    assert gateway_values["server"]["tls"]["enableMtls"] is False
+    assert gateway_values["server"]["tls"]["clientTlsSecretName"] == (
+        "aharush-tandem-lab01-sandbox-client-tls"
+    )
+    assert not gateway_values["gatewayConfig"]["openshell.gateway"]["mtls_auth"]["operator_enabled"]
     assert gateway_values["rbac"]["create"] is True
     assert gateway_values["rbac"]["clusterScoped"]["create"] is True
     resources = _resource_names(tmp_path / "review/namespaced.yaml")
@@ -298,6 +326,19 @@ def test_install_inventory_separates_cluster_scope_and_namespaced_objects(tmp_pa
         }
     ]
     assert Path(inventory["files"]["gateway_values"]).name == "gateway-values.yaml"
+    assert (
+        Path(inventory["files"]["gateway_operator_values"]).name == "gateway-operator-values.yaml"
+    )
+    operator_values = yaml.safe_load(
+        Path(inventory["files"]["gateway_operator_values"]).read_text(encoding="utf-8")
+    )
+    assert operator_values["server"]["tls"] == {
+        "enableMtls": True,
+        "clientCaSecretName": "aharush-tandem-lab01-gateway-client-ca",
+        "clientTlsSecretName": "aharush-tandem-lab01-sandbox-client-tls",
+    }
+    assert operator_values["gatewayConfig"]["openshell.gateway"]["mtls_auth"]["operator_enabled"]
+    assert operator_values["pkiInitJob"]["enabled"] is False
     sandbox_image = gateway_values["sandbox"]["image"]
     assert (
         f"{sandbox_image['repository']}@{sandbox_image['digest']}"
@@ -323,7 +364,7 @@ def test_admin_diff_does_not_create_workload_namespace(tmp_path: Path) -> None:
     with patch.object(gateway, "_run", return_value=gateway_output) as run:
         inventory = _render_install_inventory(manifest, gateway_chart, tmp_path / "review")
 
-    run.assert_called_once()
+    assert run.call_count == 1
     namespaced_docs = list(yaml.safe_load_all((tmp_path / "review/namespaced.yaml").read_text()))
     assert not any(
         item.get("metadata", {}).get("namespace") == "aharush-tandem-lab01-run"
@@ -363,7 +404,12 @@ def test_renderer_redacts_secret_payloads_and_records_secret_names(tmp_path: Pat
 
 def test_post_renderer_labels_resources_sets_namespace_and_budgets_certgen(tmp_path: Path) -> None:
     renderer = tmp_path / "post-renderer.py"
-    gateway.write_post_renderer(renderer, "aharush-tandem-lab01", "aharush-tandem-lab01-os")
+    gateway.write_post_renderer(
+        renderer,
+        "aharush-tandem-lab01",
+        "aharush-tandem-lab01-os",
+        "aharush-tandem-lab01-run",
+    )
     rendered = subprocess.run(
         [str(renderer)],
         input=textwrap.dedent(
@@ -413,7 +459,7 @@ def test_post_renderer_labels_resources_sets_namespace_and_budgets_certgen(tmp_p
     assert "namespace" not in role["metadata"]
     assert role["metadata"]["labels"][INSTALLATION_LABEL] == "aharush-tandem-lab01"
     assert sandbox_role["kind"] == "Role"
-    assert sandbox_role["metadata"]["namespace"] == "aharush-tandem-lab01-os"
+    assert sandbox_role["metadata"]["namespace"] == "aharush-tandem-lab01-run"
     assert sandbox_role["metadata"]["labels"][INSTALLATION_LABEL] == "aharush-tandem-lab01"
     assert sandbox_role["rules"] == [
         {
@@ -423,7 +469,7 @@ def test_post_renderer_labels_resources_sets_namespace_and_budgets_certgen(tmp_p
         }
     ]
     assert sandbox_binding["kind"] == "RoleBinding"
-    assert sandbox_binding["metadata"]["namespace"] == "aharush-tandem-lab01-os"
+    assert sandbox_binding["metadata"]["namespace"] == "aharush-tandem-lab01-run"
     assert sandbox_binding["subjects"] == [
         {
             "kind": "ServiceAccount",

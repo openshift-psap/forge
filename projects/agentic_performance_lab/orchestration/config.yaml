@@ -14,19 +14,22 @@ deployment:
   cluster_scoped_install_authorized: true
   apply: true
   allow_auto_apply: true
+  network_policy_enforcement_confirmed: false
 
 target:
   kubeconfig: null
   context: null
   expected_api_server: null
 
-gateway_auth:
-  mode: mtls
-  audience: openshell-cli
-
 sandbox:
+  backend_image: swebench/sweb.eval.x86_64.astropy_1776_astropy-13453@sha256:466329fbdcabb164b2fd24ae50a32f456366e53d29bee24899a604d0cab272d3
+  workspace_chart_sha256: d2a05f3d9f6498b95e8a25a5290ea19118f71fc194b68911f0485b48b435ae32
   workspace:
     size: 2Gi
+  backend:
+    resources:
+      cpu: "2"
+      memory: 4Gi
 
 images:
   platform:

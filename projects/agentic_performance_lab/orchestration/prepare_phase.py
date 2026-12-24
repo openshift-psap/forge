@@ -8,8 +8,23 @@ import re
 from pathlib import Path
 from typing import Any
 
+from projects.agentic_performance_lab.toolbox.configure_openshell_gateway_auth import (
+    main as configure_gateway_auth,
+)
+from projects.agentic_performance_lab.toolbox.create_openshell_backend_sandbox import (
+    main as create_backend_sandbox,
+)
 from projects.agentic_performance_lab.toolbox.create_openshell_gateway_namespace import (
     main as create_gateway_namespace,
+)
+from projects.agentic_performance_lab.toolbox.create_openshell_run_namespace import (
+    main as create_run_namespace,
+)
+from projects.agentic_performance_lab.toolbox.ensure_openshell_sandbox_gateway_ca import (
+    main as ensure_sandbox_gateway_ca,
+)
+from projects.agentic_performance_lab.toolbox.ensure_openshell_workspace import (
+    main as ensure_workspace,
 )
 from projects.agentic_performance_lab.toolbox.install_agent_sandbox_controller import (
     main as install_controller,
@@ -17,12 +32,21 @@ from projects.agentic_performance_lab.toolbox.install_agent_sandbox_controller i
 from projects.agentic_performance_lab.toolbox.install_openshell_gateway import (
     main as install_gateway,
 )
+from projects.agentic_performance_lab.toolbox.install_openshell_workspace import (
+    main as install_workspace,
+)
 from projects.agentic_performance_lab.toolbox.plan_admin_foundation import main as plan_foundation
 from projects.agentic_performance_lab.toolbox.plan_admin_foundation.validation import (
     validate_api_server,
 )
 from projects.agentic_performance_lab.toolbox.verify_admin_foundation import (
     main as verify_foundation,
+)
+from projects.agentic_performance_lab.toolbox.verify_openshell_backend_sandbox import (
+    main as verify_backend_sandbox,
+)
+from projects.agentic_performance_lab.toolbox.verify_openshell_gateway_auth import (
+    main as verify_gateway_auth,
 )
 from projects.core.library import config, env
 
@@ -38,7 +62,7 @@ def _write_json(path: Path, payload: dict[str, Any]) -> None:
 def _configuration() -> dict[str, Any]:
     return {
         key: config.project.get_config(key)
-        for key in ("deployment", "gateway_auth", "images", "resources", "sandbox")
+        for key in ("deployment", "images", "resources", "sandbox")
     }
 
 
@@ -70,12 +94,11 @@ def run(*, review_sha256: str | None = None) -> int:
             raise RuntimeError(
                 "Provide an explicit kubeconfig, context and API server before prepare."
             )
+        validate_api_server(target["expected_api_server"])
 
         kubeconfig = Path(target["kubeconfig"])
         if not kubeconfig.is_absolute():
             raise RuntimeError("target kubeconfig path must be absolute")
-        validate_api_server(target["expected_api_server"])
-
         configuration = _configuration()
         deployment = configuration.get("deployment")
         if not isinstance(deployment, dict):
@@ -86,7 +109,6 @@ def run(*, review_sha256: str | None = None) -> int:
             raise RuntimeError("deployment.apply must be a boolean")
         if type(allow_auto_apply) is not bool:
             raise RuntimeError("deployment.allow_auto_apply must be a boolean")
-
         cluster = {
             "kubeconfig": kubeconfig,
             "target_context": target["context"],
@@ -104,6 +126,7 @@ def run(*, review_sha256: str | None = None) -> int:
         expected_status = "INSTALLING" if apply_requested else "REVIEW_READY"
         if report.get("status") != expected_status:
             raise RuntimeError(f"Unexpected admin foundation plan status: {report.get('status')}")
+        _write_json(install_report_path, report)
 
         if apply_requested:
             installation_id = report["installation_id"]
@@ -129,6 +152,12 @@ def run(*, review_sha256: str | None = None) -> int:
                 namespace=namespaces["gateway"],
                 manifest=Path(files["foundation_namespaces"]),
             )
+            create_run_namespace.run(
+                **cluster,
+                **review,
+                namespace=namespaces["run"],
+                manifest=Path(files["run_namespace"]),
+            )
             install_gateway.run(
                 **cluster,
                 **review,
@@ -138,6 +167,15 @@ def run(*, review_sha256: str | None = None) -> int:
                 values=Path(files["gateway_values"]),
                 post_renderer=Path(files["gateway_post_renderer"]),
             )
+            configure_gateway_auth.run(
+                **cluster,
+                **review,
+                namespace=namespaces["gateway"],
+                release=release,
+                chart=Path(files["patched_gateway_chart"]),
+                values=Path(files["gateway_operator_values"]),
+                post_renderer=Path(files["gateway_post_renderer"]),
+            )
             verification = verify_foundation.run(
                 **cluster,
                 installation_id=installation_id,
@@ -145,8 +183,46 @@ def run(*, review_sha256: str | None = None) -> int:
                 controller_name=controller_name,
                 gateway_namespace=namespaces["gateway"],
                 gateway_name=f"{release}-openshell",
+                client_tls_secret_name=report["gateway_client_config"][
+                    "sandbox_client_tls_secret"
+                ],
             )
-            report = {**report, "status": "READY_ADMIN_FOUNDATION", "readiness": verification}
+            runtime_workloads_path = Path(files["runtime_workloads"])
+            gateway_client_config_path = Path(files["gateway_client_config"])
+            gateway_access = {
+                "kubeconfig": kubeconfig,
+                "target_context": target["context"],
+                "expected_api_server": target["expected_api_server"],
+                "gateway_client_config": gateway_client_config_path,
+                "runtime_workloads": runtime_workloads_path,
+                "install_report": install_report_path,
+                "review_sha256": report["review_sha256"],
+            }
+            authentication = verify_gateway_auth.run(**gateway_access)
+            install_workspace.run(
+                **cluster,
+                **review,
+                namespace=namespaces["run"],
+                release=report["workspace_release"],
+                chart=Path(files["openshell_workspace_chart"]),
+                values=Path(files["workspace_values"]),
+            )
+            ensure_workspace.run(**gateway_access)
+            sandbox_gateway_ca = ensure_sandbox_gateway_ca.run(**gateway_access)
+            create_backend_sandbox.run(**gateway_access)
+            backend_readiness = verify_backend_sandbox.run(**gateway_access)
+            report = {
+                **report,
+                "status": "READY_BACKEND_SANDBOX",
+                "readiness": {
+                    **verification,
+                    "gateway_authentication": authentication,
+                    "sandbox_gateway_ca": sandbox_gateway_ca,
+                    "run_namespace": namespaces["run"],
+                    "workspace_release": report["workspace_release"],
+                    "backend_sandbox": backend_readiness,
+                },
+            }
         _write_json(install_report_path, report)
 
         readiness: dict[str, Any] = {
@@ -160,8 +236,8 @@ def run(*, review_sha256: str | None = None) -> int:
         if apply_requested:
             readiness["readiness"] = report["readiness"]
             readiness["next_action"] = (
-                "Configure Gateway authentication, create workload namespaces, and move "
-                "the Gateway Sandbox scope and RBAC in the next phase."
+                "Add the agent replicas, remaining backend sandboxes, simulator, idle driver, "
+                "telemetry and their per-workload access policies."
             )
         else:
             readiness["next_action"] = (

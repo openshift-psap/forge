@@ -31,7 +31,6 @@ def _configuration() -> dict[str, Any]:
             "apply": True,
             "allow_auto_apply": True,
         },
-        "gateway_auth": {"mode": "mtls"},
         "images": {"platform": {}},
         "resources": {"gateway": {}, "agent_sandbox_controller": {}},
         "sandbox": {"workspace": {"size": "2Gi"}},
@@ -64,7 +63,13 @@ def test_prepare_applies_only_admin_foundation_and_writes_readiness(
             "foundation_namespaces",
             "patched_gateway_chart",
             "gateway_values",
+            "gateway_operator_values",
             "gateway_post_renderer",
+            "openshell_workspace_chart",
+            "workspace_values",
+            "run_namespace",
+            "gateway_client_config",
+            "runtime_workloads",
         )
     }
     report = {
@@ -74,6 +79,11 @@ def test_prepare_applies_only_admin_foundation_and_writes_readiness(
         "infrastructure_namespaces": {
             "controller": controller_namespace,
             "gateway": gateway_namespace,
+            "run": f"{installation_id}-run",
+        },
+        "workspace_release": f"{installation_id}-workspace",
+        "gateway_client_config": {
+            "sandbox_client_tls_secret": f"{installation_id}-sandbox-client-tls",
         },
         "diff_files": files,
         "source": {"git_commit": "a" * 40, "working_tree_clean": True},
@@ -103,22 +113,110 @@ def test_prepare_applies_only_admin_foundation_and_writes_readiness(
             prepare_phase.install_gateway, "run", side_effect=lambda **_: steps.append("gateway")
         ) as gateway,
         patch.object(
+            prepare_phase.configure_gateway_auth,
+            "run",
+            side_effect=lambda **_: steps.append("gateway-auth-setup"),
+        ) as gateway_auth,
+        patch.object(
             prepare_phase.verify_foundation,
             "run",
             side_effect=lambda **_: steps.append("verify") or verified,
         ) as verify,
+        patch.object(
+            prepare_phase.verify_gateway_auth,
+            "run",
+            side_effect=lambda **_: steps.append("gateway-auth") or {"status": "AUTHENTICATED"},
+        ) as verify_gateway_auth,
+        patch.object(
+            prepare_phase.create_run_namespace,
+            "run",
+            side_effect=lambda **_: steps.append("run-namespace"),
+        ) as run_namespace,
+        patch.object(
+            prepare_phase.install_workspace,
+            "run",
+            side_effect=lambda **_: steps.append("workspace"),
+        ) as install_workspace,
+        patch.object(
+            prepare_phase.ensure_workspace,
+            "run",
+            side_effect=lambda **_: steps.append("ensure-workspace"),
+        ) as ensure_workspace,
+        patch.object(
+            prepare_phase.ensure_sandbox_gateway_ca,
+            "run",
+            side_effect=lambda **_: steps.append("sandbox-gateway-ca")
+            or {"status": "SANDBOX_GATEWAY_CA_READY"},
+        ) as ensure_sandbox_gateway_ca,
+        patch.object(
+            prepare_phase.create_backend_sandbox,
+            "run",
+            side_effect=lambda **_: steps.append("backend-sandbox"),
+        ) as create_backend,
+        patch.object(
+            prepare_phase.verify_backend_sandbox,
+            "run",
+            side_effect=lambda **_: steps.append("verify-backend") or {"phase": "READY"},
+        ) as verify_backend,
     ):
         assert prepare_phase.run(review_sha256=review_sha256) == 0
 
-    assert steps == ["plan", "controller", "namespace", "gateway", "verify"]
-    for command in (plan, controller, namespace, gateway, verify):
+    assert steps == [
+        "plan",
+        "controller",
+        "namespace",
+        "run-namespace",
+        "gateway",
+        "gateway-auth-setup",
+        "verify",
+        "gateway-auth",
+        "workspace",
+        "ensure-workspace",
+        "sandbox-gateway-ca",
+        "backend-sandbox",
+        "verify-backend",
+    ]
+    for command in (
+        plan,
+        controller,
+        namespace,
+        gateway,
+        gateway_auth,
+        verify,
+        verify_gateway_auth,
+        run_namespace,
+        install_workspace,
+        ensure_workspace,
+        ensure_sandbox_gateway_ca,
+        create_backend,
+        verify_backend,
+    ):
         arguments = command.call_args.kwargs
         assert arguments["kubeconfig"] == Path(target["kubeconfig"])
         assert arguments["target_context"] == target["context"]
         assert arguments["expected_api_server"] == target["expected_api_server"]
-    for command in (controller, namespace, gateway):
+    for command in (
+        controller,
+        namespace,
+        gateway,
+        gateway_auth,
+        run_namespace,
+        install_workspace,
+    ):
         assert command.call_args.kwargs["review_sha256"] == report["review_sha256"]
         assert command.call_args.kwargs["review_report"] == (
+            tmp_path / "admin-foundation/admin-foundation-readiness.json"
+        )
+    for command in (
+        verify_gateway_auth,
+        ensure_workspace,
+        ensure_sandbox_gateway_ca,
+        create_backend,
+        verify_backend,
+    ):
+        arguments = command.call_args.kwargs
+        assert arguments["review_sha256"] == report["review_sha256"]
+        assert arguments["install_report"] == (
             tmp_path / "admin-foundation/admin-foundation-readiness.json"
         )
     assert plan.call_args.kwargs["apply"] is True
@@ -128,13 +226,24 @@ def test_prepare_applies_only_admin_foundation_and_writes_readiness(
     assert controller.call_args.kwargs["controller_name"] == controller_name
     assert namespace.call_args.kwargs["namespace"] == gateway_namespace
     assert gateway.call_args.kwargs["chart"] == Path(files["patched_gateway_chart"])
+    assert gateway_auth.call_args.kwargs["values"] == Path(files["gateway_operator_values"])
     assert verify.call_args.kwargs["gateway_namespace"] == gateway_namespace
+    assert verify.call_args.kwargs["client_tls_secret_name"] == (
+        f"{installation_id}-sandbox-client-tls"
+    )
+    assert verify_gateway_auth.call_args.kwargs["gateway_client_config"] == Path(
+        files["gateway_client_config"]
+    )
 
     readiness = json.loads((tmp_path / "readiness.json").read_text(encoding="utf-8"))
-    assert readiness["status"] == "READY_ADMIN_FOUNDATION"
-    assert readiness["readiness"] == verified
+    assert readiness["status"] == "READY_BACKEND_SANDBOX"
+    assert readiness["readiness"]["controller"] == verified["controller"]
+    assert readiness["readiness"]["gateway_authentication"]["status"] == "AUTHENTICATED"
+    assert readiness["readiness"]["sandbox_gateway_ca"]["status"] == (
+        "SANDBOX_GATEWAY_CA_READY"
+    )
+    assert readiness["readiness"]["backend_sandbox"]["phase"] == "READY"
     assert readiness["source"] == report["source"]
-    assert "authentication" in readiness["next_action"]
 
 
 def test_prepare_uses_yaml_to_render_without_applying(
@@ -162,13 +271,14 @@ def test_prepare_uses_yaml_to_render_without_applying(
         patch.object(prepare_phase.install_controller, "run") as controller,
         patch.object(prepare_phase.create_gateway_namespace, "run") as namespace,
         patch.object(prepare_phase.install_gateway, "run") as gateway,
+        patch.object(prepare_phase.configure_gateway_auth, "run") as gateway_auth,
         patch.object(prepare_phase.verify_foundation, "run") as verify,
     ):
         assert prepare_phase.run() == 0
 
     assert plan.call_args.kwargs["apply"] is False
     assert plan.call_args.kwargs["allow_auto_apply"] is True
-    for command in (controller, namespace, gateway, verify):
+    for command in (controller, namespace, gateway, gateway_auth, verify):
         command.assert_not_called()
     readiness = json.loads((tmp_path / "readiness.json").read_text(encoding="utf-8"))
     assert readiness["status"] == "REVIEW_READY"

@@ -79,12 +79,15 @@ def verify_review(args: SimpleNamespace, ctx: SimpleNamespace) -> None:
         raise AdminFoundationError("cleanup plan does not match the approved installation")
     gateway_resources = cleanup_plan.get("gateway_release_resources")
     gateway_cluster_resources = cleanup_plan.get("gateway_cluster_scoped_resources")
+    workspace_resources = cleanup_plan.get("workspace_release_resources", [])
+    workspace_release = cleanup_plan.get("workspace_release")
+    gateway_allowed_namespaces = {"", namespaces["gateway"], namespaces.get("run", "")}
     if not isinstance(gateway_resources, list) or any(
         not isinstance(resource, dict)
         or not isinstance(resource.get("kind"), str)
         or not isinstance(resource.get("name"), str)
         or not isinstance(resource.get("namespace", ""), str)
-        or resource.get("namespace", "") not in {"", namespaces["gateway"]}
+        or resource.get("namespace", "") not in gateway_allowed_namespaces
         for resource in gateway_resources
     ):
         raise AdminFoundationError("cleanup plan has no Gateway resource inventory")
@@ -95,14 +98,31 @@ def verify_review(args: SimpleNamespace, ctx: SimpleNamespace) -> None:
         for resource in gateway_cluster_resources
     ):
         raise AdminFoundationError("cleanup plan has no Gateway cluster resource inventory")
+    if not isinstance(workspace_resources, list) or any(
+        not isinstance(resource, dict)
+        or not isinstance(resource.get("kind"), str)
+        or not isinstance(resource.get("name"), str)
+        or not isinstance(resource.get("namespace", ""), str)
+        or resource.get("namespace", "") not in {"", namespaces.get("run", "")}
+        for resource in workspace_resources
+    ):
+        raise AdminFoundationError("cleanup plan has no valid workspace resource inventory")
+    if workspace_release is not None and (
+        "run" not in namespaces
+        or workspace_release != f"{ctx.install['installation_id']}-workspace"
+    ):
+        raise AdminFoundationError("cleanup plan has an unexpected OpenShell workspace release")
     ctx.gateway_resources = gateway_resources
     ctx.gateway_cluster_resources = gateway_cluster_resources
+    ctx.workspace_resources = workspace_resources
+    ctx.workspace_release = workspace_release
+    ctx.workspace_release_removed = workspace_release is None
     ctx.cleanup_plan = cleanup_plan
 
 
 @task
 def check_namespaces_removed(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
-    """Confirm the two reviewed infrastructure namespaces are absent."""
+    """Confirm all reviewed Forge namespaces are absent."""
     for namespace in ctx.namespaces.values():
         if read_optional_resource(ctx.oc, kind="namespace", name=namespace) is not None:
             raise AdminFoundationError(
@@ -120,6 +140,7 @@ def check_gateway_removed(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
         target_context=args.target_context,
         namespace=ctx.namespaces["gateway"],
         release=release,
+        allowed_namespaces=frozenset((ctx.namespaces["gateway"], ctx.namespaces["run"])),
     )
     if resources:
         raise AdminFoundationError(f"OpenShell Gateway release remains after cleanup: {release}")
@@ -152,6 +173,36 @@ def check_gateway_removed(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
 
 
 @task
+def check_workspace_removed(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
+    """Confirm the workspace release and namespace-scoped objects are gone."""
+    if not ctx.workspace_release:
+        return "No OpenShell workspace release was present in the installation report"
+    remaining_release = gateway_release_objects(
+        kubeconfig=args.kubeconfig,
+        target_context=args.target_context,
+        namespace=ctx.namespaces["run"],
+        release=ctx.workspace_release,
+    )
+    if remaining_release:
+        raise AdminFoundationError(f"OpenShell workspace release remains: {ctx.workspace_release}")
+    for resource in ctx.workspace_resources:
+        if (
+            read_optional_resource(
+                ctx.oc,
+                kind=resource["kind"],
+                name=resource["name"],
+                namespace=resource.get("namespace") or None,
+            )
+            is not None
+        ):
+            raise AdminFoundationError(
+                f"workspace chart resource remains: {resource['kind']} {resource['name']}"
+            )
+    ctx.workspace_release_removed = True
+    return f"Workspace release {ctx.workspace_release} and its reviewed objects are absent"
+
+
+@task
 def check_controller_removed(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
     """Confirm the reviewed controller objects are absent."""
     controller_resources = ctx.install["resource_names"]["controller_install"]
@@ -173,24 +224,48 @@ def check_controller_removed(args: SimpleNamespace, ctx: SimpleNamespace) -> str
 
 @task
 def check_shared_crd(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
-    """Verify the shared Sandbox API remains established."""
+    """Retain an established shared CRD, or allow it to be absent after partial install."""
     crd = read_optional_resource(ctx.oc, kind="customresourcedefinition", name=CONTROLLER_CRD)
+    if crd is None:
+        if ctx.install.get("status") in {"INSTALLING", "NOT_READY"}:
+            ctx.retained_shared_crd = {
+                "name": CONTROLLER_CRD,
+                "present": False,
+                "established": False,
+            }
+            return f"Shared CRD {CONTROLLER_CRD} was absent after the interrupted install"
+        raise AdminFoundationError("shared Sandbox CRD is absent after a completed install")
     established = any(
         condition.get("type") == "Established" and condition.get("status") == "True"
-        for condition in (crd or {}).get("status", {}).get("conditions", [])
+        for condition in crd.get("status", {}).get("conditions", [])
     )
     if not established:
-        raise AdminFoundationError("shared Sandbox CRD is absent or no longer Established")
-    ctx.retained_shared_crd = {"name": CONTROLLER_CRD, "established": established}
+        raise AdminFoundationError("shared Sandbox CRD is no longer Established")
+    ctx.retained_shared_crd = {
+        "name": CONTROLLER_CRD,
+        "present": True,
+        "established": established,
+    }
     return f"Shared CRD {CONTROLLER_CRD} is established"
 
 
 @task
 def record_cleanup_result(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
     """Write the verified cleanup result."""
+    workspace_state = ctx.cleanup_plan.get("gateway_workspace_cleanup") or {}
+    workspace_was_deployed = bool(
+        ctx.workspace_resources
+        or workspace_state.get("workspace_present")
+        or workspace_state.get("sandbox_present")
+    )
+    status = (
+        "CLEANED_BACKEND_SANDBOX_AND_FOUNDATION"
+        if workspace_was_deployed
+        else "CLEANED_ADMIN_FOUNDATION"
+    )
     ctx.report = {
         "schema": "aharush-tandem/admin-foundation-cleanup/v1",
-        "status": "CLEANED_ADMIN_FOUNDATION",
+        "status": status,
         "installation_id": ctx.install["installation_id"],
         "review_sha256": args.review_sha256,
         "target": {
@@ -200,6 +275,8 @@ def record_cleanup_result(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
         },
         "removed_namespaces": sorted(ctx.namespaces.values()),
         "gateway_release_removed": True,
+        "workspace_release_removed": ctx.workspace_release_removed,
+        "workspace_cleanup_preflight": ctx.cleanup_plan.get("gateway_workspace_cleanup"),
         "removed_controller_resources": [
             resource
             for resource in ctx.install["resource_names"]["controller_install"]

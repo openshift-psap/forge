@@ -7,7 +7,7 @@ import json
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 import yaml
@@ -25,15 +25,27 @@ from projects.agentic_performance_lab.toolbox.plan_admin_foundation import (
 from projects.agentic_performance_lab.toolbox.plan_admin_foundation import (
     validation,
 )
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation import (
+    workspace as workspace_tools,
+)
 from projects.agentic_performance_lab.toolbox.plan_admin_foundation.assets import (
     AGENT_SANDBOX_ASSET,
     OPENSHELL_CHART_ASSET,
+    OPENSHELL_WORKSPACE_CHART_ASSET,
 )
 from projects.agentic_performance_lab.toolbox.plan_admin_foundation.gateway import (
     RenderedGateway,
 )
 from projects.agentic_performance_lab.toolbox.plan_admin_foundation.manifests import (
     namespace_manifest,
+)
+from projects.agentic_performance_lab.toolbox.plan_admin_foundation.workspace import (
+    RenderedWorkspace,
+    gateway_network_policy_selector,
+    openshell_backend_sandbox_name,
+    openshell_sandbox_service_account_name,
+    openshell_workspace_name,
+    render_workspace,
 )
 from projects.agentic_performance_lab.toolbox.verify_admin_foundation import checks as readiness
 
@@ -51,8 +63,10 @@ def test_configuration_validation_checks_deployment_types_and_excludes_secrets()
         validation.validate_configuration(configuration)
 
     configuration["deployment"]["apply"] = True
-    configuration["gateway_auth"]["client_secret"] = "must-not-be-logged"
-    with pytest.raises(admin_foundation.AdminFoundationError, match="non-secret"):
+    configuration["gateway_auth"] = {"client_secret": "must-not-be-logged"}
+    with pytest.raises(
+        admin_foundation.AdminFoundationError, match="temporary Gateway mTLS identity"
+    ):
         validation.validate_configuration(configuration)
 
 
@@ -445,25 +459,48 @@ def test_resolve_storage_class_requires_a_single_default() -> None:
 
 
 def _pinned_assets_fixture(directory: Path) -> dict[str, Path]:
-    assets = {name: directory / name for name in (AGENT_SANDBOX_ASSET, OPENSHELL_CHART_ASSET)}
+    assets = {
+        name: directory / name
+        for name in (
+            AGENT_SANDBOX_ASSET,
+            OPENSHELL_CHART_ASSET,
+            OPENSHELL_WORKSPACE_CHART_ASSET,
+        )
+    }
     for path in assets.values():
         path.write_text("pinned input", encoding="utf-8")
     return assets
 
 
-def _gateway_fixture(output_dir: Path, namespace: str) -> RenderedGateway:
+def _gateway_fixture(output_dir: Path, namespace: str, installation_id: str) -> RenderedGateway:
     chart = output_dir / "patched-gateway-chart" / "helm-chart"
     chart.mkdir(parents=True)
     (chart.parent / "forge-patch.json").write_text("{}", encoding="utf-8")
     values = output_dir / "gateway-values.yaml"
+    operator_values = output_dir / "gateway-operator-values.yaml"
     post_renderer = output_dir / "gateway-post-renderer.py"
-    for path in (values, post_renderer):
+    for path in (values, operator_values, post_renderer):
         path.write_text("reviewed", encoding="utf-8")
     return RenderedGateway(
         chart=chart,
         values=values,
+        operator_values=operator_values,
         post_renderer=post_renderer,
         documents=(
+            {
+                "kind": "StatefulSet",
+                "metadata": {"name": f"{installation_id}-os-openshell", "namespace": namespace},
+                "spec": {
+                    "template": {
+                        "metadata": {
+                            "labels": {
+                                "app.kubernetes.io/name": "openshell",
+                                "app.kubernetes.io/instance": f"{installation_id}-os",
+                            }
+                        }
+                    }
+                },
+            },
             {"kind": "Service", "metadata": {"name": "gateway", "namespace": namespace}},
             {
                 "kind": "Secret",
@@ -474,7 +511,33 @@ def _gateway_fixture(output_dir: Path, namespace: str) -> RenderedGateway:
 
 
 def _fake_render_gateway(**kwargs) -> RenderedGateway:
-    return _gateway_fixture(kwargs["output_dir"], kwargs["namespace"])
+    return _gateway_fixture(kwargs["output_dir"], kwargs["namespace"], kwargs["installation_id"])
+
+
+def _fake_render_workspace(**kwargs) -> RenderedWorkspace:
+    output_dir = kwargs["output_dir"]
+    output_dir.mkdir(parents=True)
+    values = output_dir / "workspace-values.yaml"
+    values.write_text(
+        yaml.safe_dump(
+            {
+                "gateway": {
+                    "serviceAccount": {
+                        "name": kwargs["gateway_service_account"],
+                        "namespace": kwargs["gateway_namespace"],
+                    },
+                    "networkPolicy": {"podSelector": kwargs["gateway_pod_selector"]},
+                },
+                "sandboxServiceAccount": {
+                    "create": True,
+                    "name": kwargs["sandbox_service_account"],
+                },
+            },
+            sort_keys=True,
+        ),
+        encoding="utf-8",
+    )
+    return RenderedWorkspace(chart=kwargs["chart"], values=values, documents=())
 
 
 def test_admin_foundation_dry_run_never_applies_resources(tmp_path: Path) -> None:
@@ -499,6 +562,7 @@ def test_admin_foundation_dry_run_never_applies_resources(tmp_path: Path) -> Non
         patch.object(plan_tools, "fetch_pinned_install_assets", return_value=assets),
         patch.object(plan_tools, "prefix_agent_sandbox_manifest", return_value=[]),
         patch.object(plan_tools, "render_gateway", side_effect=_fake_render_gateway),
+        patch.object(plan_tools, "render_workspace", side_effect=_fake_render_workspace),
     ):
         target = validation.preflight_target(arguments=arguments)
         plan = plan_tools.render_install_plan(target)
@@ -507,6 +571,129 @@ def test_admin_foundation_dry_run_never_applies_resources(tmp_path: Path) -> Non
     report = plan.report
     assert report["status"] == "REVIEW_READY"
     assert report["apply_requested"] is False
+    workspace_name = report["gateway_client_config"]["workspace"]
+    assert workspace_name == openshell_workspace_name("aharush-tandem-lab01")
+    assert workspace_name.startswith("aharush-tandem-")
+    assert len(workspace_name) <= 19
+    assert report["runtime_workloads"]["backend_sandbox"]["workspace"] == workspace_name
+    sandbox_name = report["gateway_client_config"]["sandbox"]
+    assert sandbox_name == openshell_backend_sandbox_name("aharush-tandem-lab01")
+    assert sandbox_name.startswith("aharush-tandem-")
+    assert len(sandbox_name) <= 19
+    assert report["runtime_workloads"]["backend_sandbox"]["name"] == sandbox_name
+    sandbox_service_account = openshell_sandbox_service_account_name("aharush-tandem-lab01-os")
+    assert report["gateway_client_config"]["sandbox_service_account"] == sandbox_service_account
+    assert (
+        report["runtime_workloads"]["backend_sandbox"]["service_account"] == sandbox_service_account
+    )
+    sandbox_client_tls_secret = "aharush-tandem-lab01-sandbox-client-tls"
+    assert report["gateway_client_config"]["sandbox_client_tls_secret"] == (
+        sandbox_client_tls_secret
+    )
+    workspace_values = yaml.safe_load(
+        Path(report["diff_files"]["workspace_values"]).read_text(encoding="utf-8")
+    )
+    assert workspace_values["gateway"]["networkPolicy"]["podSelector"] == {
+        "app.kubernetes.io/name": "openshell",
+        "app.kubernetes.io/instance": "aharush-tandem-lab01-os",
+    }
+    assert workspace_values["sandboxServiceAccount"]["name"] == sandbox_service_account
+    runtime_secrets = report["resource_names"]["runtime_managed"]
+    assert {
+        "kind": "Secret",
+        "namespace": "aharush-tandem-lab01-run",
+        "name": sandbox_client_tls_secret,
+    } in runtime_secrets
+    assert {
+        "kind": "Secret",
+        "namespace": "aharush-tandem-lab01-os",
+        "name": sandbox_client_tls_secret,
+    } in runtime_secrets
+
+
+def test_openshell_resource_names_are_stable_and_installation_specific() -> None:
+    first = openshell_workspace_name("aharush-tandem-lab01")
+    second = openshell_workspace_name("aharush-tandem-lab02")
+    backend_first = openshell_backend_sandbox_name("aharush-tandem-lab01")
+    backend_second = openshell_backend_sandbox_name("aharush-tandem-lab02")
+
+    assert first == openshell_workspace_name("aharush-tandem-lab01")
+    assert first != second
+    assert backend_first == openshell_backend_sandbox_name("aharush-tandem-lab01")
+    assert backend_first != backend_second
+    assert backend_first != first
+    assert len(backend_first) <= 19
+
+
+def test_workspace_chart_creates_gateway_sandbox_service_account(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    gateway_service_account = "aharush-tandem-lab01-gateway"
+    sandbox_service_account = "aharush-tandem-lab01-os-openshell-sandbox"
+    monkeypatch.setattr(
+        workspace_tools,
+        "_run",
+        Mock(
+            return_value=("apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: test-sandbox\n")
+        ),
+    )
+
+    rendered = render_workspace(
+        chart=tmp_path / "workspace-chart",
+        output_dir=tmp_path / "workspace-output",
+        release="aharush-tandem-lab01-workspace",
+        namespace="aharush-tandem-lab01-run",
+        gateway_namespace="aharush-tandem-lab01-os",
+        gateway_service_account=gateway_service_account,
+        sandbox_service_account=sandbox_service_account,
+        gateway_pod_selector={
+            "app.kubernetes.io/name": "openshell",
+            "app.kubernetes.io/instance": "aharush-tandem-lab01-os",
+        },
+    )
+
+    values = yaml.safe_load(rendered.values.read_text(encoding="utf-8"))
+    assert values["gateway"]["serviceAccount"] == {
+        "name": gateway_service_account,
+        "namespace": "aharush-tandem-lab01-os",
+    }
+    assert values["sandboxServiceAccount"] == {
+        "create": True,
+        "name": sandbox_service_account,
+    }
+    assert values["gateway"]["networkPolicy"]["podSelector"] == {
+        "app.kubernetes.io/name": "openshell",
+        "app.kubernetes.io/instance": "aharush-tandem-lab01-os",
+    }
+    assert rendered.documents[0]["metadata"]["namespace"] == "aharush-tandem-lab01-run"
+
+
+def test_gateway_network_policy_selector_uses_rendered_pod_labels() -> None:
+    documents = [
+        {
+            "kind": "StatefulSet",
+            "metadata": {"name": "aharush-tandem-lab01-os-openshell"},
+            "spec": {
+                "template": {
+                    "metadata": {
+                        "labels": {
+                            "app.kubernetes.io/name": "openshell",
+                            "app.kubernetes.io/instance": "aharush-tandem-lab01-os",
+                            "extra": "ignored",
+                        }
+                    }
+                }
+            },
+        }
+    ]
+
+    assert gateway_network_policy_selector(
+        documents,
+        gateway_statefulset="aharush-tandem-lab01-os-openshell",
+    ) == {
+        "app.kubernetes.io/name": "openshell",
+        "app.kubernetes.io/instance": "aharush-tandem-lab01-os",
+    }
 
 
 def test_admin_foundation_preflights_permissions_before_applying(tmp_path: Path) -> None:
@@ -515,6 +702,8 @@ def test_admin_foundation_preflights_permissions_before_applying(tmp_path: Path)
             encoding="utf-8"
         )
     )
+    configuration["deployment"]["network_policy_enforcement_confirmed"] = True
+    configuration["sandbox"]["workspace_chart_sha256"] = "a" * 64
     assets = _pinned_assets_fixture(tmp_path)
 
     controller_documents = [
@@ -557,6 +746,7 @@ def test_admin_foundation_preflights_permissions_before_applying(tmp_path: Path)
             return_value=controller_documents,
         ) as render_controller,
         patch.object(plan_tools, "render_gateway", side_effect=_fake_render_gateway),
+        patch.object(plan_tools, "render_workspace", side_effect=_fake_render_workspace),
         patch.object(
             plan_tools,
             "_verify_install_permissions",

@@ -1,91 +1,105 @@
-# Agent Sandbox and OpenShell foundation
+# Agent Sandbox and OpenShell deployment slice
 
-This FORGE project adds one deployment step. Its `prepare` command installs the
-Agent Sandbox controller and OpenShell Gateway, then verifies the Sandbox CRD,
-controller readiness, Gateway readiness and endpoint, and generated Gateway
-certificates. It creates only the controller and Gateway namespaces.
+This project currently deploys the shared Agent Sandbox controller and the
+OpenShell Gateway, then creates one Forge run namespace, one OpenShell workspace,
+and one real backend sandbox through the authenticated Gateway. `prepare` verifies
+the Sandbox CRD and infrastructure readiness, provisions a temporary mTLS operator identity,
+proves authenticated access to the Gateway,
+waits for the backend sandbox, and performs a write/read/remove operation on its
+`/sandbox` workspace mount.
 
-The command requires an explicit kubeconfig, context and expected HTTPS API
-server, with `oc`, `helm` and `openssl` available on `PATH`. It installs only
-pinned assets and writes readiness evidence under the FORGE artifact directory.
-The prepare phase calls five toolbox commands in order.
+`cleanup` performs the matching teardown in reverse order. It verifies the install
+report, target identity, review hash, ownership labels, Gateway authentication, and
+that the workspace contains no unexpected sandboxes; then it deletes the backend
+sandbox and workspace, uninstalls the workspace chart, removes the run namespace,
+uninstalls the Gateway, and removes the controller resources. It retains the shared
+`sandboxes.agents.x-k8s.io` CRD.
 
-1. `plan_admin_foundation` renders the manifests and checks the target, permissions, and review.
-2. `install_agent_sandbox_controller` applies the reviewed controller and waits for the Sandbox CRD.
-3. `create_openshell_gateway_namespace` creates the reviewed Gateway namespace.
-4. `install_openshell_gateway` installs the reviewed Helm release and waits for the Gateway.
-5. `verify_admin_foundation` checks readiness and records the evidence.
+## Required target configuration
 
-The matching `cleanup` command removes the resources owned by that installation
-in reverse order: uninstall the Gateway release, delete its namespace, remove the
-controller objects, and delete its namespace. It verifies the result and keeps
-the cluster-wide `sandboxes.agents.x-k8s.io` CRD because other installations may
-use it. Cleanup requires `deployment.cluster_scoped_install_authorized: true`
-and preflights ownership and delete permissions before its first cluster change.
-You can rerun cleanup if teardown stops partway through.
+Before `prepare`, set the explicit target in `orchestration/config.yaml`:
 
-Look in each toolbox run's artifact directory for its task log and JSON results.
-Install results identify the applied resources, and the readiness report records
-the observed controller and Gateway state. Cleanup records the Helm release
-result and which reviewed objects are confirmed absent. Failures name the affected
-operation and include a safe reason when available.
-
-The planner owns the release pins, Helm templates, and review artifacts. Each
-install command takes the explicit cluster target and the approved review hash.
-Use `./bin/run_toolbox agentic_performance_lab <command> --help` for its arguments.
-Cluster scoped installation is enabled by
-`deployment.cluster_scoped_install_authorized` in the project configuration.
-`deployment.apply` selects install (`true`) or render-only review (`false`), and
-`deployment.allow_auto_apply` controls whether `prepare` can apply without a
-separately supplied review hash. Both values are recorded in the execution
-metadata along with the effective configuration; Forge also records applied
-presets. The foundation report records the source Git commit and whether the
-working tree was clean.
-
-Readiness thresholds are explicit: the Sandbox CRD must be `Established`, the
-controller Deployment and Gateway StatefulSet must each have at least one ready
-replica, the Gateway Service must have at least one ready endpoint, and both
-generated TLS Secrets must contain a valid certificate and matching key trusted
-by the included CA.
-
-Run it from the Forge checkout:
-
-```bash
-./projects/agentic_performance_lab/bootstrap.sh \
-  --target-kubeconfig /path/to/kubeconfig \
-  --target-context 'explicit-context-name' \
-  --target-api-server https://api.example.com:6443 \
-  prepare
+```yaml
+target:
+  kubeconfig: /absolute/path/to/kubeconfig
+  context: explicit-context-name
+  expected_api_server: https://api.example.com:6443
 ```
 
-For a reviewed install, first run with `deployment.apply: false`. Take the
-`review_sha256` from `admin-foundation/admin-foundation-review.json`, set
-`deployment.apply: true` and `deployment.allow_auto_apply: false`, and pass
-`prepare --review-sha256 <hash>` on the same target. Use the same source commit
-and deployment settings for both runs.
+Forge configures this dedicated performance-test Gateway without an external OIDC
+provider. After installing the Gateway and its server certificates, `prepare`
+creates a short-lived operator client certificate, stores it in the dedicated
+Gateway namespace, creates a separate CA-only Secret for the Gateway, and enables
+mTLS. It also projects only the Gateway CA into an installation-owned Secret in
+the run namespace for sandbox supervisors; the generated client certificate and
+private key stay in the Gateway namespace. The operator private-key Secret is not mounted in the Gateway pod. Forge
+applies it through the cluster API and reads it into a temporary,
+permission-restricted directory only while making Gateway API calls. It is not
+written to project YAML, Vault, logs, or artifacts. The Gateway's operator identity is limited to this test Gateway and is
+removed when `cleanup` deletes its namespace; it is not an agent credential or a
+production identity. The cluster identity also needs Service/Pod read access and
+`create pods/portforward` in the Gateway namespace.
 
-Clean up a successful install by passing the readiness report and the same
-review hash from that `prepare` run:
+The target CNI must enforce both ingress and egress `NetworkPolicy`. After the
+cluster administrator confirms enforcement, set:
+
+```yaml
+deployment:
+  network_policy_enforcement_confirmed: true
+```
+
+`prepare` refuses to apply until this attestation is true. The OpenShell workspace
+chart supplies namespace-scoped sandbox RBAC and a NetworkPolicy, but Kubernetes
+does not enforce that policy when the CNI lacks NetworkPolicy support.
+
+The backend sandbox resource configuration uses OpenShell's portable `cpu` and
+`memory` values. With the Kubernetes runtime, OpenShell applies each value as
+both the container request and limit, so the example reserves and caps the same
+amount. The generated install inventory records these runtime resources separately
+from the static Gateway and controller pod resources.
+
+The OpenShell workspace chart is pinned to version `0.1.8` and its reviewed
+SHA-256 in `orchestration/config.yaml`. `prepare` verifies that digest before
+rendering or applying the chart. With the digest pinned and
+`deployment.allow_auto_apply: true`, `prepare` can apply in one run after the
+cluster target and NetworkPolicy enforcement have been explicitly configured.
+
+## Prepare and cleanup
+
+Run from the Forge checkout with the project's dependencies installed:
 
 ```bash
-./projects/agentic_performance_lab/bootstrap.sh \
-  --target-kubeconfig /path/to/kubeconfig \
-  --target-context 'explicit-context-name' \
-  --target-api-server https://api.example.com:6443 \
-  cleanup \
-  --install-report /path/to/prepare/artifacts/admin-foundation/admin-foundation-readiness.json \
+./projects/agentic_performance_lab/bootstrap.sh prepare
+```
+
+For a render-only review, set `deployment.apply: false`, run `prepare`, and inspect
+`admin-foundation/admin-foundation-review.json`. To apply that exact plan, set
+`deployment.apply: true` and pass the report's hash with `--review-sha256 <hash>`
+on the same target and with the same rendered inputs. This explicit review also
+works when automatic apply is enabled.
+
+Cleanup uses the successful or interrupted apply report and the same review hash:
+
+```bash
+./projects/agentic_performance_lab/bootstrap.sh cleanup \
+  --install-report /absolute/path/to/admin-foundation-readiness.json \
   --review-sha256 <install-review-sha256>
 ```
 
-`cleanup` is an explicit cluster operation. It refuses to delete objects unless
-the recorded names, target identity, and Forge ownership labels match the
-successful install report. The cleanup report is written under the current FORGE
-artifact directory.
+An interrupted apply writes `NOT_READY` with the reviewed inventory when planning
+completed. Cleanup accepts that report and removes only the resources whose
+ownership and target can still be verified. If planning failed before producing an
+inventory, no deployment mutation was allowed and cleanup cannot proceed from that
+incomplete report.
 
-This checkpoint does not configure Gateway user authentication or create
-workload namespaces. It does not deploy agents, backends, the simulator, the
-driver or telemetry.
+Both phases require `oc` and `helm` on the Forge runner's `PATH`. Each cluster
+command uses the explicit kubeconfig, context, and expected API server. Toolbox
+logs and JSON artifacts contain resource metadata and readiness results, never
+private key bytes or Gateway Secret data.
 
-Until workload namespaces are provisioned, the Gateway watches Sandbox objects
-only in its own namespace. The next phase must move that namespace scope and its
-read permissions before requesting workload sandboxes.
+## Current scope
+
+This slice creates one backend sandbox as a real Gateway-managed workload. It does
+not yet deploy the requested OpenClaw/Hermes agents, additional backend sandboxes,
+the simulator, idle driver, telemetry, or the final per-workload allow/deny
+connectivity checks. Those are the next deployment steps.

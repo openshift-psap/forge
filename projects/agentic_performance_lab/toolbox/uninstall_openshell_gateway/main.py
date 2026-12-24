@@ -54,8 +54,9 @@ def verify_review(args: SimpleNamespace, ctx: SimpleNamespace) -> None:
         expected_api_server=args.expected_api_server,
         install_report=args.install_report,
         review_sha256=args.review_sha256,
-        namespaces={"gateway": args.namespace},
+        namespaces=namespaces,
     )
+    ctx.namespaces = namespaces
     expected_release = f"{ctx.install['installation_id']}-os"
     if args.release != expected_release:
         raise RuntimeError("Gateway release does not match the install report")
@@ -65,6 +66,7 @@ def verify_review(args: SimpleNamespace, ctx: SimpleNamespace) -> None:
         target_context=args.target_context,
         namespace=args.namespace,
         release=ctx.release,
+        allowed_namespaces=frozenset((namespaces["gateway"], namespaces["run"])),
     )
     ctx.cluster_resources = gateway_cluster_resources(ctx.install)
 

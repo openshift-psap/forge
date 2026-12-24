@@ -5,12 +5,16 @@ from __future__ import annotations
 import json
 import shlex
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
+from projects.agentic_performance_lab.toolbox.configure_openshell_gateway_auth import (
+    main as gateway_auth,
+)
 from projects.agentic_performance_lab.toolbox.install_openshell_gateway import main as gateway
 from projects.agentic_performance_lab.toolbox.plan_admin_foundation import (
     approval,
@@ -187,7 +191,7 @@ def test_planner_restart_command_round_trips_configuration_and_paths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     configuration = validation.validate_configuration(None)
-    configuration["gateway_auth"]["audience"] = "client's test audience"
+    configuration["sandbox"]["workspace"]["size"] = "4Gi"
     kubeconfig = tmp_path / "kube config"
     assets_dir = tmp_path / "assets"
     output_dir = tmp_path / "review"
@@ -252,3 +256,58 @@ def test_gateway_readiness_retries_until_endpoint_is_ready(
             runtime._execute_single_task(task, args, context)
         assert endpoint_reads == 6
         assert not hasattr(context, "gateway")
+
+
+def test_gateway_tls_readiness_uses_the_installation_client_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read = Mock(return_value={"data": {}})
+    tls_check = Mock(return_value=True)
+    monkeypatch.setattr(verification, "_read_json", read)
+    monkeypatch.setattr(verification, "_validate_tls_secret", tls_check)
+    args = SimpleNamespace(
+        gateway_namespace=NAMESPACES["gateway"],
+        client_tls_secret_name=f"{INSTALLATION_ID}-sandbox-client-tls",
+    )
+    context = SimpleNamespace(oc=["oc", "--context", CONTEXT], gateway={})
+
+    verification.check_gateway_tls.original_func(args, context)
+
+    assert [call.args[3] for call in read.call_args_list] == [
+        args.client_tls_secret_name,
+        "openshell-server-tls",
+    ]
+    assert context.gateway["tls_certificate_secret_names"] == [
+        args.client_tls_secret_name,
+        "openshell-server-tls",
+    ]
+
+
+def test_gateway_mtls_task_publishes_its_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    command = Mock()
+    monkeypatch.setattr(gateway_auth, "_run", command)
+    args = SimpleNamespace(
+        kubeconfig=tmp_path / "target.kubeconfig",
+        target_context=CONTEXT,
+        namespace=NAMESPACES["gateway"],
+        release=f"{INSTALLATION_ID}-os",
+        chart=tmp_path / "gateway-chart",
+        values=tmp_path / "gateway-values.yaml",
+        post_renderer=tmp_path / "gateway-post-renderer.py",
+        artifact_dir=tmp_path,
+    )
+    context = SimpleNamespace(
+        secret_changed=False,
+        oc=["oc", "--kubeconfig", str(args.kubeconfig), "--context", CONTEXT],
+        operator_secret=f"{INSTALLATION_ID}-gateway-operator-tls",
+        client_ca_secret=f"{INSTALLATION_ID}-gateway-client-ca",
+        operator_valid_until=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+
+    report = gateway_auth.enable_gateway_mtls.original_func(args, context)
+
+    assert report == context.report
+    assert report["status"] == "MTLS_OPERATOR_READY"
+    assert len(command.call_args_list) == 2

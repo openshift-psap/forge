@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from projects.agentic_performance_lab.toolbox.plan_admin_foundation.foundation i
     _source_revision,
 )
 from projects.agentic_performance_lab.toolbox.plan_admin_foundation.manifests import (
+    DIGEST_IMAGE,
     INSTALLATION_LABEL,
 )
 
@@ -61,6 +63,11 @@ LIST_WATCH_API_RESOURCES = {
     "jobs.batch",
     "statefulsets.apps",
 }
+
+DNS_LABEL = re.compile(r"^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$")
+MAX_INSTALLATION_ID_LENGTH = 38
+OPENSHELL_CPU_QUANTITY = re.compile(r"^(?:[0-9]+(?:\.[0-9]+)?|[0-9]+m)$")
+OPENSHELL_MEMORY_QUANTITY = re.compile(r"^[0-9]+(?:Ki|Mi|Gi|Ti|Pi|Ei|K|M|G|T|P|E)?$")
 
 
 def explicit_target(kubeconfig: Path, context: str, expected_api_server: str) -> list[str]:
@@ -143,6 +150,7 @@ def _verify_install_permissions(
     oc: list[str],
     resources: list[dict[str, str]],
     gateway_namespace: str,
+    helm_release_namespaces: tuple[str, ...] | None = None,
 ) -> None:
     """Check rendered-resource and readiness permissions before applying anything."""
     requirements: set[tuple[str, str, str | None]] = set()
@@ -169,20 +177,24 @@ def _verify_install_permissions(
             rbac_namespace = namespace if kind in {"Role", "RoleBinding"} else None
             requirements.add((verb, rbac_resource, rbac_namespace))
 
-    # Helm stores release history in Secrets. The installer also reads StorageClasses,
-    # Gateway TLS Secrets and the ready Endpoints object during validation.
+    # Helm stores release history in Secrets in each release namespace. The installer
+    # also reads StorageClasses, Gateway TLS Secrets, and the ready Endpoint.
+    for namespace in helm_release_namespaces or (gateway_namespace,):
+        requirements.update(
+            (verb, "secrets", namespace)
+            for verb in ("create", "delete", "get", "list", "patch", "update")
+        )
+    requirements.add(("list", "storageclasses.storage.k8s.io", None))
+    requirements.add(("get", "secrets", gateway_namespace))
+    requirements.add(("get", "endpoints", gateway_namespace))
     requirements.update(
         {
-            ("create", "secrets", gateway_namespace),
-            ("delete", "secrets", gateway_namespace),
-            ("get", "secrets", gateway_namespace),
-            ("list", "secrets", gateway_namespace),
-            ("patch", "secrets", gateway_namespace),
-            ("update", "secrets", gateway_namespace),
-            ("list", "storageclasses.storage.k8s.io", None),
+            ("get", "services", gateway_namespace),
+            ("get", "pods", gateway_namespace),
+            ("list", "pods", gateway_namespace),
+            ("create", "pods/portforward", gateway_namespace),
         }
     )
-    requirements.add(("get", "endpoints", gateway_namespace))
 
     for verb, api_resource, namespace in sorted(
         requirements, key=lambda item: (item[2] or "", item[1], item[0])
@@ -231,46 +243,50 @@ def _load_configuration(configuration: dict[str, Any] | None) -> dict[str, Any]:
 def validate_configuration(configuration: dict[str, Any] | None) -> dict[str, Any]:
     """Validate the safe, effective configuration used by this deployment step."""
     config = _load_configuration(configuration)
+    if "gateway_auth" in config:
+        raise AdminFoundationError(
+            "gateway_auth is not configured for performance-test deployments; "
+            "Forge provisions the temporary Gateway mTLS identity"
+        )
     deployment = config.get("deployment")
     if not isinstance(deployment, dict):
         raise AdminFoundationError("deployment configuration must be a mapping")
 
     installation_id = deployment.get("id")
     namespaces = deployment.get("namespaces")
-    if not isinstance(installation_id, str) or not installation_id.startswith("aharush-tandem-"):
+    if (
+        not isinstance(installation_id, str)
+        or not installation_id.startswith("aharush-tandem-")
+        or len(installation_id) > MAX_INSTALLATION_ID_LENGTH
+        or not DNS_LABEL.fullmatch(installation_id)
+    ):
         raise AdminFoundationError("installation ID must use the aharush-tandem- prefix")
     if not isinstance(namespaces, dict) or set(namespaces) != {"run", "gateway", "controller"}:
         raise AdminFoundationError("deployment.namespaces must define run, gateway and controller")
     if any(
-        not isinstance(name, str) or not name.startswith("aharush-tandem-")
+        not isinstance(name, str)
+        or not name.startswith("aharush-tandem-")
+        or len(name) > 63
+        or not DNS_LABEL.fullmatch(name)
         for name in namespaces.values()
     ):
         raise AdminFoundationError(
             "all infrastructure namespaces must use the aharush-tandem- prefix"
         )
+    if len(set(namespaces.values())) != len(namespaces):
+        raise AdminFoundationError("controller, Gateway, and run namespaces must be distinct")
 
     storage_class = deployment.get("storage_class")
     if not isinstance(storage_class, str) or not storage_class:
         raise AdminFoundationError("deployment.storage_class must be a non-empty string")
-    for key in ("cluster_scoped_install_authorized", "apply", "allow_auto_apply"):
+    for key in (
+        "cluster_scoped_install_authorized",
+        "apply",
+        "allow_auto_apply",
+        "network_policy_enforcement_confirmed",
+    ):
         if type(deployment.get(key)) is not bool:
             raise AdminFoundationError(f"deployment.{key} must be a boolean")
-
-    gateway_auth = config.get("gateway_auth")
-    allowed_auth_keys = {"mode", "issuer", "client_id", "audience"}
-    if not isinstance(gateway_auth, dict) or set(gateway_auth) - allowed_auth_keys:
-        raise AdminFoundationError(
-            "gateway_auth must contain only non-secret mode, issuer, client_id and audience fields"
-        )
-    auth_mode = gateway_auth.get("mode")
-    if not isinstance(auth_mode, str) or auth_mode not in {"mtls", "oidc"}:
-        raise AdminFoundationError("gateway_auth.mode must be mtls or oidc")
-    if auth_mode == "oidc" and any(
-        not isinstance(gateway_auth.get(key), str) or not gateway_auth[key]
-        for key in ("issuer", "client_id", "audience")
-    ):
-        raise AdminFoundationError("OIDC requires non-empty issuer, client_id and audience values")
-
     image_names = {
         "agent_sandbox_controller",
         "openshell_gateway",
@@ -309,6 +325,63 @@ def validate_configuration(configuration: dict[str, Any] | None) -> dict[str, An
         or not workspace["size"]
     ):
         raise AdminFoundationError("sandbox.workspace.size must be a non-empty string")
+    if not isinstance(sandbox, dict):
+        raise AdminFoundationError("sandbox configuration must be a mapping")
+    workspace_chart_sha256 = sandbox.get("workspace_chart_sha256")
+    if workspace_chart_sha256 is not None and (
+        not isinstance(workspace_chart_sha256, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", workspace_chart_sha256)
+    ):
+        raise AdminFoundationError(
+            "sandbox.workspace_chart_sha256 must be null or a 64-character lowercase SHA-256"
+        )
+    backend_image = sandbox.get("backend_image")
+    if not isinstance(backend_image, str) or not DIGEST_IMAGE.fullmatch(backend_image):
+        raise AdminFoundationError("sandbox.backend_image must be digest-pinned")
+    backend = sandbox.get("backend")
+    backend_resources = backend.get("resources") if isinstance(backend, dict) else None
+    if not isinstance(backend_resources, dict) or set(backend_resources) != {"cpu", "memory"}:
+        raise AdminFoundationError(
+            "sandbox.backend.resources must define only the OpenShell cpu and memory values"
+        )
+    cpu = backend_resources.get("cpu")
+    if not isinstance(cpu, str) or not OPENSHELL_CPU_QUANTITY.fullmatch(cpu):
+        raise AdminFoundationError(
+            "sandbox.backend.resources.cpu must be a positive OpenShell CPU quantity"
+        )
+    if cpu.endswith("m"):
+        try:
+            millicores = int(cpu[:-1])
+        except ValueError:
+            millicores = 0
+        valid_cpu = 0 < millicores <= (1 << 64) - 1
+    else:
+        try:
+            parsed_cpu = float(cpu)
+        except ValueError:
+            parsed_cpu = 0.0
+        valid_cpu = parsed_cpu > 0 and parsed_cpu < float("inf")
+    if not valid_cpu:
+        raise AdminFoundationError(
+            "sandbox.backend.resources.cpu is outside OpenShell's supported positive range"
+        )
+
+    memory = backend_resources.get("memory")
+    if not isinstance(memory, str) or not OPENSHELL_MEMORY_QUANTITY.fullmatch(memory):
+        raise AdminFoundationError(
+            "sandbox.backend.resources.memory must be a positive OpenShell memory quantity"
+        )
+    memory_amount = re.match(r"^[0-9]+", memory)
+    try:
+        amount = int(memory_amount.group()) if memory_amount is not None else 0
+    except ValueError:
+        amount = 0
+    if amount == 0:
+        raise AdminFoundationError("sandbox.backend.resources.memory must be greater than zero")
+    if amount > (1 << 128) - 1:
+        raise AdminFoundationError(
+            "sandbox.backend.resources.memory exceeds OpenShell's supported quantity range"
+        )
 
     return config
 
@@ -325,6 +398,10 @@ def preflight_target(
         raise AdminFoundationError(
             "cluster-scoped foundation installation is not authorized in deployment config"
         )
+    if arguments.apply and not deployment["network_policy_enforcement_confirmed"]:
+        raise AdminFoundationError(
+            "confirm that the target CNI enforces ingress and egress NetworkPolicy before apply"
+        )
 
     source_commit, source_tree_clean = _source_revision()
 
@@ -339,7 +416,7 @@ def preflight_target(
     target_server, target_identity = _verify_target(
         oc=oc,
         expected_api_server=arguments.expected_api_server,
-        namespaces={"controller": namespaces["controller"], "gateway": namespaces["gateway"]},
+        namespaces={role: namespaces[role] for role in ("controller", "gateway", "run")},
         installation_id=installation_id,
     )
     storage_class = _resolve_storage_class(oc, deployment["storage_class"])

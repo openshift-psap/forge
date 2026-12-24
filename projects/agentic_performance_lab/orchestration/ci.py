@@ -77,7 +77,7 @@ def main(ctx, target_kubeconfig, target_context, target_api_server):
 @click.pass_context
 @ci_lib.safe_ci_entrypoint
 def prepare(ctx, review_sha256):
-    """Install and verify only Agent Sandbox and OpenShell Gateway."""
+    """Install the foundation and one authenticated backend sandbox checkpoint."""
     from projects.agentic_performance_lab.orchestration.prepare_phase import run as run_prepare
 
     return run_prepare(review_sha256=review_sha256)
@@ -88,7 +88,7 @@ def prepare(ctx, review_sha256):
     "--install-report",
     required=True,
     type=click.Path(path_type=Path, exists=True, file_okay=True, dir_okay=False, resolve_path=True),
-    help="Successful admin-foundation readiness report produced by prepare.",
+    help="Successful or interrupted apply report produced by prepare.",
 )
 @click.option(
     "--review-sha256",
@@ -98,7 +98,7 @@ def prepare(ctx, review_sha256):
 @click.pass_context
 @ci_lib.safe_ci_entrypoint
 def cleanup(ctx, install_report, review_sha256):
-    """Remove the reviewed foundation while retaining its shared Sandbox CRD."""
+    """Remove the reviewed workspace, backend sandbox, and foundation."""
     from projects.agentic_performance_lab.orchestration.cleanup_phase import run as run_cleanup
 
     return run_cleanup(install_report=install_report, review_sha256=review_sha256)

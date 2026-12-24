@@ -25,11 +25,14 @@ class RenderedGateway:
 
     chart: Path
     values: Path
+    operator_values: Path
     post_renderer: Path
     documents: tuple[Manifest, ...]
 
 
-def write_post_renderer(path: Path, installation_id: str, namespace: str) -> None:
+def write_post_renderer(
+    path: Path, installation_id: str, namespace: str, sandbox_namespace: str
+) -> None:
     template = Template((_TEMPLATES / "gateway-post-renderer.py.in").read_text(encoding="utf-8"))
     path.write_text(
         template.substitute(
@@ -38,6 +41,7 @@ def write_post_renderer(path: Path, installation_id: str, namespace: str) -> Non
             certgen_resources=repr(CERTGEN_RESOURCES),
             cluster_scoped_kinds=repr(sorted(CLUSTER_SCOPED_KINDS)),
             namespace=repr(namespace),
+            sandbox_namespace=repr(sandbox_namespace),
             installation_label=repr(INSTALLATION_LABEL),
         ),
         encoding="utf-8",
@@ -59,10 +63,12 @@ def _gateway_values(
     *,
     installation_id: str,
     namespace: str,
+    sandbox_namespace: str,
     workspace_size: str,
     storage_class: str | None,
     resources: Mapping[str, Mapping[str, str]],
-    gateway_auth: Mapping[str, Any],
+    client_ca_secret_name: str,
+    sandbox_client_tls_secret_name: str,
     platform_images: Mapping[str, str],
 ) -> dict[str, Any]:
     for boundary in ("requests", "limits"):
@@ -70,10 +76,6 @@ def _gateway_values(
             raise InstallRenderError(
                 f"Gateway resources require {boundary}.cpu and {boundary}.memory"
             )
-    auth_mode = gateway_auth.get("mode")
-    if auth_mode not in {"oidc", "mtls"}:
-        raise InstallRenderError("gateway auth mode must be oidc or mtls")
-
     values = yaml.safe_load((_TEMPLATES / "gateway-values.yaml").read_text(encoding="utf-8"))
     values["installationId"] = installation_id
     values["rbac"]["clusterScoped"].update(
@@ -82,12 +84,15 @@ def _gateway_values(
     )
     values["serviceAccount"]["name"] = f"{installation_id}-gateway"
     values["server"].update(
-        # The workload namespace belongs to the next deployment phase.
-        sandboxNamespace=namespace,
+        sandboxNamespace=sandbox_namespace,
         dataStorageClass=storage_class or "",
         workspaceDefaultStorageSize=workspace_size,
-        tls={"enableMtls": auth_mode == "mtls"},
+        tls={
+            "enableMtls": False,
+            "clientTlsSecretName": sandbox_client_tls_secret_name,
+        },
     )
+    values["gatewayConfig"]["openshell.gateway"]["mtls_auth"]["operator_enabled"] = False
     values["resources"] = {key: dict(resources[key]) for key in ("requests", "limits")}
     values["pkiInitJob"] = {"resources": CERTGEN_RESOURCES}
     for section, image_key in (
@@ -105,22 +110,12 @@ def _gateway_values(
             image["repository"] = f"{registry}/{image['repository']}"
         values[section] = {"image": image}
 
-    if auth_mode == "oidc":
-        issuer = gateway_auth.get("issuer")
-        client_id = gateway_auth.get("client_id")
-        audience = gateway_auth.get("audience")
-        if not all(isinstance(value, str) and value for value in (issuer, client_id, audience)):
-            raise InstallRenderError(
-                "OIDC gateway rendering requires issuer, client ID and audience"
-            )
-        values["server"]["tls"]["clientCaSecretName"] = ""
-        values["gatewayConfig"]["openshell.gateway"]["oidc"] = {
-            "issuer": issuer,
-            "audience": audience,
-            "roles_claim": "roles",
-            "admin_role": "openshell-admin",
-            "user_role": "openshell-user",
-        }
+    if not client_ca_secret_name.startswith("aharush-tandem-"):
+        raise InstallRenderError("Gateway client CA Secret must use the aharush-tandem prefix")
+    if not sandbox_client_tls_secret_name.startswith("aharush-tandem-"):
+        raise InstallRenderError(
+            "sandbox client TLS Secret must use the aharush-tandem prefix"
+        )
     return values
 
 
@@ -158,32 +153,49 @@ def render_gateway(
     output_dir: Path,
     installation_id: str,
     namespace: str,
+    sandbox_namespace: str,
     workspace_size: str,
     storage_class: str | None,
     resources: Mapping[str, Mapping[str, str]],
-    gateway_auth: Mapping[str, Any],
+    client_ca_secret_name: str,
+    sandbox_client_tls_secret_name: str,
     platform_images: Mapping[str, str],
 ) -> RenderedGateway:
     values = _gateway_values(
         installation_id=installation_id,
         namespace=namespace,
+        sandbox_namespace=sandbox_namespace,
         workspace_size=workspace_size,
         storage_class=storage_class,
         resources=resources,
-        gateway_auth=gateway_auth,
+        client_ca_secret_name=client_ca_secret_name,
+        sandbox_client_tls_secret_name=sandbox_client_tls_secret_name,
         platform_images=platform_images,
     )
+    operator_values = yaml.safe_load(yaml.safe_dump(values))
+    operator_values["server"]["tls"] = {
+        "enableMtls": True,
+        "clientCaSecretName": client_ca_secret_name,
+        "clientTlsSecretName": sandbox_client_tls_secret_name,
+    }
+    operator_values["gatewayConfig"]["openshell.gateway"]["mtls_auth"]["operator_enabled"] = True
+    operator_values["pkiInitJob"] = {"enabled": False}
     patched_chart = prepare_gateway_chart(chart, output_dir, installation_id)
     values_dir = output_dir / "values"
     values_dir.mkdir(mode=0o700, exist_ok=True)
     values_path = values_dir / "gateway-values.yaml"
+    operator_values_path = values_dir / "gateway-operator-values.yaml"
     post_renderer = output_dir / "gateway-post-renderer.py"
-    write_post_renderer(post_renderer, installation_id, namespace)
+    write_post_renderer(post_renderer, installation_id, namespace, sandbox_namespace)
     values_path.write_text(yaml.safe_dump(values, sort_keys=True), encoding="utf-8")
+    operator_values_path.write_text(
+        yaml.safe_dump(operator_values, sort_keys=True), encoding="utf-8"
+    )
     os.chmod(values_path, 0o600)
+    os.chmod(operator_values_path, 0o600)
 
     release = f"{installation_id}-os"
-    documents = _render_helm(patched_chart, release, namespace, values_path, post_renderer)
+    documents = _render_helm(patched_chart, release, namespace, operator_values_path, post_renderer)
     for document in documents:
         if document.get("kind") in CLUSTER_SCOPED_KINDS:
             continue
@@ -194,6 +206,7 @@ def render_gateway(
     return RenderedGateway(
         chart=patched_chart,
         values=values_path,
+        operator_values=operator_values_path,
         post_renderer=post_renderer,
         documents=tuple(documents),
     )

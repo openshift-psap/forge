@@ -13,6 +13,7 @@ from .foundation import InstallRenderError, _run, _sha256, _write_json
 
 AGENT_SANDBOX_ASSET = "agent-sandbox-v1.0.2.yaml"
 OPENSHELL_CHART_ASSET = "helm-chart-0.1.8.tgz"
+OPENSHELL_WORKSPACE_CHART_ASSET = "openshell-workspace-0.1.8.tgz"
 
 CERTGEN_RESOURCES = {
     "requests": {"cpu": "100m", "memory": "128Mi"},
@@ -28,14 +29,30 @@ PINNED_INSTALL_ASSETS = {
         "version": "0.1.8",
         "sha256": "271368019433b7e5c0668757cdd880302a044924eb37077aef82a95d814efd84",
     },
+    OPENSHELL_WORKSPACE_CHART_ASSET: {
+        "chart": "oci://ghcr.io/nvidia/openshell/openshell-workspace",
+        "version": "0.1.8",
+    },
 }
 
 
-def fetch_pinned_install_assets(output_dir: Path) -> dict[str, Path]:
+def fetch_pinned_install_assets(
+    output_dir: Path, *, workspace_chart_sha256: str | None
+) -> dict[str, Path]:
     """Fetch the reviewed release files and verify their immutable SHA-256 pins."""
     output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     paths = {name: output_dir / name for name in PINNED_INSTALL_ASSETS}
-    for name, details in PINNED_INSTALL_ASSETS.items():
+    for name, source_details in PINNED_INSTALL_ASSETS.items():
+        details = dict(source_details)
+        if name == OPENSHELL_WORKSPACE_CHART_ASSET:
+            if workspace_chart_sha256 is not None and not re.fullmatch(
+                r"[0-9a-f]{64}", workspace_chart_sha256
+            ):
+                raise InstallRenderError(
+                    "sandbox.workspace_chart_sha256 must be a 64-character lowercase SHA-256"
+                )
+            if workspace_chart_sha256 is not None:
+                details["sha256"] = workspace_chart_sha256
         path = paths[name]
         if not path.is_file():
             if "url" in details:
@@ -67,10 +84,11 @@ def fetch_pinned_install_assets(output_dir: Path) -> dict[str, Path]:
                 )
         os.chmod(path, 0o600)
         actual = _sha256(path)
-        if actual != details["sha256"]:
+        expected_sha256 = details.get("sha256")
+        if expected_sha256 is not None and actual != expected_sha256:
             raise InstallRenderError(
                 f"pinned install asset checksum mismatch for {name}: expected "
-                f"{details['sha256']}, got {actual}"
+                f"{expected_sha256}, got {actual}"
             )
     return paths
 

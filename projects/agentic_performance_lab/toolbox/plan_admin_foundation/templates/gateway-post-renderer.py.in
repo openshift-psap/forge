@@ -6,6 +6,7 @@ installation_id = ${installation_id}
 certgen_resources = ${certgen_resources}
 cluster_scoped_kinds = ${cluster_scoped_kinds}
 default_namespace = ${namespace}
+sandbox_namespace = ${sandbox_namespace}
 documents = list(yaml.safe_load_all(sys.stdin.read()))
 sandbox_reader_role = f"{installation_id}-gateway-sandbox-reader"
 documents.extend(
@@ -13,7 +14,7 @@ documents.extend(
         {
             "apiVersion": "rbac.authorization.k8s.io/v1",
             "kind": "Role",
-            "metadata": {"name": sandbox_reader_role},
+            "metadata": {"name": sandbox_reader_role, "namespace": sandbox_namespace},
             "rules": [
                 {
                     "apiGroups": ["agents.x-k8s.io"],
@@ -25,7 +26,7 @@ documents.extend(
         {
             "apiVersion": "rbac.authorization.k8s.io/v1",
             "kind": "RoleBinding",
-            "metadata": {"name": sandbox_reader_role},
+            "metadata": {"name": sandbox_reader_role, "namespace": sandbox_namespace},
             "subjects": [
                 {
                     "kind": "ServiceAccount",

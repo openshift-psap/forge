@@ -27,6 +27,9 @@ from projects.agentic_performance_lab.toolbox.uninstall_agent_sandbox_controller
 from projects.agentic_performance_lab.toolbox.uninstall_openshell_gateway import (
     main as gateway_cleanup,
 )
+from projects.agentic_performance_lab.toolbox.verify_admin_foundation_cleanup import (
+    main as cleanup_verification,
+)
 
 INSTALLATION_ID = "aharush-tandem-lab01"
 CONTEXT = "explicit-target"
@@ -35,6 +38,7 @@ IDENTITY = "system:admin"
 NAMESPACES = {
     "controller": f"{INSTALLATION_ID}-controller",
     "gateway": f"{INSTALLATION_ID}-os",
+    "run": f"{INSTALLATION_ID}-run",
 }
 
 
@@ -60,6 +64,7 @@ def _approved_install_report(tmp_path: Path) -> tuple[Path, str, dict]:
         ],
         "cluster_scoped": [
             {"kind": "Namespace", "namespace": "", "name": NAMESPACES["gateway"]},
+            {"kind": "Namespace", "namespace": "", "name": NAMESPACES["run"]},
             {"kind": "ClusterRole", "namespace": "", "name": f"{INSTALLATION_ID}-gateway"},
             {"kind": "ClusterRole", "namespace": "", "name": f"{INSTALLATION_ID}-controller"},
         ],
@@ -104,6 +109,12 @@ def test_cleanup_accepts_a_valid_legacy_install_report(
 ) -> None:
     install_report, _, report = _approved_install_report(tmp_path)
     report.pop("infrastructure_namespaces")
+    legacy_namespaces = {key: NAMESPACES[key] for key in ("controller", "gateway")}
+    report["resource_names"]["cluster_scoped"] = [
+        item
+        for item in report["resource_names"]["cluster_scoped"]
+        if item.get("name") != NAMESPACES["run"]
+    ]
     legacy_payload = {
         "files": report["sha256"],
         "pinned_assets": report["pinned_assets"],
@@ -118,14 +129,14 @@ def test_cleanup_accepts_a_valid_legacy_install_report(
     install_report.write_text(json.dumps(report), encoding="utf-8")
     monkeypatch.setattr(approval, "_verify_target", Mock(return_value=(SERVER, IDENTITY)))
 
-    assert approval.report_namespaces(install_report) == NAMESPACES
+    assert approval.report_namespaces(install_report) == legacy_namespaces
     _, loaded_report = approval.require_approved_installation(
         kubeconfig=tmp_path / "target.kubeconfig",
         target_context=CONTEXT,
         expected_api_server=SERVER,
         install_report=install_report,
         review_sha256=digest,
-        namespaces=NAMESPACES,
+        namespaces=legacy_namespaces,
     )
 
     assert loaded_report == report
@@ -177,10 +188,55 @@ def test_gateway_cluster_inventory_excludes_controller_resources_and_namespaces(
     ]
 
 
+def test_helm_release_ownership_requires_exact_release_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resource = {
+        "metadata": {
+            "name": "workspace-network-policy",
+            "labels": {"app.kubernetes.io/managed-by": "Helm"},
+            "annotations": {
+                "meta.helm.sh/release-name": f"{INSTALLATION_ID}-workspace",
+                "meta.helm.sh/release-namespace": NAMESPACES["run"],
+            },
+        }
+    }
+    monkeypatch.setattr(approval, "read_optional_resource", Mock(return_value=resource))
+
+    assert (
+        approval.require_helm_release_ownership(
+            [],
+            kind="NetworkPolicy",
+            name="workspace-network-policy",
+            namespace=NAMESPACES["run"],
+            release=f"{INSTALLATION_ID}-workspace",
+            release_namespace=NAMESPACES["run"],
+        )
+        == resource
+    )
+
+    resource["metadata"]["annotations"]["meta.helm.sh/release-name"] = "other-release"
+    with pytest.raises(AdminFoundationError, match="outside Helm release"):
+        approval.require_helm_release_ownership(
+            [],
+            kind="NetworkPolicy",
+            name="workspace-network-policy",
+            namespace=NAMESPACES["run"],
+            release=f"{INSTALLATION_ID}-workspace",
+            release_namespace=NAMESPACES["run"],
+        )
+
+
 def test_cleanup_plan_preflights_owned_objects_and_retains_shared_crd(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     install_report, digest, report = _approved_install_report(tmp_path)
+    runtime_secret = {
+        "kind": "Secret",
+        "name": f"{INSTALLATION_ID}-sandbox-client-tls",
+        "namespace": NAMESPACES["run"],
+    }
+    report["resource_names"]["runtime_managed"] = [runtime_secret]
     output_report = tmp_path / "cleanup-plan.json"
     kubeconfig = tmp_path / "target.kubeconfig"
     args = SimpleNamespace(
@@ -211,6 +267,7 @@ def test_cleanup_plan_preflights_owned_objects_and_retains_shared_crd(
     for step in (
         cleanup_plan.verify_installation,
         cleanup_plan.inspect_gateway_release,
+        cleanup_plan.inspect_workspace_release,
         cleanup_plan.check_controller_resources,
         cleanup_plan.record_cleanup_plan,
     ):
@@ -226,9 +283,70 @@ def test_cleanup_plan_preflights_owned_objects_and_retains_shared_crd(
         }
     ]
     assert saved["gateway_cluster_scoped_resources"] == approval.gateway_cluster_resources(report)
+    assert saved["runtime_managed_secrets"] == [runtime_secret]
+    assert saved["run_secret_scope"] == "removed with the dedicated run namespace"
     assert all(
         call.kwargs["kind"] != "CustomResourceDefinition" for call in can_delete.call_args_list
     )
+
+
+def test_cleanup_verification_accepts_gateway_rbac_in_run_namespace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_report, digest, report = _approved_install_report(tmp_path)
+    cleanup_plan_report = tmp_path / "cleanup-plan.json"
+    gateway_resources = [
+        {
+            "kind": "Role",
+            "name": f"{INSTALLATION_ID}-gateway-sandbox-reader",
+            "namespace": NAMESPACES["run"],
+        },
+        {
+            "kind": "RoleBinding",
+            "name": f"{INSTALLATION_ID}-gateway-sandbox-reader",
+            "namespace": NAMESPACES["run"],
+        },
+        {
+            "kind": "StatefulSet",
+            "name": "gateway",
+            "namespace": NAMESPACES["gateway"],
+        },
+    ]
+    cleanup_plan_report.write_text(
+        json.dumps(
+            {
+                "schema": "aharush-tandem/admin-foundation-cleanup/v1",
+                "status": "CLEANUP_READY",
+                "installation_id": INSTALLATION_ID,
+                "review_sha256": digest,
+                "infrastructure_namespaces": NAMESPACES,
+                "target": {"api_server": SERVER, "context": CONTEXT, "identity": IDENTITY},
+                "gateway_release_resources": gateway_resources,
+                "gateway_cluster_scoped_resources": [],
+                "workspace_release_resources": [],
+                "workspace_release": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        cleanup_verification,
+        "require_approved_installation",
+        Mock(return_value=([], report)),
+    )
+    args = SimpleNamespace(
+        kubeconfig=tmp_path / "target.kubeconfig",
+        target_context=CONTEXT,
+        expected_api_server=SERVER,
+        install_report=install_report,
+        review_sha256=digest,
+        cleanup_plan_report=cleanup_plan_report,
+    )
+    ctx = SimpleNamespace()
+
+    cleanup_verification.verify_review.original_func(args, ctx)
+
+    assert ctx.gateway_resources == gateway_resources
 
 
 def test_gateway_inventory_parser_supports_cluster_scoped_helm_resources(
@@ -269,6 +387,62 @@ metadata:
     assert resources == [
         {"kind": "ClusterRole", "name": f"{INSTALLATION_ID}-reader", "namespace": ""},
         {"kind": "StatefulSet", "name": "gateway", "namespace": NAMESPACES["gateway"]},
+    ]
+
+
+def test_gateway_inventory_allows_reviewed_sandbox_namespace_resources(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    commands = Mock(
+        side_effect=[
+            '[{"name":"aharush-tandem-lab01-os","namespace":"aharush-tandem-lab01-os"}]',
+            f"""apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {INSTALLATION_ID}-gateway-sandbox-reader
+  namespace: {NAMESPACES["run"]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {INSTALLATION_ID}-gateway-sandbox-reader
+  namespace: {NAMESPACES["run"]}
+subjects:
+- kind: ServiceAccount
+  name: {INSTALLATION_ID}-gateway
+  namespace: {NAMESPACES["gateway"]}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {INSTALLATION_ID}-gateway-sandbox-reader
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: gateway
+  namespace: {NAMESPACES["gateway"]}
+""",
+        ]
+    )
+    monkeypatch.setattr(approval, "_run", commands)
+    monkeypatch.setattr(
+        approval,
+        "read_optional_resource",
+        lambda *_args, **_kwargs: {"metadata": {"name": NAMESPACES["gateway"]}},
+    )
+
+    resources = approval.gateway_release_objects(
+        kubeconfig=tmp_path / "target.kubeconfig",
+        target_context=CONTEXT,
+        namespace=NAMESPACES["gateway"],
+        release=f"{INSTALLATION_ID}-os",
+        allowed_namespaces=frozenset((NAMESPACES["gateway"], NAMESPACES["run"])),
+    )
+
+    assert [resource["namespace"] for resource in resources] == [
+        NAMESPACES["run"],
+        NAMESPACES["run"],
+        NAMESPACES["gateway"],
     ]
 
 

@@ -7,18 +7,27 @@ import os
 from pathlib import Path
 from typing import Any
 
+from projects.agentic_performance_lab.toolbox.delete_openshell_backend_sandbox import (
+    main as delete_backend_sandbox,
+)
 from projects.agentic_performance_lab.toolbox.delete_openshell_gateway_namespace import (
     main as delete_gateway_namespace,
 )
-from projects.agentic_performance_lab.toolbox.plan_admin_cleanup import main as plan_cleanup
-from projects.agentic_performance_lab.toolbox.plan_admin_foundation.validation import (
-    validate_api_server,
+from projects.agentic_performance_lab.toolbox.delete_openshell_run_namespace import (
+    main as delete_run_namespace,
 )
+from projects.agentic_performance_lab.toolbox.delete_openshell_workspace import (
+    main as delete_workspace,
+)
+from projects.agentic_performance_lab.toolbox.plan_admin_cleanup import main as plan_cleanup
 from projects.agentic_performance_lab.toolbox.uninstall_agent_sandbox_controller import (
     main as uninstall_controller,
 )
 from projects.agentic_performance_lab.toolbox.uninstall_openshell_gateway import (
     main as uninstall_gateway,
+)
+from projects.agentic_performance_lab.toolbox.uninstall_openshell_workspace import (
+    main as uninstall_workspace,
 )
 from projects.agentic_performance_lab.toolbox.verify_admin_foundation_cleanup import (
     main as verify_cleanup,
@@ -75,11 +84,12 @@ def run(*, install_report: str | Path, review_sha256: str) -> int:
         kubeconfig = Path(target["kubeconfig"])
         if not kubeconfig.is_absolute():
             raise RuntimeError("target kubeconfig path must be absolute")
-        validate_api_server(target["expected_api_server"])
         if len(review_sha256) != 64 or any(
             character not in "0123456789abcdef" for character in review_sha256
         ):
             raise RuntimeError("review-sha256 must be the 64-character install review hash")
+
+        install_document = json.loads(install_report.read_text(encoding="utf-8"))
 
         cluster = {
             "kubeconfig": kubeconfig,
@@ -93,6 +103,27 @@ def run(*, install_report: str | Path, review_sha256: str) -> int:
         namespaces = plan["infrastructure_namespaces"]
         installation_id = plan["installation_id"]
         release = f"{installation_id}-os"
+
+        if plan.get("workspace_release"):
+            gateway_cleanup = plan.get("gateway_workspace_cleanup") or {}
+            if gateway_cleanup.get("workspace_present") or gateway_cleanup.get("sandbox_present"):
+                files = install_document["diff_files"]
+                gateway_access = {
+                    **cluster,
+                    "gateway_client_config": Path(files["gateway_client_config"]),
+                    "runtime_workloads": Path(files["runtime_workloads"]),
+                }
+                delete_backend_sandbox.run(**gateway_access)
+                delete_workspace.run(**gateway_access)
+            uninstall_workspace.run(
+                **cluster,
+                namespace=namespaces["run"],
+                release=plan["workspace_release"],
+            )
+            delete_run_namespace.run(
+                **cluster,
+                namespace=namespaces["run"],
+            )
 
         uninstall_gateway.run(
             **cluster,
@@ -117,6 +148,7 @@ def run(*, install_report: str | Path, review_sha256: str) -> int:
                 "source_install_report": str(install_report),
                 "cleanup_report": str(cleanup_report_path),
                 "retained_shared_crd": report["retained_shared_crd"],
+                "workspace_release_removed": report.get("workspace_release_removed", True),
             },
         )
     except Exception as exc:

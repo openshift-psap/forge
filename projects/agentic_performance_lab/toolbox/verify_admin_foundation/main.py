@@ -33,6 +33,7 @@ def run(
     controller_name: str,
     gateway_namespace: str,
     gateway_name: str,
+    client_tls_secret_name: str,
 ) -> dict[str, Any]:
     """Verify the installed CRD, controller, Gateway endpoint, and TLS bundles."""
     validate_api_server(expected_api_server)
@@ -107,7 +108,7 @@ def check_gateway(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
 @task
 def check_gateway_tls(args: SimpleNamespace, ctx: SimpleNamespace) -> str:
     """Verify the two named TLS bundles without writing Secret data to artifacts."""
-    names = ("openshell-client-tls", "openshell-server-tls")
+    names = (args.client_tls_secret_name, "openshell-server-tls")
     for name in names:
         secret = _read_json(ctx.oc, "get", "secret", name, "-n", args.gateway_namespace)
         if not _validate_tls_secret(secret.get("data") or {}):

@@ -12,6 +12,7 @@ import yaml
 from projects.agentic_performance_lab.toolbox.plan_admin_foundation.foundation import (
     AdminFoundationError,
     _run,
+    _sha256,
 )
 from projects.agentic_performance_lab.toolbox.plan_admin_foundation.manifests import (
     CLUSTER_SCOPED_KINDS,
@@ -54,7 +55,13 @@ def require_approved_installation(
         source = report["source"]
         if (
             report.get("schema") != INSTALL_REPORT_SCHEMA
-            or report.get("status") != "READY_ADMIN_FOUNDATION"
+            or report.get("status")
+            not in {
+                "READY_ADMIN_FOUNDATION",
+                "READY_BACKEND_SANDBOX",
+                "INSTALLING",
+                "NOT_READY",
+            }
             or report.get("apply_requested") is not True
             or report.get("review_sha256") != review_sha256
         ):
@@ -82,7 +89,8 @@ def require_approved_installation(
             not isinstance(recorded_namespaces, dict)
             or not namespaces
             or any(
-                role not in {"controller", "gateway"} or recorded_namespaces.get(role) != name
+                role not in {"controller", "gateway", "run"}
+                or recorded_namespaces.get(role) != name
                 for role, name in namespaces.items()
             )
         ):
@@ -111,7 +119,7 @@ def require_approved_installation(
 
 
 def report_namespaces(install_report: Path) -> dict[str, str]:
-    """Read and validate the two infrastructure namespace names from the install report."""
+    """Read and validate all Forge-owned namespaces from the install report."""
     try:
         report = json.loads(install_report.read_text(encoding="utf-8"))
         namespaces = report.get("infrastructure_namespaces")
@@ -123,7 +131,7 @@ def report_namespaces(install_report: Path) -> dict[str, str]:
         ) from exc
     if (
         not isinstance(namespaces, dict)
-        or set(namespaces) != {"controller", "gateway"}
+        or set(namespaces) not in ({"controller", "gateway"}, {"controller", "gateway", "run"})
         or any(
             not isinstance(namespace, str) or not namespace.startswith("aharush-tandem-")
             for namespace in namespaces.values()
@@ -133,6 +141,18 @@ def report_namespaces(install_report: Path) -> dict[str, str]:
             "install report must identify the controller and Gateway namespaces"
         )
     return namespaces
+
+
+def verify_install_report_inputs(report: dict[str, Any], inputs: dict[str, Path]) -> None:
+    """Require cleanup inputs to be the original, hashed files from prepare."""
+    try:
+        for key, path in inputs.items():
+            if path.resolve() != Path(report["diff_files"][key]).resolve():
+                raise AdminFoundationError(f"wrong reviewed install input: {key}")
+            if not path.is_file() or _sha256(path) != report["sha256"][key]:
+                raise AdminFoundationError(f"reviewed install input changed: {key}")
+    except (OSError, KeyError, TypeError) as exc:
+        raise AdminFoundationError("could not validate reviewed install inputs") from exc
 
 
 def _legacy_namespaces(report: dict[str, Any]) -> dict[str, str]:
@@ -227,6 +247,13 @@ def _validate_resource_inventory(report: dict[str, Any], namespaces: dict[str, s
         for item in cluster_scoped
     ):
         raise AdminFoundationError("install report has no expected infrastructure namespaces")
+    if "run" in namespaces and not any(
+        isinstance(item, dict)
+        and item.get("kind") == "Namespace"
+        and item.get("name") == namespaces["run"]
+        for item in cluster_scoped
+    ):
+        raise AdminFoundationError("install report has no expected run namespace")
     for item in [*controller, *cluster_scoped, *namespaced]:
         if not isinstance(item, dict) or not item.get("kind") or not item.get("name"):
             raise AdminFoundationError("install report contains an invalid resource name")
@@ -236,6 +263,17 @@ def _validate_resource_inventory(report: dict[str, Any], namespaces: dict[str, s
         elif item.get("namespace"):
             if item["namespace"] not in namespaces.values():
                 raise AdminFoundationError("install report contains an unexpected namespace")
+    runtime_managed = resource_names.get("runtime_managed", [])
+    if not isinstance(runtime_managed, list):
+        raise AdminFoundationError("install report has an invalid runtime-managed inventory")
+    for item in runtime_managed:
+        if (
+            not isinstance(item, dict)
+            or item.get("kind") != "Secret"
+            or not item.get("name")
+            or item.get("namespace") not in namespaces.values()
+        ):
+            raise AdminFoundationError("install report has an invalid runtime-managed Secret")
 
 
 def gateway_cluster_resources(report: dict[str, Any]) -> list[dict[str, str]]:
@@ -289,6 +327,35 @@ def require_installation_ownership(
     return document
 
 
+def require_helm_release_ownership(
+    oc: list[str],
+    *,
+    kind: str,
+    name: str,
+    namespace: str,
+    release: str,
+    release_namespace: str,
+) -> dict[str, Any] | None:
+    """Require the live object's Helm metadata to match the reviewed release."""
+    document = read_optional_resource(oc, kind=kind, name=name, namespace=namespace)
+    if document is None:
+        return None
+    metadata = document.get("metadata")
+    labels = metadata.get("labels") if isinstance(metadata, dict) else None
+    annotations = metadata.get("annotations") if isinstance(metadata, dict) else None
+    if (
+        not isinstance(labels, dict)
+        or labels.get("app.kubernetes.io/managed-by") != "Helm"
+        or not isinstance(annotations, dict)
+        or annotations.get("meta.helm.sh/release-name") != release
+        or annotations.get("meta.helm.sh/release-namespace") != release_namespace
+    ):
+        raise AdminFoundationError(
+            f"refusing to remove {kind} {name} outside Helm release {release}"
+        )
+    return document
+
+
 def can_delete(oc: list[str], *, kind: str, namespace: str | None = None) -> None:
     """Fail before cleanup begins when the target identity cannot delete an object type."""
     resource = KIND_TO_API_RESOURCE.get(kind)
@@ -303,6 +370,40 @@ def can_delete(oc: list[str], *, kind: str, namespace: str | None = None) -> Non
         != "yes"
     ):
         raise AdminFoundationError(f"target identity cannot delete {resource}{scope}")
+
+
+def can_gateway_port_forward(oc: list[str], *, namespace: str) -> None:
+    """Require the read and port-forward rights used by authenticated Gateway calls."""
+    for verb, resource in (
+        ("get", "services"),
+        ("get", "pods"),
+        ("list", "pods"),
+        ("create", "pods/portforward"),
+    ):
+        command = [*oc, "auth", "can-i", verb, resource, "-n", namespace]
+        if (
+            _run(command, operation=f"Check permission for Gateway access in {namespace}")
+            .strip()
+            .lower()
+            != "yes"
+        ):
+            raise AdminFoundationError(
+                f"target identity lacks required permission: {verb} {resource} in namespace {namespace}"
+            )
+
+
+def can_read_gateway_auth_secrets(oc: list[str], *, namespace: str) -> None:
+    """Require read access to Gateway TLS and test operator credentials."""
+    command = [*oc, "auth", "can-i", "get", "secrets", "-n", namespace]
+    if (
+        _run(command, operation=f"Check Gateway Secret read permission in {namespace}")
+        .strip()
+        .lower()
+        != "yes"
+    ):
+        raise AdminFoundationError(
+            f"target identity lacks required permission: get secrets in namespace {namespace}"
+        )
 
 
 def delete_owned_resource(
@@ -336,9 +437,23 @@ def delete_owned_resource(
 
 
 def gateway_release_objects(
-    *, kubeconfig: Path, target_context: str, namespace: str, release: str
+    *,
+    kubeconfig: Path,
+    target_context: str,
+    namespace: str,
+    release: str,
+    allowed_namespaces: frozenset[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Return names from the exact Helm release manifest without exposing its contents."""
+    release_namespaces = (
+        frozenset((namespace,)) if allowed_namespaces is None else allowed_namespaces
+    )
+    if (
+        not release_namespaces
+        or namespace not in release_namespaces
+        or any(not item for item in release_namespaces)
+    ):
+        raise AdminFoundationError("Helm release namespace allowlist is invalid")
     oc = ["oc", "--kubeconfig", str(kubeconfig), "--context", target_context]
     if read_optional_resource(oc, kind="namespace", name=namespace) is None:
         return []
@@ -391,7 +506,7 @@ def gateway_release_objects(
                 )
             if kind not in CLUSTER_SCOPED_KINDS:
                 item_namespace = metadata.get("namespace")
-                if item_namespace != namespace:
+                if item_namespace not in release_namespaces:
                     raise AdminFoundationError("Helm release contains an unexpected namespace")
             objects.append(
                 {
