@@ -3,17 +3,18 @@
 from subprocess import CalledProcessError
 
 from projects.ag_praxis.toolbox.praxis_standalone.multiturn_praxis.resources import (
-    check_existing,
     check_serving_certificate,
     create,
+    delete,
     lookup,
+    matches_existing,
 )
 from projects.ag_praxis.toolbox.praxis_standalone.multiturn_praxis.settings import (
     OWNER,
     PRAXIS_SERVICE,
     validate_settings,
 )
-from projects.cluster.toolbox.workloads import capture_workload
+from projects.cluster.toolbox.deploy_postgres.workloads import capture_workload
 from projects.core.dsl import always, entrypoint, execute_tasks, retry, task
 
 from .pod_readiness import deployment_pod_progress
@@ -27,8 +28,9 @@ def run(*, namespace: str, connection: dict, stack: dict):
     In provision mode, standalone_cli.py calls deploy_k8s_vllm_sim with
     wait_for_ready=False to create or retain the simulator Deployment and Service.
     This toolbox waits for the simulator Pod to be Running and Ready, then
-    inspects the gateway resources. It creates or verifies the Praxis Service
-    first, then the Deployment, and waits for the Praxis Pod to become Ready.
+    inspects the gateway resources. It keeps or rewrites the Praxis Service, then
+    deletes and recreates the Deployment so every run rolls out a fresh Pod, and
+    waits for that Pod to become Running and Ready.
     """
     validate_settings(stack)
     return execute_tasks(locals())
@@ -64,15 +66,23 @@ def inspect_gateway_resources(args, ctx):
     ctx.service, ctx.deployment = wanted["Service"], wanted["Deployment"]
     live_service = lookup(ctx.service)
     if live_service is not None:
-        check_existing(ctx.service, live_service)
+        # Drift is rewritten by _ensure; only ownership, liveness and certificates precede writes.
+        matches_existing(ctx.service, live_service)
     deployment = lookup(ctx.deployment)
     if deployment is not None:
-        check_existing(ctx.deployment, deployment)
+        matches_existing(ctx.deployment, deployment)
     check_serving_certificate(args.namespace, PRAXIS_SERVICE, live_service)
 
 
-def _ensure(obj, *, artifact_dir):
-    """Create missing resources without applying changes to a concurrent creator's object."""
+def _ensure(obj, *, artifact_dir, recreate=False):
+    """Create the resource, keep a matching one, or rewrite a drifted one.
+
+    A concurrent creator's object that already carries the reviewed manifest is kept
+    as-is, unless recreate is set: the live object is then deleted and recreated from
+    the reviewed manifest even when it matches. A live object owned by this
+    provisioner but drifted from the reviewed manifest is always deleted and
+    recreated from it.
+    """
     existing = lookup(obj)
     if existing is None:
         try:
@@ -91,9 +101,13 @@ def _ensure(obj, *, artifact_dir):
                     f"{obj['kind']}/{obj['metadata']['name']} disappeared during concurrent creation"
                 ) from exc
 
-    check_existing(obj, existing)
-    if obj["kind"] == "Service":
-        check_serving_certificate(obj["metadata"]["namespace"], PRAXIS_SERVICE, existing)
+    if matches_existing(obj, existing) and not recreate:
+        if obj["kind"] == "Service":
+            check_serving_certificate(obj["metadata"]["namespace"], PRAXIS_SERVICE, existing)
+        return
+
+    delete(obj)
+    create(obj, artifact_dir=artifact_dir)
 
 
 @task
@@ -103,9 +117,9 @@ def create_or_verify_gateway_service(args, ctx):
 
 
 @task
-def create_or_verify_gateway_deployment(args, ctx):
-    """Create the gateway or verify the retained Deployment."""
-    _ensure(ctx.deployment, artifact_dir=args.artifact_dir)
+def recreate_gateway_deployment(args, ctx):
+    """Delete and recreate the gateway so the waits observe a fresh rollout."""
+    _ensure(ctx.deployment, artifact_dir=args.artifact_dir, recreate=True)
 
 
 @retry(attempts=13, delay=5, backoff=1)

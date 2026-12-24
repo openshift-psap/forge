@@ -30,65 +30,65 @@ filter_chains:
       - filter: headers
         request_remove: [authorization]
       - filter: ai_operation
-      - filter: openai_responses_request
-        initialize_state: false
-        on_invalid: reject
-        headers:
-          format: x-praxis-ai-format
-          model: x-praxis-ai-model
-          stream: x-praxis-ai-stream
-      - filter: openai_responses_request
-        on_invalid: reject
-        headers:
-          format: null
-          model: null
-          stream: null
-          mode: null
+      # - filter: openai_responses_request
+      #   initialize_state: false
+      #   on_invalid: reject
+      #   headers:
+      #     format: x-praxis-ai-format
+      #     model: x-praxis-ai-model
+      #     stream: x-praxis-ai-stream
+      # - filter: openai_responses_request
+      #   on_invalid: reject
+      #   headers:
+      #     format: null
+      #     model: null
+      #     stream: null
+      #     mode: null
       - filter: state_owner
         mode: single_tenant
         tenant_id: default
-      - filter: openai_responses_store
-        backend: postgres
-        database_url: "postgres://praxis@postgres.{{ namespace }}.svc:{{ postgres_port }}/praxis"
-        responses_table: openai_responses
-        conversations_table: openai_conversations
-        allow_private_database_url: true
-        ssl_mode: verify-full
-        ssl_root_cert: /etc/praxis/pg-ca/ca.crt
-        pool:
-          max_connections: 64
-          min_connections: 16
-          idle_timeout_secs: 600
-          acquire_timeout_secs: 30
-      - filter: openai_responses_rehydrate
-      - filter: iterative_request_router
-        initial_step: inference
-        max_iterations: 4
-        timeout_ms: 120000
-        step_timeout_ms: 120000
-        steps:
-          - name: inference
-            filters:
-              # Preserve the ordering in the requested upstream example.
-              - filter: openai_stream_events
-                timeout_secs: 120
-              - filter: openai_agentic_loop
-                max_infer_iters: 4
-              # Rich-client tool compatibility is omitted for text-only benchmarks.
-              - filter: openai_responses_proxy
-              - filter: router
-                routes:
-                  - path_prefix: "/"
-                    cluster: inference-backend
-              - filter: load_balancer
-                clusters:
-                  - name: inference-backend
-                    endpoints: ["{{ simulator_host }}:8000"]
-                    trusted_private_endpoints: ["{{ simulator_host }}"]
-                    connection_timeout_ms: 5000
-                    read_timeout_ms: 120000
-                    write_timeout_ms: 30000
-                    idle_timeout_ms: 60000
-            on_result:
-              - default: true
-                done: true
+      # - filter: openai_responses_store
+      #   backend: postgres
+      #   database_url: "postgres://praxis@postgres.{{ namespace }}.svc:{{ postgres_port }}/praxis"
+      #   responses_table: openai_responses
+      #   conversations_table: openai_conversations
+      #   allow_private_database_url: true
+      #   ssl_mode: verify-full
+      #   ssl_root_cert: /etc/praxis/pg-ca/ca.crt
+      #   pool:
+      #     max_connections: 64
+      #     min_connections: 16
+      #     idle_timeout_secs: 600
+      #     acquire_timeout_secs: 30
+      # - filter: openai_responses_rehydrate
+      # - filter: iterative_request_router
+      #   initial_step: inference
+      #   max_iterations: 4
+      #   timeout_ms: 120000
+      #   step_timeout_ms: 120000
+      #   steps:
+      #     - name: inference
+      #       filters:
+      #         # Preserve the ordering in the requested upstream example.
+      #         - filter: openai_stream_events
+      #           timeout_secs: 120
+      #         - filter: openai_agentic_loop
+      #           max_infer_iters: 4
+      #         # Rich-client tool compatibility is omitted for text-only benchmarks.
+      #         - filter: openai_responses_proxy
+      #         - filter: router
+      #           routes:
+      #             - path_prefix: "/"
+      #               cluster: inference-backend
+      #         - filter: load_balancer
+      #           clusters:
+      #             - name: inference-backend
+      #               endpoints: ["{{ simulator_host }}:8000"]
+      #               trusted_private_endpoints: ["{{ simulator_host }}"]
+      #               connection_timeout_ms: 5000
+      #               read_timeout_ms: 120000
+      #               write_timeout_ms: 30000
+      #               idle_timeout_ms: 60000
+      #       on_result:
+      #         - default: true
+      #           done: true

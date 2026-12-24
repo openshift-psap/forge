@@ -78,23 +78,42 @@ def _canonical_policy(obj):
     return obj | {"data": obj["data"] | {key: policy}}
 
 
-def check_existing(wanted, actual):
+def matches_existing(wanted, actual):
+    """Whether a live resource still carries the reviewed manifest.
+
+    Terminating, unowned and nonconforming claims raise. Content drift on other
+    kinds returns False so the caller can either reject or replace the object.
+    """
     kind, name = wanted["kind"], wanted["metadata"]["name"]
     if actual["metadata"].get("deletionTimestamp"):
         raise ValueError(f"{kind}/{name} is terminating")
     if kind == "Namespace":
-        return
+        return True
     if kind == "PersistentVolumeClaim":
         check_existing_claim(wanted, actual)
-        return
+        return True
     if not matches_declared_fields(OWNER, actual["metadata"].get("labels", {})):
         raise ValueError(
             f"Existing {kind}/{name} is not owned by this provisioner; use reuse for the live stack"
         )
     if kind == "ConfigMap" and name == "praxis-file-policy":
         wanted, actual = _canonical_policy(wanted), _canonical_policy(actual)
-    if not matches_declared_fields(wanted, actual):
+    return matches_declared_fields(wanted, actual)
+
+
+def check_existing(wanted, actual):
+    kind, name = wanted["kind"], wanted["metadata"]["name"]
+    if not matches_existing(wanted, actual):
         raise ValueError(f"Existing {kind}/{name} differs from its reviewed manifest")
+
+
+def delete(obj):
+    """Remove a live object so a following create rewrites it from the reviewed manifest."""
+    meta = obj["metadata"]
+    if meta.get("namespace"):
+        oc("delete", obj["kind"], meta["name"], "-n", meta["namespace"])
+    else:
+        oc("delete", obj["kind"], meta["name"])
 
 
 def check_serving_certificate(namespace, service_name, live_service):

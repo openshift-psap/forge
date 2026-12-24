@@ -1,6 +1,6 @@
 """Read-only progress checks for the two single-replica standalone Deployments."""
 
-from projects.cluster.toolbox.workloads import controller_uid
+from projects.cluster.toolbox.deploy_postgres.workloads import controller_uid
 from projects.core.dsl.utils.k8s import oc_get_json
 
 

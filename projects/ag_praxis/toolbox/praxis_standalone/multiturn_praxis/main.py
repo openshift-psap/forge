@@ -12,7 +12,14 @@ from projects.core.dsl.utils.k8s import matches_declared_fields, oc
 from projects.kserve.toolbox.deploy_k8s_vllm_sim.retain import check_pair
 
 from .manifest_checks import storage_bytes
-from .resources import check_existing, check_serving_certificate, create, lookup
+from .resources import (
+    check_existing,
+    check_serving_certificate,
+    create,
+    delete,
+    lookup,
+    matches_existing,
+)
 from .settings import (
     CLIENT_TOKEN_KEY,
     OWNER,
@@ -185,20 +192,44 @@ def inspect_existing_resources(args, ctx):
                 f"Operator-provided PVC/{claim['metadata']['name']} is missing in {namespace}"
             )
         check_existing(claim, existing)
+    sim_name = stack["simulator"]["name"]
+    gateway_owned = {
+        ("Service", PRAXIS_SERVICE),
+        ("Deployment", "praxis"),
+    }
+    delegated = {
+        ("Deployment", "postgres"),
+        ("Service", "postgres"),
+        ("ConfigMap", connection["ca_configmap"]),
+        ("Deployment", sim_name),
+        ("Service", sim_name),
+    } | gateway_owned
     missing = []
     running = {}
+    drifted = []
     for obj in objects:
         existing = lookup(obj)
-        if existing:
-            check_existing(obj, existing)
-            running[obj["kind"], obj["metadata"]["name"]] = existing
-        else:
+        if not existing:
             missing.append(obj)
+            continue
+        key = (obj["kind"], obj["metadata"]["name"])
+        if key not in delegated:
+            if matches_existing(obj, existing):
+                running[key] = existing
+            else:
+                drifted.append(obj)
+        elif key in gateway_owned:
+            # The gateway toolbox rewrites drift later in the provision sequence.
+            matches_existing(obj, existing)
+            running[key] = existing
+        else:
+            # Retain-policy owners never reconcile these; refuse to run against their drift.
+            check_existing(obj, existing)
+            running[key] = existing
     if ("Namespace", namespace) in running:
         deploy_postgres.check_consumers(
             namespace, "postgres-data", running.get(("Deployment", "postgres"))
         )
-    sim_name = stack["simulator"]["name"]
     check_pair(running.get(("Deployment", sim_name)), running.get(("Service", sim_name)))
     # OpenShift's service-ca signs into named Secrets. Refuse to claim unrelated certificates.
     for service in ("postgres", PRAXIS_SERVICE):
@@ -209,20 +240,12 @@ def inspect_existing_resources(args, ctx):
         oc("get", "storageclass", storage_class, "-o", "name")
     ctx.namespace_to_create = objects[0] if objects[0] in missing else None
     ctx.existing_deployments = [name for kind, name in running if kind == "Deployment"]
-    delegated = {
-        ("Deployment", "postgres"),
-        ("Service", "postgres"),
-        ("ConfigMap", connection["ca_configmap"]),
-        ("Deployment", sim_name),
-        ("Service", sim_name),
-        ("Service", PRAXIS_SERVICE),
-        ("Deployment", "praxis"),
-    }
     ctx.to_create = [
         obj
         for obj in missing
         if obj["kind"] != "Namespace" and (obj["kind"], obj["metadata"]["name"]) not in delegated
     ]
+    ctx.to_replace = drifted
 
 
 @task
@@ -242,6 +265,9 @@ def ensure_credentials(args, ctx):
 
 @task
 def ensure_claims_and_configuration(args, ctx):
-    """Create missing application claims and ConfigMaps."""
+    """Create missing application claims and ConfigMaps, and rewrite drifted ones."""
     for obj in ctx.to_create:
+        create(obj, artifact_dir=args.artifact_dir)
+    for obj in ctx.to_replace:
+        delete(obj)
         create(obj, artifact_dir=args.artifact_dir)
