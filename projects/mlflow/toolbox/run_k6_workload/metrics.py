@@ -13,7 +13,6 @@ COUNTERS = {
     "exporter_enqueue_failed_spans": "enqueue_failed",
     "exporter_queue_size": "queue",
 }
-COLLECTOR_REPLICAS = 2
 
 
 def parse_metrics(text):
@@ -26,11 +25,11 @@ def parse_metrics(text):
     return values
 
 
-def snapshot(namespace):
+def snapshot(namespace, *, expected_replicas: int):
     pods = oc_get_json("pods", namespace=namespace, selector="app=collector")["items"]
     pods = [pod for pod in pods if not pod["metadata"].get("deletionTimestamp")]
-    if len(pods) != COLLECTOR_REPLICAS:
-        raise RuntimeError(f"Expected {COLLECTOR_REPLICAS} Collector pods, found {len(pods)}")
+    if len(pods) != expected_replicas:
+        raise RuntimeError(f"Expected {expected_replicas} Collector pods, found {len(pods)}")
 
     collectors = {}
     for pod in pods:

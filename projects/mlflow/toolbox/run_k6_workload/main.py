@@ -254,6 +254,10 @@ def wait_for_k6(args, ctx):
 @task
 def start_replay(args, ctx):
     """Stage the selected sessions over stdin, then record the Collector baseline."""
+    deployment = oc_get_json("deployment", name="collector", namespace=args.namespace)
+    ctx.collector_replicas = deployment["spec"]["replicas"]
+    if ctx.collector_replicas < 1:
+        raise RuntimeError("Collector Deployment must have at least one replica")
     command = ["exec", "-i", "job/k6", "-n", args.namespace, "--"]
     oc(
         *command,
@@ -265,7 +269,7 @@ def start_replay(args, ctx):
         timeout_seconds=300,
     )
     del ctx.payload
-    ctx.baseline = metrics.snapshot(args.namespace)
+    ctx.baseline = metrics.snapshot(args.namespace, expected_replicas=ctx.collector_replicas)
     if ctx.baseline["queue"] or ctx.baseline["accepted"] != ctx.baseline["sent"]:
         raise RuntimeError("Collector has outstanding traffic before replay")
     if getattr(ctx, "_prometheus_baseline", None):
@@ -300,7 +304,7 @@ def start_replay(args, ctx):
 
 
 def sample(args, ctx):
-    current = metrics.snapshot(args.namespace)
+    current = metrics.snapshot(args.namespace, expected_replicas=ctx.collector_replicas)
     point = metrics.delta(ctx.baseline, current)
     interval = metrics.delta(ctx.previous, current)
     point["exported_spans_per_second"] = interval["sent"] / interval["seconds"]

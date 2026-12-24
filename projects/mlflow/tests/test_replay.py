@@ -74,32 +74,33 @@ def test_collector_counter_deltas():
         metrics.delta(last, first)
 
 
-def test_collector_snapshot_aggregates_counters(monkeypatch):
+@pytest.mark.parametrize("replicas", [1, 2, 4])
+def test_collector_snapshot_aggregates_counters(monkeypatch, replicas):
     pods = [
         {
-            "metadata": {"name": name},
+            "metadata": {"name": f"collector-{index}"},
             "status": {
                 "containerStatuses": [{"name": "collector", "ready": True, "restartCount": 0}]
             },
         }
-        for name in ("one", "two")
+        for index in range(replicas)
     ]
-    responses = iter(
-        (
-            "otelcol_receiver_accepted_spans 5\notelcol_exporter_sent_spans 5\notelcol_exporter_queue_size 0",
-            "otelcol_receiver_accepted_spans 7\notelcol_exporter_sent_spans 6\notelcol_exporter_queue_size 1",
-        )
+    response = SimpleNamespace(
+        stdout="otelcol_receiver_accepted_spans 7\notelcol_exporter_sent_spans 6\notelcol_exporter_queue_size 1"
     )
     monkeypatch.setattr(metrics, "oc_get_json", lambda *args, **kwargs: {"items": pods})
-    monkeypatch.setattr(
-        metrics,
-        "oc",
-        Mock(side_effect=lambda *args, **kwargs: SimpleNamespace(stdout=next(responses))),
+    monkeypatch.setattr(metrics, "oc", Mock(return_value=response))
+
+    snapshot = metrics.snapshot("bench", expected_replicas=replicas)
+
+    assert len(snapshot["collectors"]) == replicas
+    assert (snapshot["accepted"], snapshot["sent"], snapshot["queue"]) == (
+        7 * replicas,
+        6 * replicas,
+        replicas,
     )
-
-    snapshot = metrics.snapshot("bench")
-
-    assert (snapshot["accepted"], snapshot["sent"], snapshot["queue"]) == (12, 11, 1)
+    with pytest.raises(RuntimeError, match=f"Expected {replicas + 1} Collector pods"):
+        metrics.snapshot("bench", expected_replicas=replicas + 1)
 
 
 def test_delivery_and_caliper(monkeypatch, tmp_path):
