@@ -1,6 +1,5 @@
 """Run a fresh MLflow stack and agent replay per matrix cell."""
 
-import json
 import logging
 from datetime import UTC, datetime, timedelta
 
@@ -14,7 +13,6 @@ from projects.core.library.matrix import activate_combination, compute_matrix
 from projects.mlflow.orchestration import cleanup_phase
 from projects.mlflow.toolbox.apply_infra import main as apply_infra_command
 from projects.mlflow.toolbox.backends import backend_for_mode
-from projects.mlflow.toolbox.capture_postgresql_stats import run as capture_postgresql_stats
 from projects.mlflow.toolbox.capture_test_logs import main as capture_test_logs
 from projects.mlflow.toolbox.run_k6_workload import main as workload
 
@@ -101,7 +99,6 @@ def run(cfg):
     try:
         _apply_infra(cfg, monitoring=monitoring)
         if cfg.replay:
-            capture_postgresql_stats(namespace=cfg.namespace, action="reset")
             run_replay(cfg, monitoring)
         return 0
     finally:
@@ -136,7 +133,6 @@ def _apply_infra(cfg, *, monitoring: bool) -> None:
 
 def run_replay(cfg, monitoring):
     completed = False
-    pending_failure = False
     try:
         workload.run(
             namespace=cfg.namespace,
@@ -145,11 +141,9 @@ def run_replay(cfg, monitoring):
             k6_image=cfg.images["k6"],
             cache=cfg.cache,
             monitoring=monitoring,
+            postgresql_diagnostics=True,
         )
         completed = True
-    except BaseException:
-        pending_failure = True
-        raise
     finally:
         if monitoring:
             try:
@@ -165,15 +159,6 @@ def run_replay(cfg, monitoring):
                     f"{type(error).__name__}. See the cell's prometheus_metrics task log. "
                     "The replay result is retained and the matrix will continue.",
                 )
-        try:
-            capture_postgresql_stats(namespace=cfg.namespace, action="capture")
-        except Exception as error:
-            ci.add_notification_file(
-                "mlflow-postgresql-stats",
-                f"PostgreSQL diagnostic capture failed: {type(error).__name__}",
-            )
-            if not pending_failure:
-                raise
 
 
 def capture_replay(cfg, *, allow_missing=False):
@@ -185,9 +170,11 @@ def capture_replay(cfg, *, allow_missing=False):
     window = windows[0]
     start = datetime.fromisoformat(window.read_text())
     end = datetime.now(UTC)
-    result = window.with_name("metrics.json")
-    if result.exists():
-        end = start + timedelta(seconds=json.loads(result.read_text())["elapsed_seconds"])
+    end_path = window.with_name("replay-end.txt")
+    if end_path.exists():
+        end = datetime.fromisoformat(end_path.read_text())
+    elif not allow_missing:
+        raise FileNotFoundError("Missing replay end timestamp")
     # The shared kube-burner toolbox accepts whole Unix seconds.
     if start.microsecond:
         start = start.replace(microsecond=0) + timedelta(seconds=1)
@@ -198,8 +185,6 @@ def capture_replay(cfg, *, allow_missing=False):
             end,
             {
                 "namespace": cfg.namespace,
-                "replay_seconds": max(1, int((end - start).total_seconds())),
-                "replay_end": int(end.timestamp()),
                 "applications": backend_for_mode(cfg.mode, cfg.namespace).applications_namespace,
             },
         )

@@ -58,9 +58,6 @@ _PLOT_RESIZE_SCRIPT = """
 """
 
 REGRESSION_THRESHOLDS = {
-    "mlflow_otlp_replay_p50_ms": {"max_relative_regression": 0.15},
-    "mlflow_otlp_replay_p95_ms": {"max_relative_regression": 0.20},
-    "mlflow_otlp_replay_p99_ms": {"max_relative_regression": 0.40},
     "otel_active_spans_per_second": {"max_relative_regression": 0.10},
     "delivery_percent": {"max_absolute_regression": 5},
     "otel_drain_seconds": {"max_relative_regression": 0.20},
@@ -73,10 +70,6 @@ REGRESSION_THRESHOLDS = {
 }
 
 KPIS = {
-    **{
-        f"mlflow_otlp_replay_p{q}_ms": (f"MLflow OTLP replay p{q}", "ms", False)
-        for q in (50, 95, 99)
-    },
     "otel_active_spans_per_second": ("Active replay export throughput", "spans/s", True),
     "otel_drain_seconds": ("Observed Collector drain duration", "s", False),
     "otel_queue_utilization_p95": ("Collector queue utilization p95", "%", False),

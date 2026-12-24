@@ -47,7 +47,6 @@ def commands(monkeypatch):
     monkeypatch.setattr(cleanup_phase.cleanup_test_command, "run", commands.cleanup)
     monkeypatch.setattr(test_phase, "oc_get_json", lambda *a, **kw: None)
     monkeypatch.setattr(test_phase.capture_test_logs, "run", commands.capture)
-    monkeypatch.setattr(test_phase, "capture_postgresql_stats", Mock())
     monkeypatch.setattr(test_phase.workload, "run", commands.replay)
     return commands
 
@@ -112,6 +111,7 @@ def test_per_test_lifecycle(commands, failure, monkeypatch):
             k6_image="k6",
             cache="/tmp/data",
             monitoring=True,
+            postgresql_diagnostics=True,
         )
     assert [c[0] for c in commands.mock_calls] == expected
     assert commands.apply.call_args.kwargs["replicas"] == 3

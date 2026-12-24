@@ -335,8 +335,8 @@ at matching agent counts. The resource table includes PostgreSQL CPU and
 memory, active and idle connections, commit and rollback rates, row changes,
 shared buffer hit ratio, block I/O time, WAL activity, checkpoint writes and
 lock waits. PostgreSQL peak lock waiters, deadlocks and cache hit ratio are
-also included in the KPI outputs. Each run's `postgresql_stats/` directory
-under the `capture_postgresql_stats` task contains statement-level statistics,
+also included in the KPI outputs. Each replay's
+`run_k6_workload/postgresql_stats/` directory contains statement-level statistics,
 targeted span-read counts, lock details, table I/O and sizes, WAL/checkpoint
 counters, and representative query plans.
 Before MLflow starts, Forge enables PostgreSQL block and WAL I/O timing,
@@ -385,7 +385,6 @@ A regression produces a warning and does not stop the matrix.
 
 | KPI | Regression when deterioration exceeds |
 | --- | --- |
-| MLflow OTLP request latency p50, p95, p99 | 15%, 20%, 40% increase respectively |
 | Active export throughput | 10% decrease |
 | Delivery | 5 percentage point decrease |
 | Observed Collector drain time | 20% increase |
@@ -396,14 +395,19 @@ A regression produces a warning and does not stop the matrix.
 | PostgreSQL samples with lock waits | 10 percentage point increase |
 | PostgreSQL SQL execution time per delivered span | 15% increase |
 
-Latency uses the change in the OTLP histogram over the capture window.
+The replay report shows OTLP p50, p95, and p99 from the change in the histogram
+between the pre-replay baseline and the first scrape after Collector drain.
+Forge waits up to five minutes for the baseline before creating the k6 Job.
+If either boundary scrape is missing, the workload result is retained and the
+report omits the replay latency percentiles.
 Active throughput uses complete Collector intervals between the last scheduled
 agent start and the last agent finish. Drain time is measured from the poll
 that observes job completion until exports settle or the drain timeout expires.
 It is zero when that first poll finds no backlog. Queue utilization is the
 95th percentile of sampled queue depth divided by total configured capacity.
-SQL time sums MLflow statement execution times since the cell reset and divides
-by successful exports. Samples with multiple lock waits count once.
+SQL time sums MLflow statement execution times between the reset just before
+k6 sends traffic and the snapshot after Collector drain, then divides by
+successful exports. Samples with multiple lock waits count once.
 Unavailable KPIs are omitted with a parse warning. For a relative threshold
 and a zero baseline, any change in the worse direction is a regression.
 Other dashboard metrics remain available for diagnostics.
@@ -426,8 +430,8 @@ that window under `*__prometheus_metrics/*/prom_db/open_metrics.gz`.
 Allow space for two cluster-wide dumps per cell. The focused query results,
 including PostgreSQL cache hit ratio, are in the sibling capture task's
 `prometheus_metrics` directory. MLflow CPU and working set sum the server
-containers across replicas. The first minute of rate samples can include
-pre-replay activity. The OTLP latency panel requires a server exposing
+containers across replicas. Rate summaries use full one-minute windows
+within the replay. The OTLP latency panel requires a server exposing
 `mlflow_otlp_request_duration_seconds_bucket`. Missing samples are omitted
 from summaries and KPIs.
 

@@ -196,12 +196,12 @@ def reset(namespace: str, database: str = "mlflow") -> None:
             "pg_stat_statements extension",
             "CREATE EXTENSION IF NOT EXISTS pg_stat_statements;",
         ),
-        ("pg_stat_statements", "SELECT pg_stat_statements_reset();"),
         ("database", "SELECT pg_stat_reset();"),
         ("background writer", "SELECT pg_stat_reset_shared('bgwriter');"),
         ("checkpointer", "SELECT pg_stat_reset_shared('checkpointer');"),
         ("WAL", "SELECT pg_stat_reset_shared('wal');"),
         ("I/O", "SELECT pg_stat_reset_shared('io');"),
+        ("pg_stat_statements", "SELECT pg_stat_statements_reset();"),
     ):
         result = oc(
             "exec",
@@ -279,7 +279,10 @@ def capture(namespace: str, output_dir: Path, database: str = "mlflow") -> None:
     pg_dir = output_dir / "postgresql_stats"
     pg_dir.mkdir(parents=True, exist_ok=True)
     failures = []
-    for filename, statement in _QUERIES.items():
+    statements_csv = "pg_stat_statements_detail.csv"
+    # Take the KPI snapshot first, before the other diagnostic queries.
+    for filename in (statements_csv, *(name for name in _QUERIES if name != statements_csv)):
+        statement = _QUERIES[filename]
         if filename == "pg_stat_statements_detail.csv":
             try:
                 _capture_statement_csv(namespace, database, statement, pg_dir / filename)
