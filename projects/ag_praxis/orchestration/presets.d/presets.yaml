@@ -96,10 +96,26 @@ nightly-status:
 # ext_proc concurrency budget at the annotation ceiling (1024 -- within the
 # valid annotation range, so no hard path) and the authorino auth-service
 # timeout at Red Hat's documented workaround value (AUTH_SERVICE_TIMEOUT=10s).
+#
+# KPI history tracking (all the plumbing lives in config.d/caliper.yaml, all
+# disabled there): the export-artifacts postprocess imports the previous
+# nightly KPIs from S3 (up to max_downloads runs), analyzes the current run's
+# KPIs against them (regression_analyze/kpi_analyze.json, report-only --
+# fail_on_regression stays false), and uploads the new KPIs back for the next
+# runs. Enabled only on the nightly child so PR-triggered runs neither
+# download history nor write to the dashboard bucket; the S3 vault
+# (psap-forge-aws-s3-export) is picked up automatically by
+# caliper_export_list_vaults. The KPIs go to the RHOAI 3.7 nightly directory
+# (s3://psap-dashboard-data/smoke/ai-gateway-3.7-nightly/<upload_id>/),
+# overriding the project default directory (ag-praxis-dashboard).
 nightly:
   test.sweep: nightly
   platform.praxis.auth_timeout: "10s"
   platform.praxis.extproc_max_requests: 1024
+  caliper.postprocess.s3.import.enabled: true
+  caliper.postprocess.s3.export.enabled: true
+  caliper.postprocess.analyze.enabled: true
+  caliper.postprocess.s3.directory: ai-gateway-3.7-nightly
 
 # Ephemeral IBM Cloud cluster shaped like kpouget-llmd (verified 2026-12-23):
 # one bx3d-16x80 control-plane node and three bx3d-16x80 workers, all in
