@@ -1,3 +1,8 @@
 kpi:
   labels:
-    product_version: RHOAI # placeholder
+    # Overridden by the rhoai-rc/rhoai-3.7-nightly presets (RC versions) and
+    # by the nightly handler (resolved RHOAI catalog version,
+    # RHOAI-3.7.0-nightly.<build-date>) so every nightly build is
+    # distinguishable in the KPI labels. Merged into the test metadata
+    # kpi_labels in orchestration/test_phase.py.
+    product_version: null
