@@ -3,7 +3,8 @@ agents: 28
 source: exgentic
 cache: ~/.cache/forge/mlflow
 matrix_benchmarking:
-  # Example dimensions: {test.agents: [28, 56], platform.workers: [4, 8], platform.replicas: [1, 2]}
+  # Example dimensions:
+  # {platform.upstream_ref: [<old-sha>, <new-sha>], test.agents: [64, 128, 256, 512, 1024, 2048]}
   # Collector dimensions: platform.collector_replicas,
   # platform.collector_batch_size, platform.collector_batch_timeout,
   # platform.collector_queue_size

@@ -269,7 +269,9 @@ class ReplayPlugin(PostProcessingPlugin):
         peak = float(peak_row.get("otel_exported_spans_per_second", 0))
         agent_runs = {}
         for row in rows:
-            agent_runs.setdefault(str(row.get("agents", "—")), []).append(row)
+            version = str(row.get("upstream_ref") or row.get("image_id") or "single build")
+            agent_count = str(row.get("agents", "—"))
+            agent_runs.setdefault((agent_count, version), []).append(row)
 
         def agent_sort(value):
             try:
@@ -278,21 +280,24 @@ class ReplayPlugin(PostProcessingPlugin):
                 return (1, value)
 
         agent_result_cards = []
-        for agent_count, runs in sorted(agent_runs.items(), key=lambda item: agent_sort(item[0])):
+        for (agent_count, version), runs in sorted(
+            agent_runs.items(), key=lambda item: (agent_sort(item[0][0]), item[0][1])
+        ):
             mean_delivery = fmean(float(run.get("delivery_percent", 0)) for run in runs)
             mean_throughput = fmean(
                 float(run.get("otel_exported_spans_per_second", 0)) for run in runs
             )
+            short_version = version[:8] if len(version) > 12 else version
             agent_result_cards.append(
                 '<article class="agent-result-card">'
-                f'<div class="card-label">{escape(agent_count)} concurrent agents</div>'
+                f'<div class="card-label">{escape(agent_count)} agents · {escape(short_version)}</div>'
                 f"<strong>{mean_delivery:.1f}%</strong>"
                 f'<div class="muted">mean delivery · {mean_throughput:,.1f} spans/s mean · '
                 f"{len(runs)} run{'s' if len(runs) != 1 else ''}</div></article>"
             )
 
         cards = [
-            ("Configurations", f"{len(rows)}", f"{len(agent_runs)} agent counts"),
+            ("Configurations", f"{len(rows)}", f"{len(agent_runs)} agent/version groups"),
             (
                 "Peak export throughput",
                 f"{peak:,.2f} spans/s",
@@ -323,6 +328,7 @@ class ReplayPlugin(PostProcessingPlugin):
                 ("source", "Dataset"),
                 ("workers", "Workers"),
                 ("replicas", "Replicas"),
+                ("upstream_ref", "MLflow commits"),
             )
         )
         overview_context = (

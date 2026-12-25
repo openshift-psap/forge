@@ -1,6 +1,7 @@
 """Run a fresh MLflow stack and agent replay per matrix cell."""
 
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 
 from projects.cluster.library.prom.collection import (
@@ -34,7 +35,11 @@ def run_matrix(_cfg):
         "platform.collector_batch_size",
         "platform.collector_queue_size",
     }
-    string_dimensions = {"test.source", "platform.collector_batch_timeout"}
+    string_dimensions = {
+        "test.source",
+        "platform.collector_batch_timeout",
+        "platform.upstream_ref",
+    }
     for key, values in dimensions.items():
         if key not in integer_dimensions | string_dimensions:
             raise ValueError(f"Unknown MLflow dimension: {key}")
@@ -43,6 +48,11 @@ def run_matrix(_cfg):
         if key in string_dimensions:
             valid_values = all(isinstance(value, str) and value.strip() for value in values)
             expected = "nonempty strings"
+            if key == "platform.upstream_ref":
+                valid_values = valid_values and all(
+                    value == "master" or re.fullmatch(r"[0-9a-f]{40}", value) for value in values
+                )
+                expected = "full commit SHAs or master"
         else:
             valid_values = all(type(value) is int and value >= 1 for value in values)
             expected = "positive integers"
@@ -93,6 +103,7 @@ def run_current(_cfg):
             "collector_batch_size",
             "collector_batch_timeout",
             "collector_queue_size",
+            "upstream_ref",
         )
     }
     labels["source"] = source
@@ -100,6 +111,8 @@ def run_current(_cfg):
     name = "mlflow-replay_{mode}_agents-{agents}_replicas-{replicas}_workers-{workers}".format(
         **labels
     )
+    if _cfg.mode == "upstream":
+        name += f"_ref-{_cfg.upstream_ref[:8]}"
     if source != "exgentic":
         name += f"_source-{source}"
     with env.NextArtifactDir(name):

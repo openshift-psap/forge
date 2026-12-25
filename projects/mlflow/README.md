@@ -350,6 +350,11 @@ attributes during encoding. The source name labels each cell in the report.
 Collector batch size changes the number of spans per export request independently
 of this source setting.
 
+For an upstream A/B replay, `platform.upstream_ref` can be included as a matrix
+dimension alongside `test.agents`. Put it first in the dimensions mapping to run
+the complete agent sweep for the first commit, then repeat it for the next commit.
+The selected commit is recorded on each cell and shown in the comparison report.
+
 ### Results
 
 Each `run_k6_workload` directory contains selection metadata, the native
