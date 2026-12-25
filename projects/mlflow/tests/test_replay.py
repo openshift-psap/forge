@@ -1,9 +1,11 @@
+import base64
 import csv
 import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from opentelemetry.proto.trace.v1.trace_pb2 import Span
 
 from projects.mlflow.orchestration import test_phase
 from projects.mlflow.postprocess.plugin import ReplayPlugin
@@ -18,7 +20,8 @@ def test_exact_selection():
     assert sum(int(r["spans"]) for r in rows) == 2109
 
 
-def test_recorded_root_and_parent_order():
+@pytest.mark.parametrize("omit_usage_cost", [False, True])
+def test_recorded_root_and_parent_order(omit_usage_cost):
     span = dict(
         name="chat",
         kind="SPAN_KIND_CLIENT",
@@ -26,15 +29,24 @@ def test_recorded_root_and_parent_order():
         start_time="2026-01-01T00:00:00Z",
         end_time="2026-01-01T00:00:02Z",
         events="[]",
-        attributes={},
+        attributes={
+            "gen_ai.usage.input_tokens": 10,
+            "mlflow.llm.cost": '{"total_cost": 0.1}',
+            "exgentic.cost": 0.1,
+            "gen_ai.request.model": "model",
+        },
         resource_attributes={"service.name": "agent"},
     )
     root = dict(span, span_id="a", parent_span_id=None)
     child = dict(span, span_id="b", parent_span_id="a", end_time="2026-01-01T00:00:01Z")
     row = dict(benchmark="swebench", session_id="example", harness="solo", spans=[root, child])
     expected = dict(harness="solo", spans="2", duration_s="2")
-    spans = dataset.encode_session(row, expected)
+    spans = dataset.encode_session(row, expected, omit_usage_cost=omit_usage_cost)
     assert [(s["parent"], s["end"]) for s in spans] == [(1, 1000), (None, 2000)]
+    expected_attributes = {"gen_ai.request.model"} if omit_usage_cost else span["attributes"].keys()
+    for replay_span in spans:
+        payload = Span.FromString(base64.b64decode(replay_span["span"]))
+        assert {attribute.key for attribute in payload.attributes} == expected_attributes
     with pytest.raises(ValueError, match="differs"):
         dataset.encode_session(row, dict(expected, spans="3"))
 
@@ -74,32 +86,33 @@ def test_collector_counter_deltas():
         metrics.delta(last, first)
 
 
-def test_collector_snapshot_aggregates_counters(monkeypatch):
+@pytest.mark.parametrize("replicas", [1, 2, 4])
+def test_collector_snapshot_aggregates_counters(monkeypatch, replicas):
     pods = [
         {
-            "metadata": {"name": name},
+            "metadata": {"name": f"collector-{index}"},
             "status": {
                 "containerStatuses": [{"name": "collector", "ready": True, "restartCount": 0}]
             },
         }
-        for name in ("one", "two")
+        for index in range(replicas)
     ]
-    responses = iter(
-        (
-            "otelcol_receiver_accepted_spans 5\notelcol_exporter_sent_spans 5\notelcol_exporter_queue_size 0",
-            "otelcol_receiver_accepted_spans 7\notelcol_exporter_sent_spans 6\notelcol_exporter_queue_size 1",
-        )
+    response = SimpleNamespace(
+        stdout="otelcol_receiver_accepted_spans 7\notelcol_exporter_sent_spans 6\notelcol_exporter_queue_size 1"
     )
     monkeypatch.setattr(metrics, "oc_get_json", lambda *args, **kwargs: {"items": pods})
-    monkeypatch.setattr(
-        metrics,
-        "oc",
-        Mock(side_effect=lambda *args, **kwargs: SimpleNamespace(stdout=next(responses))),
+    monkeypatch.setattr(metrics, "oc", Mock(return_value=response))
+
+    snapshot = metrics.snapshot("bench", expected_replicas=replicas)
+
+    assert len(snapshot["collectors"]) == replicas
+    assert (snapshot["accepted"], snapshot["sent"], snapshot["queue"]) == (
+        7 * replicas,
+        6 * replicas,
+        replicas,
     )
-
-    snapshot = metrics.snapshot("bench")
-
-    assert (snapshot["accepted"], snapshot["sent"], snapshot["queue"]) == (12, 11, 1)
+    with pytest.raises(RuntimeError, match=f"Expected {replicas + 1} Collector pods"):
+        metrics.snapshot("bench", expected_replicas=replicas + 1)
 
 
 def test_delivery_and_caliper(monkeypatch, tmp_path):
@@ -174,12 +187,24 @@ def test_delivery_and_caliper(monkeypatch, tmp_path):
 def test_matrix(monkeypatch):
     combos = Mock()
     monkeypatch.setattr(test_phase.postprocess, "run_and_postprocess", combos)
-    dims = {"test.agents": [28, 56], "platform.workers": [4, 8], "platform.replicas": [1, 2]}
+    dims = {
+        "test.agents": [28, 56],
+        "platform.workers": [4, 8],
+        "platform.replicas": [1, 2],
+        "platform.collector_replicas": [1, 2],
+        "platform.collector_batch_size": [5, 512],
+        "platform.collector_batch_timeout": ["1s", "5s"],
+        "platform.collector_queue_size": [1000, 2000],
+    }
     cfg = SimpleNamespace(matrix={"dimensions": dims}, replay=True, monitoring=False)
     test_phase.run_matrix.__wrapped__(cfg)
     cells = combos.call_args.args[1]
-    assert len({cell.artifact_dirname for cell in cells}) == 8
+    assert len({cell.artifact_dirname for cell in cells}) == 128
     assert cells[-1].overrides == {k: v[-1] for k, v in dims.items()}
     dims["platform.workers"] = [0]
     with pytest.raises(ValueError, match="positive"):
+        test_phase.run_matrix.__wrapped__(cfg)
+    dims["platform.workers"] = [4, 8]
+    dims["platform.collector_batch_timeout"] = [0]
+    with pytest.raises(ValueError, match="nonempty strings"):
         test_phase.run_matrix.__wrapped__(cfg)

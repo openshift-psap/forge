@@ -1,20 +1,34 @@
 """Replay prepared trace sessions through k6."""
 
 import json
+import subprocess
 from datetime import UTC, datetime
+from http.client import HTTPException
 from pathlib import Path
+from time import monotonic
 
 import yaml
 
-from projects.core.dsl import entrypoint, execute_tasks, retry, task, user_notification
+from projects.core.dsl import always, entrypoint, execute_tasks, retry, task, user_notification
 from projects.core.dsl.template import render_template
 from projects.core.dsl.utils.k8s import condition_status, oc, oc_apply, oc_get_json
 from projects.mlflow.toolbox.backends import backend_for_mode
-from projects.mlflow.toolbox.capture_postgresql_stats.postgres import sample_locks
+from projects.mlflow.toolbox.capture_postgresql_stats import postgres
 from projects.mlflow.toolbox.infra import OWNER
-from projects.mlflow.toolbox.run_k6_workload import metrics, sources
+from projects.mlflow.toolbox.run_k6_workload import histogram, metrics, sources
 
 DRAIN_ATTEMPTS = 46
+SCRAPE_POLL_SECONDS = 5
+BASELINE_WAIT_SECONDS = 300
+END_WAIT_SECONDS = 60
+SCRAPE_ERRORS = (
+    OSError,
+    ValueError,
+    KeyError,
+    RuntimeError,
+    HTTPException,
+    subprocess.SubprocessError,
+)
 
 
 @entrypoint
@@ -24,6 +38,7 @@ def run(
     agents: int = 28,
     k6_image: str = "docker.io/grafana/k6:1.4.2",
     monitoring: bool = False,
+    postgresql_diagnostics: bool = False,
     source: str = "exgentic",
     cache: str = "~/.cache/forge/mlflow",
 ) -> int:
@@ -34,6 +49,7 @@ def run(
         agents: Concurrent agent processes simulated by k6.
         k6_image: Image containing k6 and a shell.
         monitoring: Scrape the benchmark PostgreSQL and MLflow deployments.
+        postgresql_diagnostics: Reset and capture PostgreSQL stats around replay.
         source: Registered trace source (Exgentic corpus or synthetic smoke trace).
         cache: Private directory for the pinned v2 Parquet shards.
     """
@@ -113,7 +129,10 @@ def record_server(args, ctx):
         server["upstream_ref"] = ", ".join(upstream_refs)
     (args.artifact_dir / "server.json").write_text(json.dumps(server))
     if args.monitoring:
+        ctx.mlflow_pods = _ready_mlflow_pods(pods)
         deployment = oc_get_json("deployment", name="mlflow", namespace=ctx.applications)
+        monitor_name = f"forge-mlflow-{deployment['metadata']['uid']}"
+        ctx.monitor_job = f"{ctx.applications}/{monitor_name}"
         rendered = render_template(
             "monitor.yaml.j2",
             context={
@@ -128,6 +147,59 @@ def record_server(args, ctx):
         for monitor in yaml.safe_load_all(rendered):
             oc_apply(args.artifact_dir / f"{monitor['metadata']['name']}.yaml", monitor)
     return f"Recorded {len(builds)} MLflow builds"
+
+
+def _ready_mlflow_pods(pods):
+    return {
+        pod["metadata"]["name"]: container["containerID"]
+        for pod in pods
+        if not pod["metadata"].get("deletionTimestamp")
+        for container in pod.get("status", {}).get("containerStatuses", [])
+        if container["name"] == "mlflow" and container["ready"]
+    }
+
+
+def _skip_latency(args, reason):
+    user_notification.warning(
+        "replay-latency-coverage",
+        f"MLflow replay latency omitted for {args.agents} agents: {reason} "
+        "The workload result is retained.",
+    )
+    return f"Replay latency omitted: {reason}"
+
+
+def _read_histogram(ctx, boundary, deadline, *, after=False):
+    # DSL context artifacts exclude private attributes. The client holds a bearer token.
+    if ctx._histogram_source is None:
+        ctx._histogram_source = histogram.HistogramSource(ctx.monitor_job, deadline)
+    snapshot = ctx._histogram_source.snapshot(boundary, deadline, after=after)
+    if {pod for pod, _ in snapshot} != ctx.mlflow_pods.keys():
+        raise RuntimeError("No complete histogram scrape for every MLflow pod")
+    return snapshot
+
+
+@retry(attempts=1 + BASELINE_WAIT_SECONDS // SCRAPE_POLL_SECONDS, delay=SCRAPE_POLL_SECONDS)
+@task
+def wait_for_prometheus_baseline(args, ctx):
+    """Wait for a first Prometheus scrape before creating the k6 Job."""
+    if not args.monitoring:
+        return "Replay monitoring is disabled"
+    if not hasattr(ctx, "_baseline_deadline"):
+        ctx._baseline_deadline = monotonic() + BASELINE_WAIT_SECONDS
+        ctx._histogram_source = None
+    try:
+        ctx._prometheus_baseline = _read_histogram(
+            ctx,
+            datetime.now(UTC).timestamp(),
+            ctx._baseline_deadline,
+        )
+    except SCRAPE_ERRORS as error:
+        if ctx._baseline_deadline - monotonic() > SCRAPE_POLL_SECONDS:
+            return False, f"Waiting for MLflow histogram ({type(error).__name__})"
+        return _skip_latency(
+            args, f"no baseline scrape within five minutes ({type(error).__name__})."
+        )
+    return "Prometheus has scraped the MLflow histogram"
 
 
 @task
@@ -182,6 +254,10 @@ def wait_for_k6(args, ctx):
 @task
 def start_replay(args, ctx):
     """Stage the selected sessions over stdin, then record the Collector baseline."""
+    deployment = oc_get_json("deployment", name="collector", namespace=args.namespace)
+    ctx.collector_replicas = deployment["spec"]["replicas"]
+    if ctx.collector_replicas < 1:
+        raise RuntimeError("Collector Deployment must have at least one replica")
     command = ["exec", "-i", "job/k6", "-n", args.namespace, "--"]
     oc(
         *command,
@@ -193,9 +269,23 @@ def start_replay(args, ctx):
         timeout_seconds=300,
     )
     del ctx.payload
-    ctx.baseline = metrics.snapshot(args.namespace)
+    ctx.baseline = metrics.snapshot(args.namespace, expected_replicas=ctx.collector_replicas)
     if ctx.baseline["queue"] or ctx.baseline["accepted"] != ctx.baseline["sent"]:
         raise RuntimeError("Collector has outstanding traffic before replay")
+    if getattr(ctx, "_prometheus_baseline", None):
+        try:
+            ctx._prometheus_baseline = _read_histogram(
+                ctx,
+                datetime.now(UTC).timestamp(),
+                monotonic() + SCRAPE_POLL_SECONDS,
+            )
+        except SCRAPE_ERRORS as error:
+            ctx._prometheus_baseline = None
+            _skip_latency(args, f"could not refresh the baseline scrape ({type(error).__name__}).")
+    if args.postgresql_diagnostics:
+        postgres.reset(args.namespace)
+        ctx.postgresql_reset = True
+    ctx.baseline["time"] = monotonic()
     (args.artifact_dir / "replay-start.txt").write_text(datetime.now(UTC).isoformat())
     ctx.previous = ctx.baseline
     ctx.peak_queue = 0
@@ -214,7 +304,7 @@ def start_replay(args, ctx):
 
 
 def sample(args, ctx):
-    current = metrics.snapshot(args.namespace)
+    current = metrics.snapshot(args.namespace, expected_replicas=ctx.collector_replicas)
     point = metrics.delta(ctx.baseline, current)
     interval = metrics.delta(ctx.previous, current)
     point["exported_spans_per_second"] = interval["sent"] / interval["seconds"]
@@ -236,7 +326,7 @@ def measure_replay(args, ctx):
         raise RuntimeError("k6 Job failed, see captured pod logs")
     if condition_status(job, "Complete") != "True":
         try:
-            sample_locks(args.namespace, args.artifact_dir)
+            postgres.sample_locks(args.namespace, args.artifact_dir)
         except Exception as error:
             if not ctx.lock_warning_sent:
                 user_notification.warning(
@@ -314,6 +404,9 @@ def finalize_metrics(args, ctx):
 
     result["delivery_warning"] = bool(issues)
     result["delivery_warning_reasons"] = issues
+    ctx.replay_end = datetime.now(UTC)
+    ctx.collector_drained = not (point["queue"] or unaccounted)
+    (args.artifact_dir / "replay-end.txt").write_text(ctx.replay_end.isoformat())
     (args.artifact_dir / "metrics.json").write_text(json.dumps(result, indent=2))
     if issues:
         message = (
@@ -326,6 +419,66 @@ def finalize_metrics(args, ctx):
         return f"Delivery warning: {message}"
 
     return f"Exported {point['sent']} spans to MLflow at {result['otel_exported_spans_per_second']:.2f} spans/s"
+
+
+@always
+@task
+def capture_postgresql_diagnostics(args, ctx):
+    """Snapshot PostgreSQL when replay and Collector drain finish."""
+    if not getattr(ctx, "postgresql_reset", False):
+        return "PostgreSQL replay diagnostics are unavailable"
+    try:
+        postgres.capture(args.namespace, args.artifact_dir)
+    except Exception as error:
+        user_notification.error(
+            "mlflow-postgresql-stats",
+            f"PostgreSQL diagnostic capture failed ({type(error).__name__}).",
+        )
+        raise
+    return "Captured PostgreSQL replay diagnostics"
+
+
+@retry(attempts=1 + END_WAIT_SECONDS // SCRAPE_POLL_SECONDS, delay=SCRAPE_POLL_SECONDS)
+@task
+def capture_replay_latency(args, ctx):
+    """Use the first scrape after drain as the endpoint of the replay histogram."""
+    if not getattr(ctx, "_prometheus_baseline", None):
+        return "No Prometheus baseline to compare"
+    if not ctx.collector_drained:
+        return _skip_latency(args, "the Collector did not drain.")
+    if not hasattr(ctx, "_end_deadline"):
+        ctx._end_deadline = monotonic() + END_WAIT_SECONDS
+        ctx._histogram_source = None  # Refresh the token after a potentially long replay.
+    try:
+        endpoint = _read_histogram(ctx, ctx.replay_end.timestamp(), ctx._end_deadline, after=True)
+        pods = json.loads(
+            oc(
+                "get",
+                "pods",
+                "-n",
+                ctx.applications,
+                "-l",
+                "app=mlflow",
+                "-o",
+                "json",
+                log_stdout=False,
+                timeout_seconds=SCRAPE_POLL_SECONDS,
+            ).stdout
+        )["items"]
+    except SCRAPE_ERRORS as error:
+        if ctx._end_deadline - monotonic() > SCRAPE_POLL_SECONDS:
+            return False, f"Waiting for the final MLflow histogram scrape ({type(error).__name__})"
+        return _skip_latency(args, f"no post-drain scrape ({type(error).__name__}).")
+
+    if _ready_mlflow_pods(pods) != ctx.mlflow_pods:
+        return _skip_latency(args, "MLflow pods or containers changed during replay.")
+    try:
+        latency = histogram.percentiles(ctx._prometheus_baseline, endpoint)
+    except ValueError as error:
+        return _skip_latency(args, f"{error}.")
+    path = args.artifact_dir / "metrics.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), **latency}, indent=2))
+    return "Recorded MLflow replay latency from bracketed Prometheus scrapes"
 
 
 if __name__ == "__main__":

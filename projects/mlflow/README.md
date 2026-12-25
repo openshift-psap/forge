@@ -304,11 +304,29 @@ evenly spaced from 0 to 60 seconds. A single agent starts immediately.
 The ramp is part of the measured replay. Concurrency tapers as agents finish.
 Each agent uses fresh IDs, recorded parent links, events and span
 timings, and a private 2,048-span queue. It exports after five seconds,
-at 512 spans, or when the session ends. Two Contrib Collectors rebatch
-at five spans or one second. Each has 24 exporter consumers and a queue
-of 1,000 batches (up to 10,000 queued spans across both). Their configuration
-requires the `headers_setter` extension. Override `images.collector` and
-`images.k6` to select compatible images.
+at 512 spans, or when the session ends. By default, two Contrib Collectors
+rebatch at five spans or one second. Each has 24 exporter consumers and a
+queue of 1,000 batches. Their configuration requires the `headers_setter`
+extension. Override `images.collector` and `images.k6` to select compatible
+images.
+
+Collector capacity and batching are configurable with:
+
+- `platform.collector_replicas` (default `2`)
+- `platform.collector_batch_size` (default `5`; sets both the target and maximum batch size)
+- `platform.collector_batch_timeout` (default `1s`)
+- `platform.collector_queue_size` (default `1000` batches per Collector)
+
+These keys can also be used as `test.matrix_benchmarking.dimensions` to sweep
+values. For example:
+
+```yaml
+test.matrix_benchmarking.dimensions:
+  platform.collector_replicas: [1, 2]
+  platform.collector_batch_size: [5, 64, 512]
+  platform.collector_batch_timeout: [1s, 5s]
+  platform.collector_queue_size: [1000, 5000]
+```
 
 Replay input is source-independent after preparation: each registered source
 returns sessions of span records with base64 OTLP resource/span payloads,
@@ -316,6 +334,26 @@ relative start/end times, parent indexes and events. The k6 scheduler and OTLP
 sender use only that shared format. To add a dataset, implement a source factory
 and register it in `toolbox/run_k6_workload/sources.py`; replay and reporting
 then use the same path.
+
+To compare the effect of token and cost attributes on SQL contention, use the
+same Collector settings for both sources:
+
+```yaml
+test.matrix_benchmarking.dimensions:
+  test.agents: [1024]
+  test.source: [exgentic, exgentic-no-usage-cost]
+```
+
+The second source uses the same sessions, timing, span relationships and events.
+It removes OpenTelemetry GenAI usage, MLflow token and cost, and Exgentic cost
+attributes during encoding. The source name labels each cell in the report.
+Collector batch size changes the number of spans per export request independently
+of this source setting.
+
+For an upstream A/B replay, `platform.upstream_ref` can be included as a matrix
+dimension alongside `test.agents`. Put it first in the dimensions mapping to run
+the complete agent sweep for the first commit, then repeat it for the next commit.
+The selected commit is recorded on each cell and shown in the comparison report.
 
 ### Results
 
@@ -386,9 +424,10 @@ The same build is excluded. Each KPI needs one comparable historical
 build. Older exports missing the new labels cannot provide that baseline.
 A regression produces a warning and does not stop the matrix.
 
+New KPI exports use the replay start time when that artifact is available.
+
 | KPI | Regression when deterioration exceeds |
 | --- | --- |
-| MLflow OTLP request latency p50, p95, p99 | 15%, 20%, 40% increase respectively |
 | Active export throughput | 10% decrease |
 | Delivery | 5 percentage point decrease |
 | Observed Collector drain time | 20% increase |
@@ -399,14 +438,19 @@ A regression produces a warning and does not stop the matrix.
 | PostgreSQL samples with lock waits | 10 percentage point increase |
 | PostgreSQL SQL execution time per delivered span | 15% increase |
 
-Latency uses the change in the OTLP histogram over the capture window.
+The replay report shows OTLP p50, p95, and p99 from the change in the histogram
+between the pre-replay baseline and the first scrape after Collector drain.
+Forge waits up to five minutes for the baseline before creating the k6 Job.
+If either boundary scrape is missing, the workload result is retained and the
+report omits the replay latency percentiles.
 Active throughput uses complete Collector intervals between the last scheduled
 agent start and the last agent finish. Drain time is measured from the poll
 that observes job completion until exports settle or the drain timeout expires.
 It is zero when that first poll finds no backlog. Queue utilization is the
 95th percentile of sampled queue depth divided by total configured capacity.
-SQL time sums MLflow statement execution times since the cell reset and divides
-by successful exports. Samples with multiple lock waits count once.
+SQL time sums MLflow statement execution times between the reset just before
+k6 sends traffic and the snapshot after Collector drain, then divides by
+successful exports. Samples with multiple lock waits count once.
 Unavailable KPIs are omitted with a parse warning. For a relative threshold
 and a zero baseline, any change in the worse direction is a regression.
 Other dashboard metrics remain available for diagnostics.
@@ -429,8 +473,8 @@ that window under `*__prometheus_metrics/*/prom_db/open_metrics.gz`.
 Allow space for two cluster-wide dumps per cell. The focused query results,
 including PostgreSQL cache hit ratio, are in the sibling capture task's
 `prometheus_metrics` directory. MLflow CPU and working set sum the server
-containers across replicas. The first minute of rate samples can include
-pre-replay activity. The OTLP latency panel requires a server exposing
+containers across replicas. Rate summaries use full one-minute windows
+within the replay. The OTLP latency panel requires a server exposing
 `mlflow_otlp_request_duration_seconds_bucket`. Missing samples are omitted
 from summaries and KPIs.
 

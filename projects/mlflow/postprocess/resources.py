@@ -55,6 +55,7 @@ def replay_labels(directory, paths, metrics):
         labels["collector_queue_size"] = str(queue["queue_size"])
         labels["collector_consumers"] = str(queue["num_consumers"])
         labels["collector_batch_size"] = str(config["processors"]["batch"]["send_batch_max_size"])
+        labels["collector_batch_timeout"] = str(config["processors"]["batch"]["timeout"])
     return labels
 
 
@@ -128,20 +129,17 @@ def read_samples(directory, paths, metrics, labels):
                 continue
             # Each query aggregates across all replicas before sampling.
             (series,) = metric.series
+            # A one-minute rate or increase needs a full window inside the replay.
+            min_seconds = 60 if "[1m]" in metric.query else 0
             points = sorted(
                 ((timestamp - start).total_seconds(), value)
                 for timestamp, value in zip(series.timestamps, series.values, strict=True)
-                if start <= timestamp
-                and (timestamp - start).total_seconds() <= metrics["elapsed_seconds"]
+                if min_seconds <= (timestamp - start).total_seconds() <= metrics["elapsed_seconds"]
                 and math.isfinite(value)
             )
             if not points:
                 continue
             key = metric.metric_name
-            if key.startswith("mlflow_otlp_replay_p"):
-                # The PromQL @ modifier fixes this histogram at replay end.
-                metrics[key] = points[-1][1]
-                continue
             samples[key] = points
             values = [value for _, value in points]
             metrics[key + "_mean"] = fmean(values)
