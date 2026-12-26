@@ -1,0 +1,48 @@
+vaults:
+  all: []
+  all-optional: []
+  prepare: []
+  prepare-optional: []
+
+deployment:
+  id: aharush-tandem-lab01
+  namespaces:
+    run: aharush-tandem-lab01-run
+    gateway: aharush-tandem-lab01-os
+    controller: aharush-tandem-lab01-controller
+  storage_class: auto
+  cluster_scoped_install_authorized: true
+  apply: true
+  allow_auto_apply: true
+  network_policy_enforcement_confirmed: false
+
+target:
+  kubeconfig: null
+  context: null
+  expected_api_server: null
+
+sandbox:
+  backend_image: swebench/sweb.eval.x86_64.astropy_1776_astropy-13453@sha256:466329fbdcabb164b2fd24ae50a32f456366e53d29bee24899a604d0cab272d3
+  workspace_chart_sha256: d2a05f3d9f6498b95e8a25a5290ea19118f71fc194b68911f0485b48b435ae32
+  workspace:
+    size: 2Gi
+  backend:
+    resources:
+      cpu: "2"
+      memory: 4Gi
+
+images:
+  platform:
+    agent_sandbox_controller: registry.k8s.io/agent-sandbox/agent-sandbox-controller@sha256:dc700a37ecf4e680a146098a30996f420507e76e83a27dbd293f2b8114b14daa
+    openshell_gateway: ghcr.io/nvidia/openshell/gateway@sha256:d66352a54c680b652e5ddd7d19b9c1189568d18016f360b9b8c64014f13d89c4
+    openshell_supervisor: ghcr.io/nvidia/openshell/supervisor@sha256:deadeacfdba6d12ca27e538d0002696369d4de5a4fcad075ab503495503af9d1
+    openshell_sandbox_runtime: ghcr.io/nvidia/openshell/sandbox@sha256:f0fe7dbf18d833acb5da99c405231124718f23b524aa8e3c0108e6f37530033b
+    openshell_default_sandbox: nvcr.io/nvidia/base/ubuntu@sha256:83f1b064a50512287718d82b40a56aa22f8bf79d3031aa966cc82ae863bfa01d
+
+resources:
+  gateway:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {cpu: "2", memory: 2Gi}
+  agent_sandbox_controller:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {cpu: "1", memory: 2Gi}
