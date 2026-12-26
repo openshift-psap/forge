@@ -142,6 +142,124 @@ def test_default_3_6ga_uses_model_topology(
     assert prefix_affinity["parameters"]["peakPrefillThroughput"] == peak_prefill_throughput
 
 
+def _scheduler_document(profile: dict) -> dict:
+    args = profile["scheduler"]["template"]["containers"][0]["args"]
+    return yaml.safe_load(args[args.index("--config-text") + 1])
+
+
+@pytest.mark.parametrize(
+    ("recipe", "deployment", "api_version", "profile", "plugin"),
+    [
+        ("rhoai-3.5", "simple-tp2-x3", "llm-d.ai/v1alpha1", "default", "queue-scorer"),
+        ("rhoai-3.6", "simple-tp2-x3", "llm-d.ai/v1alpha1", "default", "token-load-scorer"),
+        ("rhoai-3.5", "pd-d.x2-p.tp1-d.tp4-p.x8", "llm-d.ai/v1alpha1", "prefill", "queue-scorer"),
+        ("rhoai-3.6", "pd-d.x2-p.tp1-d.tp4-p.x8", "llm-d.ai/v1", "prefill", "token-load-scorer"),
+    ],
+)
+def test_explicit_epp_recipe_uses_the_resolved_topology(
+    recipe: str, deployment: str, api_version: str, profile: str, plugin: str
+) -> None:
+    _init_project_config()
+    core_config.project.apply_preset("gpt-oss")
+    core_config.project.set_config("runtime.deployment_profile", deployment)
+    core_config.project.set_config("runtime.router.recipe", recipe)
+    document = _scheduler_document(runtime_config.get_deployment_profile())
+    assert document["apiVersion"] == api_version
+    assert any(
+        item["name"] == profile and plugin in [scorer["pluginRef"] for scorer in item["plugins"]]
+        for item in document["schedulingProfiles"]
+    )
+    assert runtime_config.get_deployment_profile_name() == deployment
+
+
+def test_epp_can_change_release_recipe_without_replacing_model_topology() -> None:
+    _init_project_config()
+    core_config.project.apply_preset("cpt-release-testing-gemma-4-26b-fp8")
+    core_config.project.set_config("runtime.router.recipe", "rhoai-3.5")
+    core_config.project.set_config(
+        "runtime.router.profile_weights",
+        {
+            "single": {"default": {"queue-scorer": 4.5}},
+            "pd": {"decode": {"active-request-scorer": 0}},
+        },
+    )
+    profile = runtime_config.get_deployment_profile()
+    assert profile["replicas"] == 8
+    assert profile["tensor_parallelism"] == 1
+    assert runtime_config.get_deployment_profile_name() == "default-3.6GA"
+    document = _scheduler_document(profile)
+    weights = {
+        item["pluginRef"]: item.get("weight")
+        for item in document["schedulingProfiles"][0]["plugins"]
+    }
+    assert weights["queue-scorer"] == 4.5
+    assert weights["prefix-cache-scorer"] == 3
+
+
+def test_epp_peak_override_applies_to_selected_3_6_pd_config() -> None:
+    _init_project_config()
+    core_config.project.apply_preset("gpt-oss")
+    core_config.project.set_config("runtime.deployment_profile", "pd-d.x2-p.tp1-d.tp4-p.x8")
+    core_config.project.set_config("runtime.router.recipe", "rhoai-3.6")
+    core_config.project.set_config("runtime.router.peak_prefill_throughput", 31011)
+    document = _scheduler_document(runtime_config.get_deployment_profile())
+    affinity = next(p for p in document["plugins"] if p["type"] == "prefix-cache-affinity-filter")
+    assert affinity["parameters"]["peakPrefillThroughput"] == 31011
+
+
+def test_installed_router_recipe_leaves_plugin_config_to_kserve() -> None:
+    _init_project_config()
+    core_config.project.apply_preset("cpt-release-testing-gemma-4-26b-fp8")
+    core_config.project.set_config("runtime.router.recipe", "installed")
+    profile = runtime_config.get_deployment_profile()
+    assert profile["scheduler"]["template"]["containers"] == [{"name": "main"}]
+    assert profile["replicas"] == 8
+
+
+def test_custom_epp_yaml_is_rendered_and_validated() -> None:
+    _init_project_config()
+    core_config.project.apply_preset("gpt-oss")
+    source = {
+        "apiVersion": "llm-d.ai/v1",
+        "kind": "EndpointPickerConfig",
+        "plugins": [
+            {"type": "queue-scorer", "name": "queue"},
+            {
+                "type": "prefix-cache-affinity-filter",
+                "parameters": {"peakPrefillThroughput": 31011},
+            },
+        ],
+        "schedulingProfiles": [
+            {
+                "name": "default",
+                "plugins": [
+                    {"pluginRef": "queue", "weight": 4},
+                    {"pluginRef": "prefix-cache-affinity-filter"},
+                ],
+            }
+        ],
+    }
+    core_config.project.set_config("runtime.router.config_yaml", yaml.safe_dump(source))
+    assert _scheduler_document(runtime_config.get_deployment_profile()) == source
+
+    source["schedulingProfiles"][0]["plugins"][0]["pluginRef"] = "missing"
+    core_config.project.set_config("runtime.router.config_yaml", yaml.safe_dump(source))
+    with pytest.raises(ValueError, match="reference declared EPP plugins"):
+        runtime_config.get_deployment_profile()
+
+
+def test_custom_epp_file_overrides_a_named_profile() -> None:
+    _init_project_config()
+    core_config.project.apply_preset("cpt-release-testing-gemma-4-26b-fp8")
+    core_config.project.set_config("runtime.router.config_file", "default-3.5GA.yaml")
+    scheduler = _scheduler_document(runtime_config.get_deployment_profile())
+    assert any(plugin["type"] == "queue-scorer" for plugin in scheduler["plugins"])
+
+    core_config.project.set_config("runtime.router.recipe", "rhoai-3.6")
+    with pytest.raises(ValueError, match="Choose one EPP source"):
+        runtime_config.get_deployment_profile()
+
+
 def test_active_profile_inference_service_name_matches_rendered_name() -> None:
     _init_project_config()
     core_config.project.set_config("runtime.deployment_profile", "precise-prefix-cache")
