@@ -1,0 +1,91 @@
+dch_perf:
+  backends:
+    postgres:
+      enabled: true
+      tier: S
+      namespace: perf-pg
+    s3:
+      enabled: true
+      tier: S
+      namespace: seaweedfs
+      bucket: dch-perf
+      endpoint: http://seaweedfs.seaweedfs.svc:8333
+    milvus:
+      enabled: false
+      tier: S
+      namespace: milvus
+    elasticsearch:
+      enabled: false
+      tier: S
+      namespace: elasticsearch
+    neo4j:
+      enabled: false
+      tier: S
+      namespace: neo4j
+  matrix:
+    # Full report matrix §4.1-5.2: 12 P0 cells (pg/s3 × S/M/L × narrow/wide) + 3 P1/P2 (milvus/es/neo4j) = 15 cells
+    cells:
+    - pg-S-narrow
+    - pg-S-wide
+    - pg-M-narrow
+    - pg-M-wide
+    - pg-L-narrow
+    - pg-L-wide
+    - s3-S-narrow
+    - s3-S-wide
+    - s3-M-narrow
+    - s3-M-wide
+    - s3-L-narrow
+    - s3-L-wide
+    - milvus
+    - es
+    - neo4j
+    arms:
+    - path: direct
+      sizing: default
+    - path: dch
+      sizing: default
+    - path: dch
+      sizing: headroom
+    # Full ladder §10.3: 1..1024 (11 rungs); 8192 ceiling via report preset
+    rungs:
+    - 1
+    - 2
+    - 4
+    - 8
+    - 16
+    - 32
+    - 64
+    - 128
+    - 256
+    - 512
+    - 1024
+    repeats: 3
+    schedule:
+      settle_s: 30
+      window_s: 120
+      drain_s: 30
+      ramp_step_s: 5
+      ramp_cap_s: 30
+    overhead_per_run_s: 45
+  execution:
+    mode: pod
+    # §10.2 client modes: per-query (felt) vs reused (DCH cost isolated); direct uses pooled
+    direct_mode: pooled
+    dch_client_mode: per-query
+    # §8.4 reset protocol: delete flight pods before each rung to clear moka cache (C5)
+    reset_per_rung: false
+    max_runs: null
+    pause_s: 0
+    retry: 1
+    record_requests: false
+    monitor: true
+    monitor_interval_s: 1
+    no_monitor: false
+  collection:
+    artifact_dir: ./forge-artifacts
+    results_dir: ./forge-artifacts/runs
+    state_dir: null
+    quarantine: null
+  collect_cluster_info: true
+  deep_testing: false

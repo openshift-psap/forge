@@ -1,0 +1,9 @@
+vaults:
+  all: []
+  all-optional: []
+  prepare: []
+  prepare-optional: []
+  test: []
+  test-optional: []
+  # Token is minted via token_provider (oc create token dch-perf-user) — no vault needed for dev.
+  # For CI with PSAP vault, add: test: [psap-dch-perf-token]

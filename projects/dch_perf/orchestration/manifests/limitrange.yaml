@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: dch-perf-loadgen-limits
+  namespace: "{{ dch_perf.load_namespace }}"
+  labels:
+    app.kubernetes.io/name: dch-loadgen
+    app.kubernetes.io/part-of: dch-perf
+spec:
+  limits:
+    - type: Container
+      default:
+        cpu: "{{ dch_perf.loadgen.cpu }}"
+        memory: "{{ dch_perf.loadgen.memory }}"
+      defaultRequest:
+        cpu: "{{ dch_perf.loadgen.cpu }}"
+        memory: "{{ dch_perf.loadgen.memory }}"
+      max:
+        cpu: "16"
+        memory: 32Gi
+    - type: Pod
+      max:
+        cpu: "16"
+        memory: 32Gi

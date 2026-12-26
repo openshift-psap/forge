@@ -1,0 +1,307 @@
+# Forge presets — skeleton presets.yaml pattern (base + apply_preset)
+# Usage: ./cli.py --presets quick       test
+#        ./cli.py --presets full,headroom test
+#        ./ci.py  --presets nightly    test
+
+# --------------------------------------------------------------------------
+# quick — default for PR checks: S/narrow, 2 backends, 3 rungs, 1 repeat + headroom for overhead
+# ~20 min wall time (§10.3: 3.5 min × 18 runs) — 3 arms for overhead_p95_pct (§6.4)
+# --------------------------------------------------------------------------
+quick:
+  dch_perf:
+    matrix:
+      cells: [pg-S-narrow, s3-S-narrow]
+      rungs: [1, 16, 64]
+      repeats: 1
+      arms:
+        - { path: direct, sizing: default }
+        - { path: dch,    sizing: default }
+        - { path: dch,    sizing: headroom }
+
+# --------------------------------------------------------------------------
+# minimal — smoke gate (§7.3 / perf/README smoke): one postgres C=16, 20 s
+# ~2 min — used by prepare phase preflight
+# --------------------------------------------------------------------------
+minimal:
+  dch_perf:
+    matrix:
+      cells: [pg-S-narrow]
+      rungs: [16]
+      repeats: 1
+      arms:
+        - { path: dch, sizing: default }
+      schedule:
+        settle_s: 5
+        window_s: 20
+        drain_s: 5
+        ramp_step_s: 5
+        ramp_cap_s: 10
+    execution:
+      max_runs: 1
+    backends:
+      postgres: { enabled: true, tier: S }
+      s3:       { enabled: false }
+      milvus:   { enabled: false }
+      elasticsearch: { enabled: false }
+      neo4j:    { enabled: false }
+
+# --------------------------------------------------------------------------
+# regression — release gate (§5.1/§5.2 anchors, apples-to-apples vs report)
+# 4 anchor cells × 3 arms × 3 rungs (1,16,64) × 3 repeats = 108 runs (~6.5 h)
+# Same 30/120/30 schedule as report — compare via toolbox/analyze/regression.py
+# --------------------------------------------------------------------------
+regression:
+  dch_perf:
+    matrix:
+      cells: [pg-S-narrow, s3-S-narrow, es, milvus]
+      rungs: [1, 16, 64]
+      repeats: 3
+      arms:
+        - { path: direct, sizing: default }
+        - { path: dch,    sizing: default }
+        - { path: dch,    sizing: headroom }
+      schedule:
+        settle_s: 30
+        window_s: 120
+        drain_s: 30
+        ramp_step_s: 5
+        ramp_cap_s: 30
+      overhead_per_run_s: 45
+    execution:
+      mode: pod
+      direct_mode: pooled
+      retry: 1
+      monitor: true
+    backends:
+      postgres:      { enabled: true, tier: S }
+      s3:            { enabled: true, tier: S }
+      milvus:        { enabled: true, tier: S }
+      elasticsearch: { enabled: true, tier: S }
+      neo4j:         { enabled: false }
+
+# --------------------------------------------------------------------------
+# regression-quick — PR gate (same anchors, short window, 1 repeat)
+# 4 × 3 × 3 × 1 = 36 runs (~30 min with 5/20/5); use for every PR
+# --------------------------------------------------------------------------
+regression-quick:
+  dch_perf:
+    matrix:
+      cells: [pg-S-narrow, s3-S-narrow, es, milvus]
+      rungs: [1, 16, 64]
+      repeats: 1
+      arms:
+        - { path: direct, sizing: default }
+        - { path: dch,    sizing: default }
+        - { path: dch,    sizing: headroom }
+      schedule:
+        settle_s: 5
+        window_s: 20
+        drain_s: 5
+        ramp_step_s: 5
+        ramp_cap_s: 10
+      overhead_per_run_s: 45
+    execution:
+      mode: pod
+      direct_mode: pooled
+      retry: 1
+      monitor: true
+    backends:
+      postgres:      { enabled: true, tier: S }
+      s3:            { enabled: true, tier: S }
+      milvus:        { enabled: true, tier: S }
+      elasticsearch: { enabled: true, tier: S }
+      neo4j:         { enabled: false }
+
+# --------------------------------------------------------------------------
+# postgres — the full PostgreSQL slice of the report (Tables 1 and 2):
+# Small and Medium, narrow shape, all three arms, the five plan-of-record
+# rungs, three repeats each.  This is the parity preset used to verify the
+# Forge run against the archived report numbers.
+# --------------------------------------------------------------------------
+postgres:
+  dch_perf:
+    matrix:
+      cells:
+        - pg-S-narrow
+        - pg-M-narrow
+      arms:
+        - { path: direct, sizing: default }
+        - { path: dch,    sizing: default }
+        - { path: dch,    sizing: headroom }
+      rungs: [1, 16, 64, 256, 1024]
+      repeats: 3
+      schedule:
+        settle_s: 30
+        window_s: 120
+        drain_s: 30
+        ramp_step_s: 5
+        ramp_cap_s: 30
+      overhead_per_run_s: 45
+    execution:
+      mode: pod
+      direct_mode: pooled
+      retry: 1
+      monitor: true
+    backends:
+      postgres:      { enabled: true }
+      s3:            { enabled: false }
+      milvus:        { enabled: false }
+      elasticsearch: { enabled: false }
+      neo4j:         { enabled: false }
+
+
+full:
+  dch_perf:
+    matrix:
+      cells:
+        - pg-S-narrow
+        - pg-S-wide
+        - pg-M-narrow
+        - pg-M-wide
+        - s3-S-narrow
+        - s3-M-narrow
+        - s3-S-wide
+        - s3-M-wide
+      rungs: [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024]
+      repeats: 3
+    backends:
+      postgres:      { enabled: true }
+      s3:            { enabled: true }
+      milvus:        { enabled: false }
+      elasticsearch: { enabled: false }
+      neo4j:         { enabled: false }
+
+# --------------------------------------------------------------------------
+# headroom — same cells as full, but only dch/headroom arm
+# Validates the 10-connection pool ceiling (§perf/README sizing ladder)
+# --------------------------------------------------------------------------
+headroom:
+  dch_perf:
+    matrix:
+      arms:
+        - { path: dch, sizing: headroom }
+    sizings:
+      default: null  # not used; ensure default arm absent
+
+# --------------------------------------------------------------------------
+# p1 — P1/P2 backends (Milvus, ES, Neo4j) for characterization (§13.1 E-40..52)
+# --------------------------------------------------------------------------
+p1:
+  dch_perf:
+    matrix:
+      cells: [milvus, es, neo4j]
+      rungs: [1, 16, 64]
+      repeats: 2
+    backends:
+      postgres:      { enabled: false }
+      s3:            { enabled: false }
+      milvus:        { enabled: true, tier: S }
+      elasticsearch: { enabled: true, tier: S }
+      neo4j:         { enabled: true, tier: S }
+
+# --------------------------------------------------------------------------
+# nightly — full gating + P1 + L-tier + Caliper export
+# ~18 h — the DCH release gate (compare vs legacy PDF baseline)
+# --------------------------------------------------------------------------
+# report — exact replica of test-plan §13.1 (E-10..E-60) for automated regression
+report:
+  dch_perf:
+    deep_testing: true
+    matrix:
+      cells:
+        - pg-S-narrow
+        - pg-S-wide
+        - pg-M-narrow
+        - pg-M-wide
+        - pg-L-narrow
+        - pg-L-wide
+        - s3-S-narrow
+        - s3-S-wide
+        - s3-M-narrow
+        - s3-M-wide
+        - s3-L-narrow
+        - s3-L-wide
+        - milvus
+        - es
+        - neo4j
+      rungs: [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024]
+      repeats: 3
+      schedule:
+        settle_s: 30
+        window_s: 120
+        drain_s: 30
+        ramp_step_s: 5
+        ramp_cap_s: 30
+    execution:
+      dch_client_mode: reused
+      reset_per_rung: true
+      monitor: true
+      record_requests: true
+
+nightly:
+  dch_perf:
+    deep_testing: true
+    matrix:
+      cells:
+        - pg-S-narrow
+        - pg-S-wide
+        - pg-M-narrow
+        - pg-M-wide
+        - pg-L-narrow
+        - pg-L-wide
+        - s3-S-narrow
+        - s3-S-wide
+        - s3-M-narrow
+        - s3-M-wide
+        - s3-L-narrow
+        - s3-L-wide
+        - milvus
+        - es
+        - neo4j
+      rungs: [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024]
+      repeats: 3
+      schedule:
+        settle_s: 30
+        window_s: 120
+        drain_s: 30
+        ramp_step_s: 5
+        ramp_cap_s: 30
+    execution:
+      dch_client_mode: reused
+      reset_per_rung: true
+      monitor: true
+      record_requests: true
+  caliper:
+    postprocess:
+      s3:
+        export:
+          enabled: true
+          include_csv: true
+          include_kpis_json: true
+      visualize:
+        enabled: true
+        reports: [summary_table, throughput_chart, latency_chart, throttling_chart, regression_report]
+
+# --------------------------------------------------------------------------
+# deep_testing — mirrors skeleton deep_testing preset (extra properties)
+# --------------------------------------------------------------------------
+deep_testing:
+  dch_perf:
+    deep_testing: true
+    matrix:
+      rungs: [1, 4, 16, 32, 64, 128, 256, 512, 1024]
+      repeats: 2
+
+# five-point — 5 rungs comparable to report §5.1 pg-S-narrow dch/default
+five-point:
+  dch_perf:
+    matrix:
+      cells: [pg-S-narrow]
+      rungs: [1, 8, 16, 64, 128]
+      repeats: 1
+      arms:
+        - { path: dch, sizing: default }
+      schedule:
+        settle_s: 5
+        window_s: 20
+        drain_s: 5

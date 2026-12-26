@@ -1,0 +1,21 @@
+platform:
+  rhoai:
+    custom_catalog:
+      image: null
+      pull_secret:
+        vault:
+          name: psap-rhoai-rc
+          content: rhoai_rc.secret
+cpt:
+  kpi:
+    labels:
+      product_version: null
+agentic_review:
+  enabled: false
+  model_key: default
+  vault_name: psap-models-corp-rh
+  vault_content: agent-models.yaml
+  failure_review:
+    enabled: false
+  config_review:
+    enabled: false

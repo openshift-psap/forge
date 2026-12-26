@@ -1,0 +1,46 @@
+# DataConnectService singleton CR — Forge manifest.
+# Rendered via Jinja2 (cluster/build_image pattern: ctx.* / args.*).
+# Based on dc-controller/config/samples/dataconnecthub_v1alpha1_dataconnectservice.yaml
+# and perf/state/dch overlay intent (tenant allowlist, sizing is controller-driven).
+apiVersion: dataconnecthub.opendatahub.io/v1alpha1
+kind: DataConnectService
+metadata:
+  name: default-dataconnectservice
+  namespace: {{ dch_perf.namespace }}
+  labels:
+    app.kubernetes.io/name: data-connect-hub
+    app.kubernetes.io/part-of: dch-perf
+    app.kubernetes.io/managed-by: forge
+spec:
+  # REST + Flight services — sizing is applied via controller ServiceOverrides.
+  # Perf campaign uses dch_perf.sizings[matrix.arms[].sizing] to patch at runtime
+  # (see dch_deploy toolbox / campaign.py overlay), so the CR keeps defaults here.
+  restService:
+    replicas: 1
+{% if dch_perf.sizings is defined and dch_perf.sizings.default is defined %}
+    resources:
+      requests:
+        cpu: "{{ dch_perf.sizings.default.cpu_request }}"
+        memory: "{{ dch_perf.sizings.default.memory_request }}"
+      limits:
+        cpu: "{{ dch_perf.sizings.default.cpu_limit }}"
+        memory: "{{ dch_perf.sizings.default.memory_limit }}"
+{% endif %}
+  flightService:
+    replicas: 1
+{% if dch_perf.sizings is defined and dch_perf.sizings.default is defined %}
+    resources:
+      requests:
+        cpu: "{{ dch_perf.sizings.default.cpu_request }}"
+        memory: "{{ dch_perf.sizings.default.memory_request }}"
+      limits:
+        cpu: "{{ dch_perf.sizings.default.cpu_limit }}"
+        memory: "{{ dch_perf.sizings.default.memory_limit }}"
+{% endif %}
+{% if dch_perf.backends is defined %}
+    connectors:
+{% for name, cfg in dch_perf.backends.items() %}
+      - name: {{ name }}
+        enabled: {{ cfg.enabled | lower if cfg.enabled is defined else 'false' }}
+{% endfor %}
+{% endif %}
