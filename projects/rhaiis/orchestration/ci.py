@@ -17,6 +17,7 @@ from projects.core.library import env, vault
 from projects.core.library.ci import ensure_kubeconfig_works
 from projects.core.library.export import caliper_export_entrypoint
 from projects.rhaiis.orchestration import runtime_config
+from projects.rhaiis.orchestration.slack_provider import RhaiisSlackProvider
 
 logger = logging.getLogger(__name__)
 
@@ -66,11 +67,12 @@ def main(ctx):
     vault.init(runtime_config.get_vaults())
     ensure_mlflow_destination_marker()
 
-    if ctx.invoked_subcommand == "export-artifacts":
-        from projects.rhaiis.orchestration.slack_provider import RhaiisSlackProvider
+    # Read by the export-artifacts entrypoint (send_completion_notifications);
+    # inert for the other phases -- RhaiisSlackProvider.should_notify decides
+    # at notification time whether a run warrants a Slack message.
+    ctx.obj.notification_provider = RhaiisSlackProvider()
 
-        ctx.obj.notification_provider = RhaiisSlackProvider()
-    else:
+    if ctx.invoked_subcommand != "export-artifacts":
         ensure_kubeconfig_works()
 
 
