@@ -50,6 +50,14 @@ def _get_source_config() -> tuple[str, dict]:
                 f"nightly.sources.{source_name}.{kind}.class must be a dotted class path"
             )
 
+    if (launcher_cfg := source_cfg.get("launcher")) is not None:
+        if not isinstance(launcher_cfg, dict):
+            raise TypeError(f"nightly.sources.{source_name}.launcher must be a mapping")
+        if not isinstance(launcher_cfg.get("class"), str):
+            raise ValueError(
+                f"nightly.sources.{source_name}.launcher.class must be a dotted class path"
+            )
+
     return source_name, source_cfg
 
 
@@ -135,7 +143,11 @@ def _receive_image(receiver_name: str, receiver_cfg: dict) -> ResolvedImage:
 
 
 def _confirm_nightly(
-    project: str, image: ResolvedImage, source_name: str, verifier_cfg: dict
+    project: str,
+    image: ResolvedImage,
+    source_name: str,
+    verifier_cfg: dict,
+    launcher_cfg: dict | None = None,
 ) -> dict[str, str] | None:
     """Compare resolved version against last tested, create FournosJob if new."""
     verifier_cls = _resolve_class(verifier_cfg["class"])
@@ -172,7 +184,21 @@ def _confirm_nightly(
         logger.info(
             "New version detected: %s (previous: %s)", image_version, last_version or "<none>"
         )
-    child_mlflow_run_metadata = _create_fournos_job(project, image, verifier_cfg, verifier)
+    if launcher_cfg is not None:
+        launcher_cls = _resolve_class(launcher_cfg["class"])
+        launcher = launcher_cls(launcher_cfg)
+        logger.info(
+            "Using launcher from source bundle '%s': %s", source_name, type(launcher).__name__
+        )
+        child_mlflow_run_metadata = launcher.launch(
+            project=project,
+            image=image,
+            last_version=last_version,
+            verifier_cfg=verifier_cfg,
+            verifier=verifier,
+        )
+    else:
+        child_mlflow_run_metadata = _create_fournos_job(project, image, verifier_cfg, verifier)
 
     result_msg = f"FournosJob completed for {project} version {image_version}"
     ci_lib.add_notification_file("nightly-triggered", result_msg)
@@ -262,6 +288,7 @@ def _child_run_url(verifier, job_name: str) -> str | None:
 @requires(
     cluster="nightly.fjob.cluster",
     exclusive="nightly.fjob.exclusive",
+    priority="nightly.fjob.priority",
     pipeline="nightly.fjob.pipeline",
     owner="nightly.fjob.owner",
     capture_pod_logs="nightly.fjob.capture_pod_logs",
@@ -318,6 +345,7 @@ def _create_fournos_job(
     exclusive = _cfg.exclusive
     if exclusive is None:
         exclusive = _cfg.cluster is not None
+    priority = _cfg.priority or ""
 
     try:
         job_context = submit_and_wait(
@@ -332,6 +360,7 @@ def _create_fournos_job(
             pipeline_name=_cfg.pipeline,
             env=job_env,
             exclusive=exclusive,
+            priority=priority,
             capture_pod_logs=_cfg.capture_pod_logs,
             wait=True,
         )
@@ -429,6 +458,7 @@ def run() -> str:
     source_name, source_cfg = _get_source_config()
     receiver_cfg = source_cfg["receiver"]
     verifier_cfg = source_cfg["verifier"]
+    launcher_cfg = source_cfg.get("launcher")
     version_parameter = verifier_cfg.get("version_parameter")
     logger.info("Project: %s, nightly source bundle: %s", project, source_name)
 
@@ -448,7 +478,9 @@ def run() -> str:
             raise
 
         try:
-            child_mlflow_run_metadata = _confirm_nightly(project, image, source_name, verifier_cfg)
+            child_mlflow_run_metadata = _confirm_nightly(
+                project, image, source_name, verifier_cfg, launcher_cfg
+            )
         except ci_lib.CIError:
             # Already reported with a dedicated notification file and exit
             # category (e.g. the child job failed).

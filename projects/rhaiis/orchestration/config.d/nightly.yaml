@@ -1,0 +1,51 @@
+# Nightly pipeline configuration for RHAIIS vLLM major-release CPT testing.
+# Defaults come from the core handler's base config (`__defaults` below);
+# define here only what this project overrides.
+#
+# The clusterless `nightly` checker resolves the newest major release tag
+# (`vX.Y.0`) of docker.io/vllm/vllm-openai, compares it against the last
+# successful launch in the `rhaiis-vllm-nightly-status` MLflow experiment, and
+# — when a new major release is detected — expands `cpt-rhaiis-3.6-h200` into
+# per-model FournosJobs on `zeus` at `nightly` priority, comparing against the
+# previous major release.
+__defaults: projects/core/nightly/base_config.yaml
+
+source: vllm_dockerhub
+sources:
+  vllm_dockerhub:
+    receiver:
+      class: projects.rhaiis.nightly_resolvers.dockerhub_receiver.DockerHubMajorReleaseReceiver
+      repository: vllm/vllm-openai
+      engine: vllm
+      accelerator: nvidia
+      version_prefix: vLLM-
+      tag_prefix: v
+    verifier:
+      class: projects.core.nightly.verifiers.mlflow_verifier.CaliperMLflowVerifier
+      experiment: rhaiis-vllm-nightly-status
+      version_parameter: vllm_version
+      required_params:
+        outcome: success
+      missing_experiment_is_empty: true
+    launcher:
+      class: projects.rhaiis.nightly_resolvers.cpt_launcher.RhaiisCptNightlyLauncher
+      cpt_pipeline: cpt-rhaiis-3.6-h200
+      child_experiment: rhaiis-vllm-nightly
+      slack_user: S0CV57NA9BQ
+      notify_kickoff: true
+      wait: false
+
+fjob:
+  cluster: zeus
+  exclusive: false
+  priority: nightly
+  pipeline: forge-full
+  owner: Harshith-umesh
+  capture_pod_logs: false
+
+forge:
+  version_key: caliper.export.backend.mlflow.config.parameters.vllm_version
+  configOverrides:
+    caliper.postprocess.csv_dashboard.enabled: true
+    rhaiis.profiler.enabled: true
+    tests.rhaiis.slack_notify_always: true
