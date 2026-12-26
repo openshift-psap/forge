@@ -24,6 +24,7 @@ class Algorithm(StrEnum):
     """Regression testing algorithms."""
 
     SCALAR_RELATIVE_CHANGE = "SCALAR_RELATIVE_CHANGE"
+    OTAVA_CHANGE_POINT = "OTAVA_CHANGE_POINT"
     CURVE_AUC_CHANGE = "CURVE_AUC_CHANGE"
 
 
@@ -122,9 +123,13 @@ class ResultEntry:
     y_unit: str = ""
     y_help: str = ""
 
+    reason: str | None = None
+
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for JSON serialization."""
         result = asdict(self)
+        if self.reason is None:
+            result.pop("reason")
         # Handle nested dataclass serialization
         if isinstance(self.labels, ResultLabels):
             result["labels"] = self.labels.to_dict()

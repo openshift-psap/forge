@@ -386,6 +386,20 @@ The same build is excluded. Each KPI needs one comparable historical
 build. Older exports missing the new labels cannot provide that baseline.
 A regression produces a warning and does not stop the matrix.
 
+To use Otava for the nightly analysis, install Forge with the extra and set
+`MLFLOW_REGRESSION_DETECTOR=otava` in the environment that runs Caliper.
+
+```bash
+pip install -e '.[caliper,otava]'
+export MLFLOW_REGRESSION_DETECTOR=otava
+```
+
+This mode looks for the latest change point per matrix cell and KPI, using up
+to 49 earlier comparable runs. Repeated runs of one build can contribute
+separate observations. The KPI limits below apply to the change between
+segments. New KPI exports use the replay start time when that artifact is
+available.
+
 | KPI | Regression when deterioration exceeds |
 | --- | --- |
 | MLflow OTLP request latency p50, p95, p99 | 15%, 20%, 40% increase respectively |
