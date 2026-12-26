@@ -38,6 +38,9 @@ Current deployment presets:
 - `deployment-approximate-prefix-cache`
 - `deployment-precise-prefix-cache`
 - `deployment-distributed-default`
+- `deployment-kv-offload-cpu-64g`
+- `deployment-kv-offload-cpu-256g`
+- `deployment-kv-offload-cpu-512g`
 
 Existing smoke presets extend those deployment presets and keep the model and smoke request
 selection.
@@ -80,6 +83,69 @@ Benchmark adaptation notes:
 - rate-dependent benchmarks (args containing `{rate}` / `{N*rate}` / `{rate*N}`) expand into one GuideLLM run per rate
 - plain multi-rate benchmarks (no `{rate}` expressions) stay a single GuideLLM invocation
 - expressions such as `{2*rate}` and `{10*rate}` are resolved in those expanded runs
+
+## KV-cache CPU (DRAM) offloading
+
+The `kv-offload-cpu-{64g,256g,512g}` deployment profiles benchmark vLLM's
+`OffloadingConnector` (`TieringOffloadingSpec`): a CPU DRAM tier of 64/256/512 GiB
+(`kv_connector_extra_config.cpu_bytes_to_use`) in front of the GPU KV cache, sized after
+the BenchFlow offloading deployment profiles.
+
+Each profile is an intelligent-routing deployment (llm-d scheduler) that:
+
+- mounts an `emptyDir` (`medium: Memory`) at `/dev/shm`, sized above the CPU tier with
+  headroom (200/300/600 Gi) — vLLM allocates the tier as a shared mmap under `/dev/shm`
+- sets a matching memory request on the serving container (220/320/620 Gi) so the
+  scheduler reserves the tier's RAM; there is deliberately **no memory limit** — the
+  tmpfs tier would OOM-kill vLLM once it fills
+- passes `--kv-cache-metrics` and
+  `--kv-transfer-config={"kv_connector":"OffloadingConnector","kv_role":"kv_both",...}`
+  via `VLLM_ADDITIONAL_ARGS` (rendered from the profile's `vllm_extra.kv_transfer_config`)
+- defaults `deployments.defaults.serving_image` to `vllm/vllm-openai:v0.27.0` via the
+  `deployment-kv-offload-cpu-*` presets — the connector ships in vLLM >= v0.25; job
+  `configOverrides` on `deployments.defaults.serving_image` win over the preset value
+  (overrides are applied after presets), and a profile-level `serving_image` entry wins
+  over both. Selecting a profile directly (without its preset) sets no image at all.
+- keeps prefix caching enabled (the `deployments.defaults` default) — required for the
+  connector to serve offloaded blocks
+- takes GPU topology from the model preset (`runtime.model_topology` via
+  `topology_from_model`), so the same profile serves every model
+
+Example:
+
+```text
+/test fournos llm_d nemotron3super-120b-fp8 deployment-kv-offload-cpu-256g
+/cluster athena-fire
+/var runtime.benchmark_key: concurrent-8k-1k
+```
+
+The tier sizes can also be combined per job through `configOverrides` instead of the
+presets. Without the model preset the default model cache (15 Gi) cannot hold the
+Nemotron weights, so the standalone example sets the capacity explicitly — and without
+the deployment preset it also picks the serving image itself:
+
+```yaml
+configOverrides:
+  runtime.model_name: nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-FP8
+  runtime.model_topology:
+    replicas: 1
+    tensor_parallelism: 2
+  model_cache.pvc.size: 200Gi
+  runtime.deployment_profile: kv-offload-cpu-256g
+  deployments.defaults.serving_image: vllm/vllm-openai:v0.27.0
+  runtime.benchmark_key: concurrent-8k-1k
+```
+
+Notes:
+
+- The `/dev/shm` `emptyDir` counts against **node** RAM: check the GPU node's available
+  memory before selecting a tier (512 Gi tier needs ~600 Gi free plus the model weights).
+- The offloading connector is vLLM-specific; other engines ignore it.
+- A model preset setting `runtime.model_topology` is required — the profiles use
+  `topology_from_model` (e.g. `nemotron3super-120b-fp8` in
+  [`orchestration/presets.d/models.yaml`](./orchestration/presets.d/models.yaml)).
+- The P/D deployment path has its own independent `/dev/shm` knob:
+  `deployments.pd.shmem.size`.
 
 ## Simulator runs (no GPUs)
 

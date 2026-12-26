@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -459,6 +460,15 @@ def _render_standard_deployment(
 
     vllm_additional_args = _build_vllm_additional_args(deployment_profile, workload)
 
+    # Serialize a kv_transfer_config dict into the --kv-transfer-config flag,
+    # with the same rendering as the P/D path: compact JSON wrapped in single
+    # quotes, because the serving image expands VLLM_ADDITIONAL_ARGS through
+    # `eval` and the quotes keep the JSON intact for vLLM.
+    kv_transfer_config = deployment_profile.get("vllm_extra", {}).get("kv_transfer_config", {})
+    if kv_transfer_config:
+        kv_transfer_json = json.dumps(kv_transfer_config, separators=(",", ":"))
+        vllm_additional_args += f" --kv-transfer-config='{kv_transfer_json}'"
+
     # Add environment variable (don't set generic env vars or args)
     if "env" not in serving_container:
         serving_container["env"] = []
@@ -467,6 +477,21 @@ def _render_standard_deployment(
     serving_container["env"].extend(
         copy.deepcopy(deployment_profile.get("vllm_extra", {}).get("env", []))
     )
+
+    # Add shared memory volume if configured (same volume layout as the P/D
+    # path): an emptyDir backed by node memory, sized via shmem.size. The
+    # `or {}` keeps an explicit `shmem: null` override (disabled) working.
+    shmem_size = (deployment_profile.get("shmem") or {}).get("size")
+    if shmem_size:
+        logger.info(f"Adding shared memory volume with size: {shmem_size}")
+
+        pod_template = manifest["spec"]["template"]
+        pod_template.setdefault("volumes", []).append(
+            {"name": "shm", "emptyDir": {"medium": "Memory", "sizeLimit": str(shmem_size)}}
+        )
+        serving_container.setdefault("volumeMounts", []).append(
+            {"name": "shm", "mountPath": "/dev/shm"}
+        )
 
     # Configure router/scheduler
     has_scheduler_key = "scheduler" in deployment_profile
@@ -618,8 +643,6 @@ def _build_pd_pod_template(
     # Add kv_transfer_config as argument if it exists
     kv_transfer_args = []
     if kv_transfer_config:
-        import json
-
         kv_transfer_json = json.dumps(kv_transfer_config, separators=(",", ":"))
         kv_transfer_args = ["--kv-transfer-config", f"'{kv_transfer_json}'"]
 
