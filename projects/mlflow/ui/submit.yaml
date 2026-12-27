@@ -1,0 +1,167 @@
+schema_version: 1
+project: mlflow
+title: MLflow
+description: >
+  MLflow trace-replay performance testing. Replays Exgentic/SWE-bench OTLP
+  traces through a Collector into MLflow and reports delivery, latency, CPU
+  efficiency, and PostgreSQL diagnostics.
+
+modes:
+  - id: single
+    label: Submit Job
+    default: true
+    sections:
+      - id: source
+        label: Source & Profile
+        fields:
+          - key: profile
+            label: Run Profile
+            type: select
+            required: true
+            default: pr-testing
+            help: >
+              PR testing uses 1024 agents, the 10 IOPS storage class, and the
+              shared PR experiment. Upstream/Midstream use their standard
+              project settings.
+            options:
+              - value: pr-testing
+                label: PR testing (1024 agents, 10 IOPS, PR experiment)
+              - value: upstream
+                label: Upstream MLflow (master or commit)
+              - value: midstream
+                label: Midstream MLflow (ODH stable)
+
+          - key: upstream_ref
+            label: MLflow Upstream Ref
+            type: text
+            default: master
+            placeholder: master or a full 40-character commit SHA
+            help: MLflow Git ref to install in upstream mode.
+            visible_if: {field: profile, one_of: [pr-testing, upstream]}
+            maps_to: platform.upstream_ref
+
+          - key: midstream_image
+            label: Midstream MLflow Image
+            type: text
+            placeholder: quay.io/opendatahub/mlflow:odh-stable
+            help: Optional override for the midstream MLflow image.
+            visible_if: {field: profile, equals: midstream}
+            maps_to: images.mlflow
+
+          - key: source
+            label: Trace Dataset
+            type: select
+            default: exgentic
+            help: Recorded sessions replayed through the Collector.
+            maps_to: test.source
+            options:
+              - value: exgentic
+                label: Exgentic SWE-bench traces
+              - value: exgentic-no-usage-cost
+                label: Exgentic without token/cost attributes
+              - value: synthetic
+                label: Synthetic smoke trace
+
+      - id: workload
+        label: Workload
+        fields:
+          - key: agents
+            label: Concurrent Agents
+            type: number
+            default: 1024
+            min: 1
+            help: Number of concurrent replay agents.
+            maps_to: test.agents
+
+          - key: replicas
+            label: MLflow Replicas
+            type: number
+            default: 1
+            min: 1
+            help: Number of MLflow tracking-server pods.
+            maps_to: platform.replicas
+
+          - key: workers
+            label: MLflow Server Workers
+            type: number
+            default: 8
+            min: 1
+            help: Gunicorn worker processes per MLflow replica.
+            maps_to: platform.workers
+
+      - id: infrastructure
+        label: Infrastructure
+        fields:
+          - key: storage_class
+            label: Storage Class
+            type: select
+            default: ""
+            help: >
+              Storage for PostgreSQL and SeaweedFS. Leave blank to use the
+              profile default (PR testing: 10 IOPS).
+            visible_if: {field: profile, one_of: [pr-testing, upstream]}
+            maps_to: platform.storage_class
+            options:
+              - value: ""
+                label: Profile default
+              - value: ibmc-vpc-block-10iops-tier
+                label: 10 IOPS/GB (IBM Cloud VPC block)
+              - value: ibmc-vpc-block-5iops-tier
+                label: 5 IOPS/GB (IBM Cloud VPC block)
+              - value: ibmc-vpc-block-general-purpose
+                label: General purpose (IBM Cloud VPC block)
+
+          - key: collector_replicas
+            label: Collector Replicas
+            type: number
+            default: 2
+            min: 1
+            help: Number of OpenTelemetry Collector pods.
+            maps_to: platform.collector_replicas
+
+          - key: collector_batch_size
+            label: Collector Batch Size
+            type: number
+            default: 5
+            min: 1
+            help: Maximum spans per OTLP export batch.
+            maps_to: platform.collector_batch_size
+
+          - key: collector_queue_size
+            label: Collector Queue Size
+            type: number
+            default: 1000
+            min: 1
+            help: Exporter queue capacity per Collector, in batches.
+            maps_to: platform.collector_queue_size
+
+          - key: monitoring
+            label: Prometheus Monitoring
+            type: boolean
+            default: true
+            help: Capture Prometheus metrics and PostgreSQL diagnostics.
+            maps_to: prom.capture.enabled
+
+      - id: results
+        label: Results (optional)
+        fields:
+          - key: workspace
+            label: MLflow Workspace
+            type: text
+            placeholder: Profile default
+            help: Override the MLflow workspace used for results.
+            maps_to: caliper.export.backend.mlflow.config.workspace
+
+          - key: experiment
+            label: MLflow Experiment
+            type: text
+            placeholder: Profile default
+            help: Override the MLflow experiment used for results.
+            maps_to: caliper.export.backend.mlflow.config.experiment
+
+          - key: run_prefix
+            label: Run Name Prefix
+            type: text
+            placeholder: Profile default
+            help: Override the MLflow run-name prefix.
+            maps_to: caliper.export.backend.mlflow.config.run_naming.prefix
