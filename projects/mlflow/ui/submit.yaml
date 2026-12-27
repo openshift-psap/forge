@@ -152,8 +152,8 @@ modes:
             help: Override the MLflow experiment used for results.
             maps_to: caliper.export.backend.mlflow.config.experiment
 
-          - key: run_prefix
-            label: Run Name Prefix
+          - key: run_naming
+            label: Run Naming
             type: text
             placeholder: Profile default
             help: Override the MLflow run-name prefix.
