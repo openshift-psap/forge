@@ -60,7 +60,7 @@ def test_replay_counters_and_postgres(tmp_path):
         artifact_paths=list(tmp_path.rglob("*")), test_labels={"agents": "128"}, test_path=tmp_path
     )
     record = plugin.ReplayPlugin().parse([node]).records[0]
-    assert record.metrics["otel_active_spans_per_second"] == 10
+    assert record.metrics["spans_per_second"] == 10
     assert record.metrics["otel_queue_utilization_p95"] == 20
     assert record.metrics["pg_lock_contention_percent"] == 50
     assert record.metrics["pg_sql_ms_per_span"] == 0.5
@@ -142,7 +142,7 @@ def test_regression_matches_only_equivalent_cells(tmp_path, mode):
     assert results["128", "mlflow_memory_peak"].details["baseline_median"] == 10
     assert results["128", "mlflow_memory_peak"].verdict == Verdict.PASS
     assert results["256", "mlflow_memory_peak"].verdict == Verdict.REGRESSION
-    assert results["256", "otel_active_spans_per_second"].verdict == Verdict.PASS
+    assert results["256", "spans_per_second"].verdict == Verdict.PASS
     assert results["128", "delivery_percent"].verdict == Verdict.REGRESSION
     assert results["128", "otel_drain_seconds"].verdict == Verdict.REGRESSION
     assert results["128", "pg_lock_contention_percent"].verdict == Verdict.PASS

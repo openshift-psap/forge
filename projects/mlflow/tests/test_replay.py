@@ -174,7 +174,7 @@ def test_delivery_and_caliper(monkeypatch, tmp_path):
     )
     records = plugin.parse([node]).records
     model = SimpleNamespace(unified_result_records=records)
-    assert records[0].metrics["otel_exported_spans_per_second"] == 2
+    assert records[0].metrics["total_exported_spans_per_second"] == 2
     assert records[0].metrics["k6_spans_per_second"] == 3
     kpis, _ = plugin.compute_kpis(model)
     assert kpis

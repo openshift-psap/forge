@@ -58,7 +58,7 @@ _PLOT_RESIZE_SCRIPT = """
 """
 
 REGRESSION_THRESHOLDS = {
-    "otel_active_spans_per_second": {"max_relative_regression": 0.10},
+    "spans_per_second": {"max_relative_regression": 0.10},
     "delivery_percent": {"max_absolute_regression": 5},
     "otel_drain_seconds": {"max_relative_regression": 0.20},
     "otel_queue_utilization_p95": {"max_absolute_regression": 15},
@@ -70,13 +70,13 @@ REGRESSION_THRESHOLDS = {
 }
 
 KPIS = {
-    "otel_active_spans_per_second": ("Active replay export throughput", "spans/s", True),
+    "spans_per_second": ("Active replay spans per second", "spans/s", True),
     "otel_drain_seconds": ("Observed Collector drain duration", "s", False),
     "otel_queue_utilization_p95": ("Collector queue utilization p95", "%", False),
     "pg_cpu_mean": ("PostgreSQL mean CPU", "cores", False),
     "pg_lock_contention_percent": ("PostgreSQL samples with lock waits", "%", False),
     "pg_sql_ms_per_span": ("PostgreSQL execution time per delivered span", "ms/span", False),
-    "otel_exported_spans_per_second": ("MLflow export throughput", "spans/s", True),
+    "total_exported_spans_per_second": ("Total exported spans per second", "spans/s", True),
     "mlflow_cpu_mean": ("MLflow mean CPU", "cores", False),
     "mlflow_memory_peak": ("MLflow peak working set", "GiB", False),
     "spans_per_cpu_second": ("MLflow CPU efficiency", "spans/CPU-s", True),
@@ -265,8 +265,8 @@ class ReplayPlugin(PostProcessingPlugin):
             + int(row.get("k6_dropped_spans", 0))
             for row in rows
         ]
-        peak_row = max(rows, key=lambda row: float(row.get("otel_exported_spans_per_second", 0)))
-        peak = float(peak_row.get("otel_exported_spans_per_second", 0))
+        peak_row = max(rows, key=lambda row: float(row.get("total_exported_spans_per_second", 0)))
+        peak = float(peak_row.get("total_exported_spans_per_second", 0))
         agent_runs = {}
         for row in rows:
             version = str(row.get("upstream_ref") or row.get("image_id") or "single build")
@@ -285,7 +285,7 @@ class ReplayPlugin(PostProcessingPlugin):
         ):
             mean_delivery = fmean(float(run.get("delivery_percent", 0)) for run in runs)
             mean_throughput = fmean(
-                float(run.get("otel_exported_spans_per_second", 0)) for run in runs
+                float(run.get("total_exported_spans_per_second", 0)) for run in runs
             )
             short_version = version[:8] if len(version) > 12 else version
             agent_result_cards.append(
@@ -359,7 +359,7 @@ class ReplayPlugin(PostProcessingPlugin):
             (
                 "Throughput · spans/s",
                 {
-                    "Collector export": "otel_exported_spans_per_second",
+                    "Collector export": "total_exported_spans_per_second",
                     "Agent generation": "k6_spans_per_second",
                 },
             ),
@@ -585,7 +585,7 @@ def _render_scaling_comparison(rows, label_keys):
             continue
         group_key = tuple(str(row.get(key, "")) for key in fixed_keys)
         groups.setdefault(group_key, {}).setdefault(agents, []).append(
-            float(row.get("otel_exported_spans_per_second", 0))
+            float(row.get("total_exported_spans_per_second", 0))
         )
 
     plots = []

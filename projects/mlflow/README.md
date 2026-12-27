@@ -428,7 +428,7 @@ New KPI exports use the replay start time when that artifact is available.
 
 | KPI | Regression when deterioration exceeds |
 | --- | --- |
-| Active export throughput | 10% decrease |
+| Active replay spans per second | 10% decrease |
 | Delivery | 5 percentage point decrease |
 | Observed Collector drain time | 20% increase |
 | Collector queue utilization p95 | 15 percentage point increase |

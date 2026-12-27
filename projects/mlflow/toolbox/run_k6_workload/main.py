@@ -423,7 +423,7 @@ def finalize_metrics(args, ctx):
         user_notification.warning("replay-delivery", message)
         return f"Delivery warning: {message}"
 
-    return f"Exported {point['sent']} spans to MLflow at {result['otel_exported_spans_per_second']:.2f} spans/s"
+    return f"Exported {point['sent']} spans to MLflow at {result['total_exported_spans_per_second']:.2f} spans/s"
 
 
 @always

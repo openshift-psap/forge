@@ -165,7 +165,7 @@ def test_capture_and_report(tmp_path, monkeypatch):
         json.dumps(
             {
                 "elapsed_seconds": 90,
-                "otel_exported_spans_per_second": 60,
+                "total_exported_spans_per_second": 60,
                 "delivery_percent": 100,
                 "mlflow_otlp_replay_p50_ms": 4,
                 "mlflow_otlp_replay_p95_ms": 8,
@@ -236,7 +236,7 @@ def test_scaling_and_diagnostic_labels_follow_agent_count(tmp_path):
                     "expected_spans": agents * 10,
                 },
                 metrics={
-                    "otel_exported_spans_per_second": agents / 2,
+                    "total_exported_spans_per_second": agents / 2,
                     "postgresql_diagnostics": [
                         {"name": "pg_stat_statements.txt", "content": "SELECT a < b"}
                     ],

@@ -81,7 +81,7 @@ def _collector_kpis(directory, points, metrics, labels):
     # intervals with slower polling receive their actual time weight.
     active = [p for p in points if active_start <= p["seconds"] <= active_end]
     if len(active) >= 2 and active[-1]["seconds"] > active[0]["seconds"]:
-        metrics["otel_active_spans_per_second"] = (active[-1]["sent"] - active[0]["sent"]) / (
+        metrics["spans_per_second"] = (active[-1]["sent"] - active[0]["sent"]) / (
             active[-1]["seconds"] - active[0]["seconds"]
         )
 
@@ -146,7 +146,7 @@ def read_samples(directory, paths, metrics, labels):
             metrics[key + "_peak"] = max(values)
     if metrics.get("mlflow_cpu_mean", 0) > 0:
         metrics["spans_per_cpu_second"] = (
-            metrics["otel_exported_spans_per_second"] / metrics["mlflow_cpu_mean"]
+            metrics["total_exported_spans_per_second"] / metrics["mlflow_cpu_mean"]
         )
     return samples
 
@@ -162,7 +162,7 @@ def utilization_table(rows, labels):
         ("OTLP replay p50 · ms", "mlflow_otlp_replay_p50_ms"),
         ("OTLP replay p95 · ms", "mlflow_otlp_replay_p95_ms"),
         ("OTLP replay p99 · ms", "mlflow_otlp_replay_p99_ms"),
-        ("Active export · spans/s", "otel_active_spans_per_second"),
+        ("Active spans · spans/s", "spans_per_second"),
         ("Delivery · %", "delivery_percent"),
         ("Collector drain · s", "otel_drain_seconds"),
         ("Queue p95 · %", "otel_queue_utilization_p95"),
