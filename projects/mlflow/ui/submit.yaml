@@ -11,8 +11,8 @@ modes:
     label: Submit Job
     default: true
     sections:
-      - id: source
-        label: Source & Profile
+      - id: image
+        label: Image Configuration
         fields:
           - key: profile
             label: Run Profile
@@ -20,12 +20,11 @@ modes:
             required: true
             default: pr-testing
             help: >
-              PR testing uses 1024 agents, the 10 IOPS storage class, and the
-              shared PR experiment. Upstream uses its standard project
-              settings.
+              PR testing uses the 10 IOPS storage class and the shared PR
+              experiment. Upstream uses its standard project settings.
             options:
               - value: pr-testing
-                label: PR testing (1024 agents, 10 IOPS, PR experiment)
+                label: PR testing (10 IOPS, PR experiment)
               - value: upstream
                 label: Upstream MLflow (master or commit)
 
@@ -37,6 +36,9 @@ modes:
             help: MLflow Git ref to install.
             maps_to: platform.upstream_ref
 
+      - id: dataset
+        label: Dataset
+        fields:
           - key: source
             label: Trace Dataset
             type: select
@@ -51,17 +53,22 @@ modes:
               - value: synthetic
                 label: Synthetic smoke trace
 
-      - id: workload
-        label: Workload
+      - id: agents
+        label: Agents
         fields:
-          - key: agents
+          - key: agent_counts
             label: Concurrent Agents
-            type: number
-            default: 1024
-            min: 1
-            help: Number of concurrent replay agents.
-            maps_to: test.agents
+            type: text
+            default: "1024"
+            placeholder: "1,2,4,8"
+            help: >
+              Comma-separated agent counts. Each value becomes a matrix cell.
+              Clear the field to use the profile default.
+            maps_to: test.agent_counts
 
+      - id: mlflow
+        label: MLflow Configuration
+        fields:
           - key: replicas
             label: MLflow Replicas
             type: number
@@ -78,8 +85,8 @@ modes:
             help: Gunicorn worker processes per MLflow replica.
             maps_to: platform.workers
 
-      - id: infrastructure
-        label: Infrastructure
+      - id: storage
+        label: Storage
         fields:
           - key: storage_class
             label: Storage Class
@@ -100,6 +107,9 @@ modes:
               - value: ibmc-vpc-block-general-purpose
                 label: General purpose (IBM Cloud VPC block)
 
+      - id: collector
+        label: Collector
+        fields:
           - key: collector_replicas
             label: Collector Replicas
             type: number
