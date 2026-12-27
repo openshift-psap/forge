@@ -21,32 +21,21 @@ modes:
             default: pr-testing
             help: >
               PR testing uses 1024 agents, the 10 IOPS storage class, and the
-              shared PR experiment. Upstream/Midstream use their standard
-              project settings.
+              shared PR experiment. Upstream uses its standard project
+              settings.
             options:
               - value: pr-testing
                 label: PR testing (1024 agents, 10 IOPS, PR experiment)
               - value: upstream
                 label: Upstream MLflow (master or commit)
-              - value: midstream
-                label: Midstream MLflow (ODH stable)
 
           - key: upstream_ref
             label: MLflow Upstream Ref
             type: text
             default: master
             placeholder: master or a full 40-character commit SHA
-            help: MLflow Git ref to install in upstream mode.
-            visible_if: {field: profile, one_of: [pr-testing, upstream]}
+            help: MLflow Git ref to install.
             maps_to: platform.upstream_ref
-
-          - key: midstream_image
-            label: Midstream MLflow Image
-            type: text
-            placeholder: quay.io/opendatahub/mlflow:odh-stable
-            help: Optional override for the midstream MLflow image.
-            visible_if: {field: profile, equals: midstream}
-            maps_to: images.mlflow
 
           - key: source
             label: Trace Dataset
