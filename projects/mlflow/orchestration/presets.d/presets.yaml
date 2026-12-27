@@ -40,6 +40,21 @@ nightly-matrix-upstream:
     test.agents: [64, 128, 256, 512, 1024, 2048]
     platform.replicas: [1]
 
+# PR testing: fixed 1024-agent workload, isolated storage, and results routed to the
+# shared PR experiment. The fjob only needs to select the upstream refs.
+pr-testing:
+  extends: [upstream]
+  test.agents: 1024
+  platform.replicas: 1
+  platform.storage_class: ibmc-vpc-block-metro-10iops-tier
+  caliper.postprocess.s3.import.enabled: false
+  caliper.postprocess.s3.export.enabled: false
+  caliper.postprocess.analyze.enabled: false
+  caliper.export.backend.mlflow.config.workspace: ashtarkb
+  caliper.export.backend.mlflow.config.experiment: mlflow-testing-prs
+  caliper.export.backend.mlflow.config.run_naming.prefix: forge-mlflow-pr
+  caliper.export.backend.mlflow.config.run_naming.child_run: "{prefix}-{mode}-agents-{agents}-workers-{workers}-upstream-{upstream_ref}-{timestamp}"
+
 # A single-agent smoke-sized workload for either source.
 one-agent-midstream:
   extends: [midstream]

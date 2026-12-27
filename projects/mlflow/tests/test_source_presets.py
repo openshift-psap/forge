@@ -52,6 +52,21 @@ def test_postgresql_and_k6_images_are_pinned_by_digest():
     assert "@sha256:" in images["k6"]
 
 
+def test_pr_testing_preset_collects_pr_run_settings():
+    presets = _yaml("presets.d/presets.yaml")
+    preset = presets["pr-testing"]
+
+    assert preset["extends"] == ["upstream"]
+    assert preset["test.agents"] == 1024
+    assert preset["platform.replicas"] == 1
+    assert preset["platform.storage_class"] == "ibmc-vpc-block-metro-10iops-tier"
+    assert preset["caliper.postprocess.s3.import.enabled"] is False
+    assert preset["caliper.postprocess.s3.export.enabled"] is False
+    assert preset["caliper.postprocess.analyze.enabled"] is False
+    assert preset["caliper.export.backend.mlflow.config.workspace"] == "ashtarkb"
+    assert preset["caliper.export.backend.mlflow.config.experiment"] == "mlflow-testing-prs"
+
+
 def test_nightly_status_presets_use_distinct_experiments_and_sources():
     presets = _yaml("presets.d/presets.yaml")
 
