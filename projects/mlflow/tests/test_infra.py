@@ -230,7 +230,6 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
     )
     assert postgresql["spec"]["template"]["spec"]["containers"][0]["resources"] == {
         "requests": {"cpu": "4", "memory": "2Gi"},
-        "limits": {"cpu": "4", "memory": "2Gi"},
     }
     expected_hosts = {"postgresql": "worker-a", "seaweedfs": "worker-b"}
     for manifest in manifests:

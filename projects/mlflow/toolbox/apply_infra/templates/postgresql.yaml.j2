@@ -101,9 +101,6 @@ spec:
             requests:
               cpu: "4"
               memory: 2Gi
-            limits:
-              cpu: "4"
-              memory: 2Gi
           envFrom:
             - secretRef: {name: postgresql}
           env:
@@ -127,9 +124,6 @@ spec:
           image: {{ exporter | tojson }}
           resources:
             requests:
-              cpu: 100m
-              memory: 64Mi
-            limits:
               cpu: 100m
               memory: 64Mi
           args: ["--extend.query-path=/etc/postgres-exporter/queries.yaml"]
