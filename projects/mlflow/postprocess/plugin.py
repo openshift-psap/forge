@@ -21,6 +21,8 @@ from projects.caliper.postprocess.helpers.visualization_utils import (
 )
 from projects.caliper.postprocess.prometheus.report import assemble_report
 from projects.mlflow.postprocess.resources import (
+    cluster_pod_timeline,
+    cluster_timeline,
     mlflow_otlp_internal_timeline,
     postgresql_details,
     postgresql_timeline,
@@ -424,6 +426,7 @@ class ReplayPlugin(PostProcessingPlugin):
         report_stem = Path(report_name).stem
         performance_name = f"{report_stem}_performance.html"
         resources_name = f"{report_stem}_resources.html"
+        cluster_resources_name = f"{report_stem}_cluster_resources.html"
         postgresql_name = f"{report_stem}_postgresql.html"
         otlp_internal_name = f"{report_stem}_otlp_internal.html"
         matrix_comparison = (
@@ -445,6 +448,7 @@ class ReplayPlugin(PostProcessingPlugin):
             ("Overview", report_name),
             ("Replay performance", performance_name),
             ("Resource utilization", resources_name),
+            ("Cluster resources", cluster_resources_name),
             ("PostgreSQL", postgresql_name),
             ("MLflow OTLP internals", otlp_internal_name),
         ]
@@ -468,6 +472,10 @@ class ReplayPlugin(PostProcessingPlugin):
             + utilization_table(rows, labels)
             + "</div>",
             resource_timeline(samples, run_labels),
+        ]
+        cluster_sections = [
+            cluster_timeline(samples, run_labels),
+            cluster_pod_timeline(samples, run_labels),
         ]
         postgresql_sections = [
             postgresql_timeline(samples, run_labels),
@@ -541,6 +549,7 @@ class ReplayPlugin(PostProcessingPlugin):
             "Overview": overview_sections,
             "Replay performance": performance_sections,
             "Resource utilization": resource_sections,
+            "Cluster resources": cluster_sections,
             "PostgreSQL": postgresql_sections,
             "MLflow OTLP internals": otlp_internal_sections,
         }

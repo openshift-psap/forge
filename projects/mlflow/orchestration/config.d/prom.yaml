@@ -16,3 +16,5 @@ capture:
         variables:
           NAMESPACE: "{namespace}"
           MLFLOW_NAMESPACE: "{applications}"
+      cluster:
+        files: [cluster]

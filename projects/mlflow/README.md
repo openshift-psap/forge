@@ -392,9 +392,12 @@ The report has a separate PostgreSQL plots section for sessions, lock
 waits/deadlocks, cache hit ratio, block I/O, WAL, checkpoint and backend-write
 rates. Expand a cell under PostgreSQL query diagnostics for `pg_stat_statements`,
 span-content reads, lock snapshots, I/O settings and representative plans.
-Select a cell in the timelines to see whether queue growth coincided with
-server latency, CPU or database activity. Caliper also writes `matrix.csv`
-beside the report and `kpis/kpis.json` under postprocessing.
+The resource page also plots k6 and OpenTelemetry Collector CPU and working set,
+with one line per replica. The separate **Cluster resources** page shows
+worker-node CPU and memory utilization, followed by one CPU chart per node with
+one line per namespace/pod. Select a cell in the timelines to see whether queue
+growth coincided with server latency, CPU or database activity. Caliper also
+writes `matrix.csv` beside the report and `kpis/kpis.json` under postprocessing.
 
 ### Slack notifications
 

@@ -12,6 +12,8 @@ import yaml
 from projects.caliper.postprocess.prometheus.parser import parse_capture_group
 
 _RUN_COLORS = ("#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9")
+_DASHES = ("solid", "dot", "dash", "longdash", "dashdot", "longdashdot")
+_SAMPLE_SERIES_KEY = "__series__"
 _PG_METRIC_GROUPS = {
     "pg_cpu": "Resource usage",
     "pg_memory": "Resource usage",
@@ -110,9 +112,48 @@ def _postgresql_kpis(paths, metrics):
                 metrics["pg_sql_ms_per_span"] = math.fsum(times) / delivered
 
 
+def _series_entries(samples, key):
+    """Return per-label series captured for a multi-series Prometheus metric."""
+    return samples.get(_SAMPLE_SERIES_KEY, {}).get(key, [])
+
+
+def _series_for(samples, key):
+    """Return (labels, points) pairs for either an aggregate or a labeled metric."""
+    if key in samples:
+        return [({}, samples[key])]
+    return [(entry["labels"], entry["points"]) for entry in _series_entries(samples, key)]
+
+
+def _has_samples(samples, key):
+    return any(points for _, points in _series_for(samples, key))
+
+
+def _series_label(labels):
+    if not labels:
+        return ""
+    if set(labels) == {"node"}:
+        return labels["node"]
+    if "pod" in labels:
+        pod = labels["pod"]
+        return f"{labels['namespace']}/{pod}" if labels.get("namespace") else pod
+    return " · ".join(f"{key}={value}" for key, value in sorted(labels.items()))
+
+
+def _relative_points(metric, series, start, elapsed_seconds):
+    # A one-minute rate or increase needs a full window inside the replay.
+    min_seconds = 60 if "[1m]" in metric.query else 0
+    return sorted(
+        ((timestamp - start).total_seconds(), value)
+        for timestamp, value in zip(series.timestamps, series.values, strict=True)
+        if min_seconds <= (timestamp - start).total_seconds() <= elapsed_seconds
+        and math.isfinite(value)
+    )
+
+
 def read_samples(directory, paths, metrics, labels):
     _postgresql_kpis(paths, metrics)
     samples = {}
+    series_samples = {}
     collector = directory / "collector.jsonl"
     if collector.exists():
         points = [json.loads(line) for line in collector.read_text().splitlines()]
@@ -127,23 +168,26 @@ def read_samples(directory, paths, metrics, labels):
         for metric in parse_capture_group(path.parent.parent).metrics:
             if not metric.series:
                 continue
-            # Each query aggregates across all replicas before sampling.
-            (series,) = metric.series
-            # A one-minute rate or increase needs a full window inside the replay.
-            min_seconds = 60 if "[1m]" in metric.query else 0
-            points = sorted(
-                ((timestamp - start).total_seconds(), value)
-                for timestamp, value in zip(series.timestamps, series.values, strict=True)
-                if min_seconds <= (timestamp - start).total_seconds() <= metrics["elapsed_seconds"]
-                and math.isfinite(value)
-            )
-            if not points:
-                continue
             key = metric.metric_name
-            samples[key] = points
-            values = [value for _, value in points]
-            metrics[key + "_mean"] = fmean(values)
-            metrics[key + "_peak"] = max(values)
+            # Metrics with legendLabels (or an unexpected multi-series result) keep
+            # their individual series for per-replica/per-node charts. Aggregated
+            # metrics retain the scalar mean/peak fields used by KPIs and tables.
+            keep_series = bool(metric.legend_labels) or len(metric.series) > 1
+            for series in metric.series:
+                points = _relative_points(metric, series, start, metrics["elapsed_seconds"])
+                if not points:
+                    continue
+                if keep_series:
+                    series_samples.setdefault(key, []).append(
+                        {"labels": dict(series.labels), "points": points}
+                    )
+                    continue
+                samples[key] = points
+                values = [value for _, value in points]
+                metrics[key + "_mean"] = fmean(values)
+                metrics[key + "_peak"] = max(values)
+    if series_samples:
+        samples[_SAMPLE_SERIES_KEY] = series_samples
     if metrics.get("mlflow_cpu_mean", 0) > 0:
         metrics["spans_per_cpu_second"] = (
             metrics["total_exported_spans_per_second"] / metrics["mlflow_cpu_mean"]
@@ -223,7 +267,11 @@ def mlflow_otlp_internal_timeline(rows, labels):
         ("Spans per request · p95", "mlflow_otlp_spans_per_request_p95", "spans/request"),
         ("Spans per request · p99", "mlflow_otlp_spans_per_request_p99", "spans/request"),
     ]
-    missing = [title for title, key, _ in metrics if not any(samples.get(key) for samples in rows)]
+    missing = [
+        title
+        for title, key, _ in metrics
+        if not any(_has_samples(samples, key) for samples in rows)
+    ]
     description = (
         "Counter metrics are shown as per-second rates. Histogram percentiles are calculated "
         "from one-minute bucket rates and combined across MLflow replicas. Payload size is the "
@@ -248,19 +296,130 @@ def mlflow_otlp_internal_timeline(rows, labels):
 
 
 def resource_timeline(rows, labels):
-    """Render MLflow and PostgreSQL CPU and memory charts for the resource page."""
+    """Render MLflow, PostgreSQL, k6 and Collector CPU and memory charts."""
     metrics = [
         ("MLflow CPU · cores", "mlflow_cpu", "cores"),
         ("PostgreSQL CPU · cores", "pg_cpu", "cores"),
+        ("k6 CPU · cores", "k6_cpu_by_pod", "cores"),
+        ("OpenTelemetry Collector CPU · cores", "otel_collector_cpu_by_pod", "cores"),
         ("MLflow working set · GiB", "mlflow_memory", "GiB"),
         ("PostgreSQL working set · GiB", "pg_memory", "GiB"),
+        ("k6 working set · GiB", "k6_memory_by_pod", "GiB"),
+        (
+            "OpenTelemetry Collector working set · GiB",
+            "otel_collector_memory_by_pod",
+            "GiB",
+        ),
     ]
     return _time_series_section(
         rows,
         labels,
         metrics,
         "Resource utilization",
-        "CPU and memory over elapsed replay time. Each plot uses a separate scale.",
+        "CPU and memory over elapsed replay time. Each plot uses a separate scale. "
+        "k6 and Collector plots have one line per pod.",
+    )
+
+
+def cluster_timeline(rows, labels):
+    """Render worker-node CPU and memory utilization for the cluster page."""
+    metrics = [
+        ("Node CPU utilization · %", "node_cpu_utilization", "%"),
+        ("Node CPU usage · cores", "node_cpu_usage", "cores"),
+        ("Node memory utilization · %", "node_memory_utilization", "%"),
+        ("Node memory usage · GiB", "node_memory_usage", "GiB"),
+    ]
+    return _time_series_section(
+        rows,
+        labels,
+        metrics,
+        "Node resources",
+        "Worker-node CPU and memory over elapsed replay time, with one line per node.",
+        empty_message="No worker-node resource samples were captured for these runs.",
+    )
+
+
+def cluster_pod_timeline(rows, labels):
+    """Render one CPU chart per worker node, with one line per namespace/pod."""
+    import plotly.graph_objects as go
+
+    nodes = sorted(
+        {
+            entry["labels"]["node"]
+            for samples in rows
+            for entry in _series_entries(samples, "node_pod_cpu")
+            if entry["labels"].get("node")
+        }
+    )
+    if not nodes:
+        return (
+            '<div class="metric-section"><h2>Per-node pod CPU</h2>'
+            "<p>No per-pod CPU samples were captured for these runs.</p></div>"
+        )
+
+    cards = []
+    for node in nodes:
+        fig = go.Figure()
+        for index, (samples, label) in enumerate(zip(rows, labels, strict=True)):
+            entries = [
+                entry
+                for entry in _series_entries(samples, "node_pod_cpu")
+                if entry["labels"].get("node") == node
+            ]
+            entries.sort(key=lambda entry: _series_label(entry["labels"]))
+            for series_index, entry in enumerate(entries):
+                points = entry["points"]
+                if not points:
+                    continue
+                x, y = zip(*points, strict=True)
+                name = f"{label} · {_series_label(entry['labels'])}"
+                fig.add_trace(
+                    go.Scatter(
+                        x=x,
+                        y=y,
+                        name=name,
+                        mode="lines",
+                        line={
+                            "color": _RUN_COLORS[index % len(_RUN_COLORS)],
+                            "width": 1.5,
+                            "dash": _DASHES[series_index % len(_DASHES)],
+                        },
+                        hovertemplate=(
+                            "%{x:.0f}s<br>%{y:,.3f} cores<extra>" + escape(name) + "</extra>"
+                        ),
+                    )
+                )
+        if not fig.data:
+            continue
+        fig.update_layout(
+            template="plotly_white",
+            height=380,
+            margin=dict(l=55, r=20, t=55, b=45),
+            hovermode="x unified",
+            legend=dict(
+                orientation="h",
+                y=1.02,
+                yanchor="bottom",
+                font={"size": 10},
+            ),
+        )
+        fig.update_xaxes(title="Elapsed time (s)", rangemode="tozero", automargin=True)
+        fig.update_yaxes(title="cores", rangemode="tozero", automargin=True)
+        plot = fig.to_html(include_plotlyjs=False, full_html=False, config={"responsive": True})
+        cards.append(
+            f'<article class="plot-card"><h3>Node {escape(node)} · pod CPU</h3>' f"{plot}</article>"
+        )
+
+    if not cards:
+        return (
+            '<div class="metric-section"><h2>Per-node pod CPU</h2>'
+            "<p>No per-pod CPU samples were captured for these runs.</p></div>"
+        )
+    return (
+        '<div class="metric-section"><h2>Per-node pod CPU</h2>'
+        "<p>Each chart covers one worker node. Container CPU is summed per pod, "
+        "with one line per namespace/pod.</p>"
+        f'<div class="plot-grid">{"".join(cards)}</div></div>'
     )
 
 
@@ -426,25 +585,33 @@ def _time_series_section(
     pg_groups = {}
     time_groups = {}
     for title, key, unit in metrics:
-        if not any(samples.get(key) for samples in rows):
+        if not any(_has_samples(samples, key) for samples in rows):
             continue
         fig = go.Figure()
         for index, (samples, label) in enumerate(zip(rows, labels, strict=True)):
-            points = samples.get(key)
-            if not points:
-                continue
-            x, y = zip(*points, strict=True)
-            fig.add_trace(
-                go.Scatter(
-                    x=x,
-                    y=y,
-                    name=label,
-                    mode="lines+markers",
-                    line={"color": _RUN_COLORS[index % len(_RUN_COLORS)], "width": 2},
-                    marker={"size": 5},
-                    hovertemplate=f"%{{x:.0f}}s<br>%{{y:,.2f}} {unit}<extra>{escape(label)}</extra>",
+            for series_index, (series_labels, points) in enumerate(_series_for(samples, key)):
+                if not points:
+                    continue
+                x, y = zip(*points, strict=True)
+                suffix = _series_label(series_labels)
+                name = f"{label} · {suffix}" if suffix else label
+                fig.add_trace(
+                    go.Scatter(
+                        x=x,
+                        y=y,
+                        name=name,
+                        mode="lines+markers",
+                        line={
+                            "color": _RUN_COLORS[index % len(_RUN_COLORS)],
+                            "width": 2,
+                            "dash": _DASHES[series_index % len(_DASHES)],
+                        },
+                        marker={"size": 5},
+                        hovertemplate=(
+                            f"%{{x:.0f}}s<br>%{{y:,.2f}} {unit}<extra>{escape(name)}</extra>"
+                        ),
+                    )
                 )
-            )
         fig.update_layout(
             template="plotly_white",
             height=320,
