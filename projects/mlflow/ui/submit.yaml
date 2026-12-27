@@ -135,13 +135,6 @@ modes:
             help: Exporter queue capacity per Collector, in batches.
             maps_to: platform.collector_queue_size
 
-          - key: monitoring
-            label: Prometheus Monitoring
-            type: boolean
-            default: true
-            help: Capture Prometheus metrics and PostgreSQL diagnostics.
-            maps_to: prom.capture.enabled
-
       - id: results
         label: Results (optional)
         fields:
