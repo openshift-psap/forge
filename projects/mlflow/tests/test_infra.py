@@ -220,8 +220,19 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
         "httpGet": {"path": "/metrics", "port": "metrics"}
     }
     assert manifests[-2]["kind"] == "Job"
+    assert manifests[-2]["spec"]["template"]["spec"]["nodeSelector"] == {
+        "kubernetes.io/hostname": "worker-b"
+    }
     cr = manifests[-1]
     assert cr["kind"] == "MLflow" and "namespace" not in cr["metadata"]
+    postgresql = next(
+        m for m in manifests if m["kind"] == "Deployment" and m["metadata"]["name"] == "postgresql"
+    )
+    assert postgresql["spec"]["template"]["spec"]["containers"][0]["resources"] == {
+        "requests": {"cpu": "4", "memory": "2Gi"},
+        "limits": {"cpu": "4", "memory": "2Gi"},
+    }
+    expected_hosts = {"postgresql": "worker-a", "seaweedfs": "worker-b"}
     for manifest in manifests:
         if manifest["kind"] == "Deployment":
             pod_spec = manifest["spec"]["template"]["spec"]
@@ -234,7 +245,7 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
                                     {
                                         "key": "kubernetes.io/hostname",
                                         "operator": "In",
-                                        "values": ["worker-a", "worker-b", "worker-c"],
+                                        "values": ["worker-b"],
                                     }
                                 ]
                             }
@@ -243,7 +254,9 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
                 }
                 assert pod_spec["topologySpreadConstraints"][0]["maxSkew"] == 1
             else:
-                assert pod_spec["nodeSelector"] == {"kubernetes.io/hostname": "worker-a"}
+                assert pod_spec["nodeSelector"] == {
+                    "kubernetes.io/hostname": expected_hosts[manifest["metadata"]["name"]]
+                }
     assert cr["spec"]["workers"] == 4
     config = yaml.safe_load(
         next(
@@ -261,12 +274,9 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
     terms = affinity["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"][
         "nodeSelectorTerms"
     ]
-    assert terms[0]["matchExpressions"][0]["values"] == ["worker-b", "worker-c"]
-    if replicas == 1:
-        assert "podAntiAffinity" not in affinity
-    else:
-        strength = "required" if replicas == 2 else "preferred"
-        assert strength + "DuringSchedulingIgnoredDuringExecution" in affinity["podAntiAffinity"]
+    assert terms[0]["matchExpressions"][0]["values"] == ["worker-c"]
+    # Only one worker is reserved for MLflow, so replica anti-affinity does not apply.
+    assert "podAntiAffinity" not in affinity
     assert cr["spec"]["artifactsDestination"] == "s3://mlflow-benchmark/artifacts"
     assert cr["spec"].get("image", {}).get("image", "") == image
     assert ("image" in cr["spec"]) == bool(image)
@@ -300,6 +310,7 @@ def test_upstream_direct_deployment(tmp_path, monkeypatch):
 
     ctx.mlflow_workers = {"worker-a": "node-a"}
     ctx.storage_host = "node-a"
+    ctx.load_host = "node-b"
     applied = []
     monkeypatch.setattr(backends, "oc_apply", lambda path, manifest: applied.append(manifest))
     monkeypatch.setattr(apply, "oc_apply", lambda path, manifest: applied.append(manifest))
@@ -657,7 +668,7 @@ def test_standalone_takes_over_rhoai_mlflow(state, monkeypatch, tmp_path, operat
 
 def test_insufficient_workers(monkeypatch):
     monkeypatch.setattr(apply, "oc_get_json", lambda *a, **kw: {"items": []})
-    with pytest.raises(RuntimeError, match="two schedulable workers"):
+    with pytest.raises(RuntimeError, match="three schedulable workers"):
         apply.select_workers(SimpleNamespace(replicas=1, workers=8), SimpleNamespace())
 
 

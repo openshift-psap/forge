@@ -11,6 +11,8 @@ spec:
       labels:
         app: seaweedfs-init
     spec:
+      nodeSelector:
+        kubernetes.io/hostname: {{ load_host | tojson }}
       restartPolicy: Never
       automountServiceAccountToken: false
       securityContext:

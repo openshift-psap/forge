@@ -35,6 +35,7 @@ nightly-matrix-midstream:
 
 nightly-matrix-upstream:
   extends: [upstream, nightly-matrix]
+  platform.storage_class: ibmc-vpc-block-metro-10iops-tier
   test.matrix_benchmarking.dimensions:
     test.agents: [64, 128, 256, 512, 1024, 2048]
     platform.replicas: [1]

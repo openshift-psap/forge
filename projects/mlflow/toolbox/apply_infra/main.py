@@ -17,6 +17,7 @@ from projects.mlflow.toolbox.infra import (
     CONTROLLER,
     CRD,
     OWNER,
+    assign_worker_roles,
     check_operator_access,
     deployment_ready,
     get_mlflow_deployment,
@@ -160,26 +161,18 @@ def validate_parameters(args, ctx):
 
 @task
 def select_workers(args, ctx):
-    """Reserve one worker for storage and load generation, the rest for MLflow."""
+    """Reserve one worker for PostgreSQL, one for load generation, the rest for MLflow."""
     if args.workers < 1 or args.replicas < 1:
         raise ValueError("MLflow workers and replicas must be positive")
     nodes = oc_get_json("nodes", selector="node-role.kubernetes.io/worker")["items"]
-    workers = sorted(
-        (node["metadata"]["labels"]["kubernetes.io/hostname"], node["metadata"]["name"])
-        for node in nodes
-        if condition_status(node, "Ready") == "True"
-        and not node["spec"].get("unschedulable")
-        and not any(
-            t["effect"] in ("NoSchedule", "NoExecute") for t in node["spec"].get("taints", [])
-        )
+    roles = assign_worker_roles(nodes)
+    ctx.storage_host = roles["storage_host"]
+    ctx.load_host = roles["load_host"]
+    ctx.mlflow_workers = roles["mlflow_workers"]
+    return (
+        f"PostgreSQL on {ctx.storage_host}, k6/SeaweedFS/Collector on {ctx.load_host}, "
+        f"MLflow on {list(ctx.mlflow_workers)}"
     )
-    if len(workers) < 2:
-        raise RuntimeError(
-            "MLflow needs at least two schedulable workers including one for storage"
-        )
-    ctx.storage_host = workers[0][0]
-    ctx.mlflow_workers = dict(workers[1:])
-    return f"PostgreSQL and SeaweedFS on {ctx.storage_host}, MLflow on {list(ctx.mlflow_workers)}"
 
 
 @task
@@ -279,7 +272,7 @@ def apply_seaweedfs(args, ctx):
             "namespace": args.namespace,
             "applications": ctx.applications,
             "image": args.seaweedfs_image,
-            "storage_host": ctx.storage_host,
+            "load_host": ctx.load_host,
             "storage_class": args.storage_class,
         },
     )
@@ -355,6 +348,7 @@ def create_bucket(args, ctx):
             context={
                 "namespace": args.namespace,
                 "image": args.aws_cli_image,
+                "load_host": ctx.load_host,
             },
         )
     )
@@ -388,7 +382,7 @@ def apply_collector(args, ctx):
             "collector_batch_size": args.collector_batch_size,
             "collector_batch_timeout": args.collector_batch_timeout,
             "collector_queue_size": args.collector_queue_size,
-            "hosts": sorted({ctx.storage_host, *ctx.mlflow_workers}),
+            "hosts": [ctx.load_host],
             "trace_endpoint": ctx.backend.trace_endpoint,
             "auth_enabled": ctx.backend.auth_enabled,
             "tls_enabled": ctx.backend.metrics_tls,
