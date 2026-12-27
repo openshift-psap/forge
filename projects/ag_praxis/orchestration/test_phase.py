@@ -700,10 +700,24 @@ def _test_endpoint(
     payload_name = config.project.get_config("test.payload")
     sweep_name = config.project.get_config("test.sweep")
     test_labels = {"endpoint": ep_name, **(matrix_labels or {})}
+
+    # Extra labels from the project config: the nightly handler overrides
+    # cpt.kpi.labels.product_version with the resolved RHOAI catalog version
+    # (RHOAI-3.7.0-nightly.<build-date>), so each nightly build is
+    # distinguishable in the KPI labels instead of every day reporting the
+    # same version parsed from the cluster annotations. Null placeholders
+    # mean "not set" and are skipped.
+    config_kpi_labels = {
+        key: value
+        for key, value in config.project.get_config("cpt.kpi.labels").items()
+        if value is not None
+    }
+
     create_test_metadata(
         test_dir,
         test_labels,
         kpi_labels={
+            **config_kpi_labels,
             "model_name": model_name,
             "guidellm_loadshape": f"{payload_name}_{sweep_name}",
         },

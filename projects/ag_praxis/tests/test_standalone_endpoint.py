@@ -155,6 +155,7 @@ def test_standalone_endpoint_never_requests_the_maas_token(monkeypatch) -> None:
                 "test.sweep": "smoke",
                 "test.skip_finalizers": True,
                 "test.reuse_deployment": False,
+                "cpt.kpi.labels": {},
             }
         ),
     )

@@ -13,6 +13,15 @@ from projects.caliper.engine.model import (
 from projects.caliper.postprocess.prometheus.parser import parse_capture_group
 from projects.caliper.postprocess.prometheus.report import generate_group_report
 from projects.guidellm.postprocess.guidellm.plugin import PLOT_REGISTRY, GuideLLMPlugin
+from projects.guidellm.postprocess.guidellm.plugin import analysis_config as analysis_config
+
+# `analysis_config` is re-exported (redundant alias on purpose) for the KPI
+# regression-analyze step: caliper loads the analysis configuration from the
+# module declared in caliper.postprocess.plugin_module
+# (projects.caliper.engine.kpi.analyze._load_analysis_config) and fails when
+# it is missing. GuideLLM's config keeps `product_version` as a comparison
+# label, so nightly runs across RHOAI catalog builds are compared against
+# each other instead of being match-keyed on the version.
 
 logger = logging.getLogger(__name__)
 
