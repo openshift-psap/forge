@@ -447,7 +447,7 @@ class ReplayPlugin(PostProcessingPlugin):
         page_files = [
             ("Overview", report_name),
             ("Replay performance", performance_name),
-            ("Resource utilization", resources_name),
+            ("SUT Resource utilization", resources_name),
             ("Cluster resources", cluster_resources_name),
             ("PostgreSQL", postgresql_name),
             ("MLflow OTLP internals", otlp_internal_name),
@@ -548,7 +548,7 @@ class ReplayPlugin(PostProcessingPlugin):
         page_sections = {
             "Overview": overview_sections,
             "Replay performance": performance_sections,
-            "Resource utilization": resource_sections,
+            "SUT Resource utilization": resource_sections,
             "Cluster resources": cluster_sections,
             "PostgreSQL": postgresql_sections,
             "MLflow OTLP internals": otlp_internal_sections,

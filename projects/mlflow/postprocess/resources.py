@@ -315,7 +315,7 @@ def resource_timeline(rows, labels):
         rows,
         labels,
         metrics,
-        "Resource utilization",
+        "SUT Resource utilization",
         "CPU and memory over elapsed replay time. Each plot uses a separate scale. "
         "k6 and Collector plots have one line per pod.",
     )
