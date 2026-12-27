@@ -135,8 +135,8 @@ modes:
             help: Exporter queue capacity per Collector, in batches.
             maps_to: platform.collector_queue_size
 
-      - id: results
-        label: Results (optional)
+      - id: caliper
+        label: Caliper & Results
         fields:
           - key: workspace
             label: MLflow Workspace
@@ -158,3 +158,44 @@ modes:
             placeholder: Profile default
             help: Override the MLflow run-name prefix.
             maps_to: caliper.export.backend.mlflow.config.run_naming.prefix
+
+          - key: historical_runs
+            label: Import Historical Runs
+            type: boolean
+            default: false
+            help: Import previous KPI history from the dashboard bucket.
+            visible_if: {field: profile, equals: pr-testing}
+            maps_to: caliper.postprocess.s3.import.enabled
+
+          - key: historical_depth
+            label: Historical Runs to Import
+            type: number
+            default: 50
+            min: 1
+            help: Maximum number of previous KPI exports to download.
+            visible_if: {field: profile, equals: pr-testing}
+            maps_to: caliper.postprocess.s3.import.max_downloads
+
+          - key: analysis
+            label: Regression Analysis
+            type: boolean
+            default: false
+            help: Compare this run against imported historical KPIs.
+            visible_if: {field: profile, equals: pr-testing}
+            maps_to: caliper.postprocess.analyze.enabled
+
+          - key: fail_on_regression
+            label: Fail on Regression
+            type: boolean
+            default: false
+            help: Mark the run failed when Caliper detects a regression.
+            visible_if: {field: profile, equals: pr-testing}
+            maps_to: caliper.postprocess.analyze.fail_on_regression
+
+          - key: s3_export
+            label: Export Results to S3
+            type: boolean
+            default: false
+            help: Upload KPI and CSV results to the dashboard bucket.
+            visible_if: {field: profile, equals: pr-testing}
+            maps_to: caliper.postprocess.s3.export.enabled
