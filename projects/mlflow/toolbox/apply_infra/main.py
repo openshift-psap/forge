@@ -32,6 +32,10 @@ def run(
     namespace: str = "mlflow-perf-testing",
     replicas: int = 1,
     workers: int = 8,
+    collector_replicas: int = 2,
+    collector_batch_size: int = 5,
+    collector_batch_timeout: str = "1s",
+    collector_queue_size: int = 1000,
     collector_image: str = IMAGES["collector"],
     mlflow_image: str = IMAGES["mlflow"],
     postgresql_image: str = IMAGES["postgresql"],
@@ -48,6 +52,10 @@ def run(
     Args:
         namespace: Dedicated disposable database and artifact namespace.
         workers: MLflow server processes per replica.
+        collector_replicas: Number of OpenTelemetry Collector pods.
+        collector_batch_size: Batch size and maximum batch size, in spans.
+        collector_batch_timeout: Maximum time the batch processor waits before exporting.
+        collector_queue_size: Exporter queue capacity per Collector, in batches.
         collector_image: OpenTelemetry Collector Contrib image.
         replicas: Number of MLflow tracking server pods.
         mlflow_image: Server image required for standalone mode.
@@ -126,6 +134,19 @@ def validate_parameters(args, ctx):
         raise ValueError("RHOAI manages the server image")
     if ctx.mode == "standalone" and not args.mlflow_image.strip():
         raise ValueError("Standalone mode requires --mlflow-image")
+    for name in (
+        "collector_replicas",
+        "collector_batch_size",
+        "collector_queue_size",
+    ):
+        value = getattr(args, name)
+        if type(value) is not int or value < 1:
+            raise ValueError(f"{name} must be a positive integer")
+    if (
+        not isinstance(args.collector_batch_timeout, str)
+        or not args.collector_batch_timeout.strip()
+    ):
+        raise ValueError("collector_batch_timeout must be a non-empty duration string")
     if ctx.mode == "standalone":
         check_operator_access(controller)
     if ctx.backend.operator_managed:
@@ -363,6 +384,10 @@ def apply_collector(args, ctx):
             "namespace": args.namespace,
             "applications": ctx.applications,
             "image": args.collector_image,
+            "collector_replicas": args.collector_replicas,
+            "collector_batch_size": args.collector_batch_size,
+            "collector_batch_timeout": args.collector_batch_timeout,
+            "collector_queue_size": args.collector_queue_size,
             "hosts": sorted({ctx.storage_host, *ctx.mlflow_workers}),
             "trace_endpoint": ctx.backend.trace_endpoint,
             "auth_enabled": ctx.backend.auth_enabled,

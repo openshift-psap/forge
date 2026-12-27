@@ -2,22 +2,31 @@ import csv
 import json
 from contextlib import nullcontext
 from datetime import UTC, datetime
+from io import StringIO
+from math import inf
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
 import yaml
 
 from projects.cluster.library.prom import metrics
 from projects.mlflow.orchestration import test_phase
 from projects.mlflow.postprocess.plugin import ReplayPlugin
 from projects.mlflow.toolbox.backends import backend_for_mode
-from projects.mlflow.toolbox.run_k6_workload import main
+from projects.mlflow.toolbox.run_k6_workload import histogram, main
 
 
 def test_server_and_monitors(tmp_path, monkeypatch):
-    container = {"name": "mlflow", "image": "nightly", "imageID": "sha256:123", "ready": True}
-    pod = {"metadata": {}, "status": {"containerStatuses": [container]}}
+    container = {
+        "name": "mlflow",
+        "image": "nightly",
+        "imageID": "sha256:123",
+        "ready": True,
+        "containerID": "containerd://123",
+    }
+    pod = {"metadata": {"name": "mlflow-a"}, "status": {"containerStatuses": [container]}}
     monkeypatch.setattr(
         main,
         "oc_get_json",
@@ -47,11 +56,64 @@ def test_server_and_monitors(tmp_path, monkeypatch):
     assert server["metadata"]["ownerReferences"][0]["uid"] == "abc"
 
 
+def test_missing_baseline_warns_and_keeps_workload_running(monkeypatch):
+    ctx = SimpleNamespace(_baseline_deadline=300, _histogram_source=None)
+    monkeypatch.setattr(main, "monotonic", Mock(side_effect=[10, 300]))
+    monkeypatch.setattr(main, "_read_histogram", Mock(side_effect=TimeoutError))
+    warning = Mock()
+    monkeypatch.setattr(main.user_notification, "warning", warning)
+    args = SimpleNamespace(monitoring=True, agents=1024)
+    assert main.wait_for_prometheus_baseline(args, ctx)[0] is False
+    assert "omitted" in main.wait_for_prometheus_baseline(args, ctx)
+    assert "No Prometheus baseline" in main.capture_replay_latency(args, ctx)
+    warning.assert_called_once()
+
+
+def test_replay_histogram_subtracts_baseline_per_target():
+    first = {
+        ("mlflow-a", "a"): {0.25: 90, 0.5: 100, inf: 100},
+        ("mlflow-b", "b"): {0.25: 0, 0.5: 10, inf: 10},
+    }
+    last = {
+        ("mlflow-a", "a"): {0.25: 90, 0.5: 170, inf: 170},
+        ("mlflow-b", "b"): {0.25: 20, 0.5: 40, inf: 40},
+    }
+    assert histogram.percentiles(first, last) == {
+        "mlflow_otlp_replay_p50_ms": 343.75,
+        "mlflow_otlp_replay_p95_ms": 484.375,
+        "mlflow_otlp_replay_p99_ms": 496.875,
+    }
+    del last[("mlflow-b", "b")]
+    with pytest.raises(ValueError, match="targets changed"):
+        histogram.percentiles(first, last)
+
+
+def test_histogram_selects_the_scrapes_on_either_side_of_replay(monkeypatch):
+    source = histogram.HistogramSource.__new__(histogram.HistogramSource)
+    source.host, source.tls, source.token, source.query = "example.test", None, "test", "buckets"
+    buckets = [
+        {
+            "metric": {"pod": "mlflow-a", "instance": "a", "le": bound},
+            "values": [[90, "0"], [100, "5"], [106, "10"], [115, "20"]],
+        }
+        for bound in ("0.5", "+Inf")
+    ]
+    payload = {"status": "success", "data": {"resultType": "matrix", "result": buckets}}
+    connection = Mock()
+    monkeypatch.setattr(histogram.http.client, "HTTPSConnection", Mock(return_value=connection))
+    monkeypatch.setattr(histogram, "monotonic", lambda: 0)
+    connection.getresponse.side_effect = [
+        SimpleNamespace(status=200, read=StringIO(json.dumps(payload)).read) for _ in range(2)
+    ]
+    assert source.snapshot(101, 5) == {("mlflow-a", "a"): {0.5: 5, inf: 5}}
+    assert source.snapshot(105, 5, after=True) == {("mlflow-a", "a"): {0.5: 10, inf: 10}}
+
+
 def test_capture_and_report(tmp_path, monkeypatch):
     work = tmp_path / "003__run_k6_workload"
     work.mkdir()
     (work / "replay-start.txt").write_text("2026-01-01T12:00:00.300Z")
-    (work / "metrics.json").write_text(json.dumps({"elapsed_seconds": 30}))
+    (work / "replay-end.txt").write_text("2026-01-01T12:01:30.300Z")
     capture = Mock()
     monkeypatch.setattr(
         test_phase,
@@ -62,7 +124,7 @@ def test_capture_and_report(tmp_path, monkeypatch):
     test_phase.capture_replay(SimpleNamespace(namespace="bench", mode="standalone"))
     start, end, params = capture.call_args.args
     assert start == datetime(2026, 1, 1, 12, 0, 1, tzinfo=UTC)
-    assert end == datetime(2026, 1, 1, 12, 0, 30, tzinfo=UTC)
+    assert end == datetime(2026, 1, 1, 12, 1, 30, tzinfo=UTC)
     project = Path(__file__).parents[1] / "orchestration"
     config = yaml.safe_load((project / "config.d/prom.yaml").read_text())["capture"]
     assert config["db"]["system_metrics"]["enabled"] and config["db"]["user_workload"]["enabled"]
@@ -70,8 +132,6 @@ def test_capture_and_report(tmp_path, monkeypatch):
     assert metrics.interpolate_variables(group["variables"], params) == {
         "NAMESPACE": "bench",
         "MLFLOW_NAMESPACE": "opendatahub",
-        "REPLAY_SECONDS": "29",
-        "REPLAY_END": str(int(end.timestamp())),
     }
     profile = metrics.load_profile_metadata(project / "metrics/replay.yaml")
     profile_source = (project / "metrics/replay.yaml").read_text()
@@ -83,19 +143,34 @@ def test_capture_and_report(tmp_path, monkeypatch):
     assert "histogram_quantile(0.99" in profile_source
     dest = tmp_path / "004__capture_prometheus_metrics_replay/prometheus_metrics"
     dest.mkdir(parents=True)
+    profiles = dest.parent / "src/metric_profiles"
+    profiles.mkdir(parents=True)
+    (profiles / "replay.yaml").write_text(profile_source)
     for entry in profile:
         if entry.metric_name == "pg_active":
             continue
         points = [
-            {"timestamp": f"2026-01-01T12:00:{sec:02d}Z", "value": value}
-            for sec, value in [(0, 99), (1, 2), (16, 4), (45, 100)]
+            {"timestamp": timestamp, "value": value}
+            for timestamp, value in [
+                ("2026-01-01T12:00:00Z", 99),
+                ("2026-01-01T12:00:16Z", 2),
+                ("2026-01-01T12:01:16Z", 4),
+                ("2026-01-01T12:01:45Z", 100),
+            ]
         ]
         (dest / f"{entry.metric_name}.json").write_text(json.dumps(points))
     metrics.build_metadata_index(profile, dest)
     (work / "server.json").write_text(json.dumps({"image": "nightly", "image_id": "sha256:123"}))
     (work / "metrics.json").write_text(
         json.dumps(
-            {"elapsed_seconds": 30, "otel_exported_spans_per_second": 60, "delivery_percent": 100}
+            {
+                "elapsed_seconds": 90,
+                "otel_exported_spans_per_second": 60,
+                "delivery_percent": 100,
+                "mlflow_otlp_replay_p50_ms": 4,
+                "mlflow_otlp_replay_p95_ms": 8,
+                "mlflow_otlp_replay_p99_ms": 9,
+            }
         )
     )
     (work / "collector.jsonl").write_text(
@@ -114,13 +189,18 @@ def test_capture_and_report(tmp_path, monkeypatch):
     plugin = ReplayPlugin()
     records = plugin.parse([node]).records
     result = records[0].metrics
-    for quantile in (50, 95, 99):
-        assert result[f"mlflow_otlp_replay_p{quantile}_ms"] == 4
-    assert result["mlflow_cpu_mean"] == 3
+    assert result["mlflow_otlp_replay_p50_ms"] == 4
+    assert result["mlflow_otlp_replay_p95_ms"] == 8
+    assert result["mlflow_otlp_replay_p99_ms"] == 9
+    assert result["mlflow_cpu_mean"] == 4
     assert result["mlflow_memory_peak"] == 4
-    assert result["spans_per_cpu_second"] == 20
+    assert result["spans_per_cpu_second"] == 15
     assert "pg_active_peak" not in result
-    reports = plugin.visualize(SimpleNamespace(unified_result_records=records), tmp_path)
+    model = SimpleNamespace(unified_result_records=records)
+    kpis, _ = plugin.compute_kpis(model)
+    assert "pg_cpu_mean" in {kpi.kpi_id for kpi in kpis}
+    assert all(not kpi.kpi_id.startswith("mlflow_otlp_replay_p") for kpi in kpis)
+    reports = plugin.visualize(model, tmp_path)
     for report in reports:
         page = (tmp_path / report.path).read_text()
         assert page.count("new ResizeObserver") == 1
@@ -128,6 +208,8 @@ def test_capture_and_report(tmp_path, monkeypatch):
     path = tmp_path / reports[0].path
     html = path.with_name(f"{path.stem}_performance.html").read_text()
     assert "Replay performance" in html and "sha256:123" in html
+    resources = path.with_name(f"{path.stem}_resources.html").read_text()
+    assert all(f"OTLP replay p{q}" in resources for q in (50, 95, 99))
     assert "OTLP request p95" in html and 'class="plot-card' in html
     assert '<script src="https://cdn.plot.ly/plotly-latest.min.js"></script>' in html
     otlp_report = path.with_name(f"{path.stem}_otlp_internal.html")
@@ -138,7 +220,7 @@ def test_capture_and_report(tmp_path, monkeypatch):
     assert "Raw request payload · p95 MiB" in otlp_html
     assert "Spans per request · p99" in otlp_html
     row = next(csv.DictReader(path.with_name("matrix.csv").read_text().splitlines()))
-    assert "samples" not in row and float(row["pg_cpu_mean"]) == 3
+    assert "samples" not in row and float(row["pg_cpu_mean"]) == 4
 
 
 def test_scaling_and_diagnostic_labels_follow_agent_count(tmp_path):

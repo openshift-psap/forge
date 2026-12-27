@@ -16,11 +16,3 @@ spec:
     forge:
       project: mlflow
       args: [nightly-status-upstream]
-      configOverrides:
-        nightly.fjob.extraEnv:
-          PSAP_FORGE_WAIT_DURATION: "1200"
-        nightly.forge.configOverrides:
-          ibmcloud.base_domain: ibm.rhperfscale.org
-          ibmcloud.resource_group: forge-ibmcloud
-          ibmcloud.ocp.image: quay.io/openshift-release-dev/ocp-release
-          ibmcloud.ocp.sha: "aff4ef1a7e4a7d2e95617a55f1b6206c058e83dbcdfc41df08e44459ee14e981"

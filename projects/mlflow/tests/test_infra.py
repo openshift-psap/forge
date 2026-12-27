@@ -58,6 +58,10 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
         mode=mode,
         replicas=replicas,
         workers=4,
+        collector_replicas=3,
+        collector_batch_size=64,
+        collector_batch_timeout="250ms",
+        collector_queue_size=2500,
         collector_image="example/collector:test",
         dsc="default-dsc",
         operator_repo_url=operator_repo[0],
@@ -178,8 +182,13 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
     forwarded_headers = {
         header["key"] for header in collector_config["extensions"]["headers_setter"]["headers"]
     }
-    assert collector_config["processors"]["batch"]["send_batch_size"] == 5
-    assert collector_config["processors"]["batch"]["send_batch_max_size"] == 5
+    assert collector_config["processors"]["batch"]["send_batch_size"] == 64
+    assert collector_config["processors"]["batch"]["send_batch_max_size"] == 64
+    assert collector_config["processors"]["batch"]["timeout"] == "250ms"
+    assert collector_config["exporters"]["otlphttp"]["sending_queue"] == {
+        "num_consumers": 24,
+        "queue_size": 2500,
+    }
     assert forwarded_headers == {
         "authorization",
         "x-mlflow-workspace",
@@ -206,7 +215,7 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
     collector = next(
         m for m in manifests if m["kind"] == "Deployment" and m["metadata"]["name"] == "collector"
     )
-    assert collector["spec"]["replicas"] == 2
+    assert collector["spec"]["replicas"] == args.collector_replicas
     assert collector["spec"]["template"]["spec"]["containers"][0]["readinessProbe"] == {
         "httpGet": {"path": "/metrics", "port": "metrics"}
     }
@@ -279,6 +288,10 @@ def test_upstream_direct_deployment(tmp_path, monkeypatch):
         artifact_dir=tmp_path,
         replicas=1,
         workers=4,
+        collector_replicas=2,
+        collector_batch_size=5,
+        collector_batch_timeout="1s",
+        collector_queue_size=1000,
     )
     monkeypatch.setattr(apply, "oc_get_json", lambda *a, **kw: None)
     ctx = SimpleNamespace()
@@ -325,6 +338,16 @@ def test_upstream_direct_deployment(tmp_path, monkeypatch):
         collector_config["exporters"]["otlphttp"]["traces_endpoint"]
         == "http://mlflow.bench.svc:5000/v1/traces"
     )
+    assert collector_config["processors"]["batch"] == {
+        "metadata_keys": [
+            "authorization",
+            "x-mlflow-workspace",
+            "x-mlflow-experiment-id",
+        ],
+        "send_batch_size": 5,
+        "send_batch_max_size": 5,
+        "timeout": "1s",
+    }
     assert collector_config["extensions"]["headers_setter"]["headers"] == [
         {
             "action": "upsert",

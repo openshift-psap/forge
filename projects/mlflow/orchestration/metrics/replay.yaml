@@ -137,17 +137,3 @@
   description: PostgreSQL WAL buffer-full events
   unit: events/s
   query: sum(rate(pg_mlflow_wal_wal_buffers_full_total{namespace="{{.NAMESPACE}}"}[1m]))
-
-# Fix the evaluation time so every step uses the same full replay histogram.
-- metricName: mlflow_otlp_replay_p50_ms
-  description: Replay-wide OTLP request duration p50
-  unit: ms
-  query: 1000 * histogram_quantile(0.50, sum by (le) (increase(mlflow_otlp_request_duration_seconds_bucket{namespace="{{.MLFLOW_NAMESPACE}}"}[{{.REPLAY_SECONDS}}s] @ {{.REPLAY_END}})))
-- metricName: mlflow_otlp_replay_p95_ms
-  description: Replay-wide OTLP request duration p95
-  unit: ms
-  query: 1000 * histogram_quantile(0.95, sum by (le) (increase(mlflow_otlp_request_duration_seconds_bucket{namespace="{{.MLFLOW_NAMESPACE}}"}[{{.REPLAY_SECONDS}}s] @ {{.REPLAY_END}})))
-- metricName: mlflow_otlp_replay_p99_ms
-  description: Replay-wide OTLP request duration p99
-  unit: ms
-  query: 1000 * histogram_quantile(0.99, sum by (le) (increase(mlflow_otlp_request_duration_seconds_bucket{namespace="{{.MLFLOW_NAMESPACE}}"}[{{.REPLAY_SECONDS}}s] @ {{.REPLAY_END}})))

@@ -1,7 +1,7 @@
 """Run a fresh MLflow stack and agent replay per matrix cell."""
 
-import json
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 
 from projects.cluster.library.prom.collection import (
@@ -14,7 +14,6 @@ from projects.core.library.matrix import activate_combination, compute_matrix
 from projects.mlflow.orchestration import cleanup_phase
 from projects.mlflow.toolbox.apply_infra import main as apply_infra_command
 from projects.mlflow.toolbox.backends import backend_for_mode
-from projects.mlflow.toolbox.capture_postgresql_stats import run as capture_postgresql_stats
 from projects.mlflow.toolbox.capture_test_logs import main as capture_test_logs
 from projects.mlflow.toolbox.run_k6_workload import main as workload
 
@@ -28,14 +27,32 @@ def run_matrix(_cfg):
     if not _cfg.replay:
         return run_current()
     dimensions = _cfg.matrix.get("dimensions", {})
+    integer_dimensions = {
+        "test.agents",
+        "platform.workers",
+        "platform.replicas",
+        "platform.collector_replicas",
+        "platform.collector_batch_size",
+        "platform.collector_queue_size",
+    }
+    string_dimensions = {
+        "test.source",
+        "platform.collector_batch_timeout",
+        "platform.upstream_ref",
+    }
     for key, values in dimensions.items():
-        if key not in ("test.agents", "test.source", "platform.workers", "platform.replicas"):
+        if key not in integer_dimensions | string_dimensions:
             raise ValueError(f"Unknown MLflow dimension: {key}")
         if not isinstance(values, list) or not values:
             raise ValueError(f"{key} requires a nonempty list")
-        if key == "test.source":
-            valid_values = all(isinstance(value, str) and value for value in values)
+        if key in string_dimensions:
+            valid_values = all(isinstance(value, str) and value.strip() for value in values)
             expected = "nonempty strings"
+            if key == "platform.upstream_ref":
+                valid_values = valid_values and all(
+                    value == "master" or re.fullmatch(r"[0-9a-f]{40}", value) for value in values
+                )
+                expected = "full commit SHAs or master"
         else:
             valid_values = all(type(value) is int and value >= 1 for value in values)
             expected = "positive integers"
@@ -60,6 +77,10 @@ def run_cells(combinations):
     images="images",
     replicas="platform.replicas",
     workers="platform.workers",
+    collector_replicas="platform.collector_replicas",
+    collector_batch_size="platform.collector_batch_size",
+    collector_batch_timeout="platform.collector_batch_timeout",
+    collector_queue_size="platform.collector_queue_size",
     agents="test.agents",
     source="test.source",
     replay="test.replay",
@@ -71,12 +92,27 @@ def run_current(_cfg):
     if not _cfg.replay:
         return run(_cfg)
     source = getattr(_cfg, "source", None) or "exgentic"
-    labels = {key: getattr(_cfg, key) for key in ("mode", "agents", "replicas", "workers")}
+    labels = {
+        key: getattr(_cfg, key)
+        for key in (
+            "mode",
+            "agents",
+            "replicas",
+            "workers",
+            "collector_replicas",
+            "collector_batch_size",
+            "collector_batch_timeout",
+            "collector_queue_size",
+            "upstream_ref",
+        )
+    }
     labels["source"] = source
     labels["storage_class"] = _cfg.storage_class or "default"
     name = "mlflow-replay_{mode}_agents-{agents}_replicas-{replicas}_workers-{workers}".format(
         **labels
     )
+    if _cfg.mode == "upstream":
+        name += f"_ref-{_cfg.upstream_ref[:8]}"
     if source != "exgentic":
         name += f"_source-{source}"
     with env.NextArtifactDir(name):
@@ -101,7 +137,6 @@ def run(cfg):
     try:
         _apply_infra(cfg, monitoring=monitoring)
         if cfg.replay:
-            capture_postgresql_stats(namespace=cfg.namespace, action="reset")
             run_replay(cfg, monitoring)
         return 0
     finally:
@@ -121,6 +156,10 @@ def _apply_infra(cfg, *, monitoring: bool) -> None:
         namespace=cfg.namespace,
         replicas=cfg.replicas,
         workers=cfg.workers,
+        collector_replicas=cfg.collector_replicas,
+        collector_batch_size=cfg.collector_batch_size,
+        collector_batch_timeout=cfg.collector_batch_timeout,
+        collector_queue_size=cfg.collector_queue_size,
         collector_image=cfg.images["collector"],
         mlflow_image=cfg.images["mlflow"],
         postgres_exporter_image=cfg.images["postgres_exporter"] if monitoring else "",
@@ -136,7 +175,6 @@ def _apply_infra(cfg, *, monitoring: bool) -> None:
 
 def run_replay(cfg, monitoring):
     completed = False
-    pending_failure = False
     try:
         workload.run(
             namespace=cfg.namespace,
@@ -145,11 +183,9 @@ def run_replay(cfg, monitoring):
             k6_image=cfg.images["k6"],
             cache=cfg.cache,
             monitoring=monitoring,
+            postgresql_diagnostics=True,
         )
         completed = True
-    except BaseException:
-        pending_failure = True
-        raise
     finally:
         if monitoring:
             try:
@@ -165,15 +201,6 @@ def run_replay(cfg, monitoring):
                     f"{type(error).__name__}. See the cell's prometheus_metrics task log. "
                     "The replay result is retained and the matrix will continue.",
                 )
-        try:
-            capture_postgresql_stats(namespace=cfg.namespace, action="capture")
-        except Exception as error:
-            ci.add_notification_file(
-                "mlflow-postgresql-stats",
-                f"PostgreSQL diagnostic capture failed: {type(error).__name__}",
-            )
-            if not pending_failure:
-                raise
 
 
 def capture_replay(cfg, *, allow_missing=False):
@@ -185,9 +212,11 @@ def capture_replay(cfg, *, allow_missing=False):
     window = windows[0]
     start = datetime.fromisoformat(window.read_text())
     end = datetime.now(UTC)
-    result = window.with_name("metrics.json")
-    if result.exists():
-        end = start + timedelta(seconds=json.loads(result.read_text())["elapsed_seconds"])
+    end_path = window.with_name("replay-end.txt")
+    if end_path.exists():
+        end = datetime.fromisoformat(end_path.read_text())
+    elif not allow_missing:
+        raise FileNotFoundError("Missing replay end timestamp")
     # The shared kube-burner toolbox accepts whole Unix seconds.
     if start.microsecond:
         start = start.replace(microsecond=0) + timedelta(seconds=1)
@@ -198,8 +227,6 @@ def capture_replay(cfg, *, allow_missing=False):
             end,
             {
                 "namespace": cfg.namespace,
-                "replay_seconds": max(1, int((end - start).total_seconds())),
-                "replay_end": int(end.timestamp()),
                 "applications": backend_for_mode(cfg.mode, cfg.namespace).applications_namespace,
             },
         )

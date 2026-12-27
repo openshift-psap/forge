@@ -3,5 +3,9 @@ mode: rhoai
 datasciencecluster_name: default-dsc
 replicas: 1
 workers: 8
+collector_replicas: 2
+collector_batch_size: 5
+collector_batch_timeout: 1s
+collector_queue_size: 1000
 upstream_ref: master
 storage_class: ""
