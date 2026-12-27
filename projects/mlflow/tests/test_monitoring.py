@@ -198,8 +198,10 @@ def test_capture_and_report(tmp_path, monkeypatch):
     assert "pg_active_peak" not in result
     model = SimpleNamespace(unified_result_records=records)
     kpis, _ = plugin.compute_kpis(model)
-    assert "pg_cpu_mean" in {kpi.kpi_id for kpi in kpis}
-    assert all(not kpi.kpi_id.startswith("mlflow_otlp_replay_p") for kpi in kpis)
+    kpi_ids = {kpi.kpi_id for kpi in kpis}
+    assert "pg_cpu_mean" in kpi_ids
+    assert {"mlflow_otlp_replay_p50_ms", "mlflow_otlp_replay_p95_ms"} <= kpi_ids
+    assert "mlflow_otlp_replay_p99_ms" not in kpi_ids
     reports = plugin.visualize(model, tmp_path)
     for report in reports:
         page = (tmp_path / report.path).read_text()

@@ -123,9 +123,9 @@ def test_regression_matches_only_equivalent_cells(tmp_path, mode):
     write_run(history / "other" / "kpis.json", "other", 8, {128: 999, 512: 999}, workers="4")
     status, report = run_kpi_analysis(current, history, output, plugin.__name__)
     assert status.regressions_detected
-    assert len(report.results) == 27
+    assert len(report.results) == 21
     results = {(r.labels.distinct_keys["agents"], r.kpi_id): r for r in report.results}
-    assert len(results) == 27
+    assert len(results) == 21
     for key in plugin.REGRESSION_THRESHOLDS:
         small = results["128", key]
         assert small.baseline_count == 5
@@ -144,8 +144,11 @@ def test_regression_matches_only_equivalent_cells(tmp_path, mode):
     assert results["256", "mlflow_memory_peak"].verdict == Verdict.REGRESSION
     assert results["256", "spans_per_second"].verdict == Verdict.PASS
     assert results["128", "delivery_percent"].verdict == Verdict.REGRESSION
-    assert results["128", "otel_drain_seconds"].verdict == Verdict.REGRESSION
-    assert results["128", "pg_lock_contention_percent"].verdict == Verdict.PASS
+    assert results["128", "pg_lock_waiters_mean"].verdict == Verdict.PASS
+    assert results["256", "pg_lock_waiters_mean"].verdict == Verdict.REGRESSION
+    assert results["256", "mlflow_otlp_replay_p50_ms"].verdict == Verdict.REGRESSION
+    assert results["256", "mlflow_otlp_replay_p95_ms"].verdict == Verdict.REGRESSION
+    assert results["256", "mlflow_cpu_peak"].verdict == Verdict.REGRESSION
     html = generate_regression_html_from_file(output).read_text()
     assert "agents=128" in html and "agents=256" in html
     assert "-6 pp" in html

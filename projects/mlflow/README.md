@@ -428,15 +428,13 @@ New KPI exports use the replay start time when that artifact is available.
 
 | KPI | Regression when deterioration exceeds |
 | --- | --- |
-| Active replay spans per second | 10% decrease |
 | Delivery | 5 percentage point decrease |
-| Observed Collector drain time | 20% increase |
-| Collector queue utilization p95 | 15 percentage point increase |
-| Delivered spans per MLflow CPU-second | 15% decrease |
+| OTLP replay p50 | 15% increase |
+| OTLP replay p95 | 15% increase |
+| MLflow peak CPU | 15% increase |
 | MLflow peak memory | 15% increase |
-| PostgreSQL mean CPU | 15% increase |
-| PostgreSQL samples with lock waits | 10 percentage point increase |
-| PostgreSQL SQL execution time per delivered span | 15% increase |
+| Active replay spans per second | 10% decrease |
+| PostgreSQL mean lock waiters | increase of 1 waiting session |
 
 The replay report shows OTLP p50, p95, and p99 from the change in the histogram
 between the pre-replay baseline and the first scrape after Collector drain.

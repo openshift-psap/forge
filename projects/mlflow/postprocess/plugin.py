@@ -58,19 +58,19 @@ _PLOT_RESIZE_SCRIPT = """
 """
 
 REGRESSION_THRESHOLDS = {
-    "spans_per_second": {"max_relative_regression": 0.10},
     "delivery_percent": {"max_absolute_regression": 5},
-    "otel_drain_seconds": {"max_relative_regression": 0.20},
-    "otel_queue_utilization_p95": {"max_absolute_regression": 15},
-    "spans_per_cpu_second": {"max_relative_regression": 0.15},
     "mlflow_memory_peak": {"max_relative_regression": 0.15},
-    "pg_cpu_mean": {"max_relative_regression": 0.15},
-    "pg_lock_contention_percent": {"max_absolute_regression": 10},
-    "pg_sql_ms_per_span": {"max_relative_regression": 0.15},
+    "mlflow_otlp_replay_p50_ms": {"max_relative_regression": 0.15},
+    "mlflow_otlp_replay_p95_ms": {"max_relative_regression": 0.15},
+    "mlflow_cpu_peak": {"max_relative_regression": 0.15},
+    "spans_per_second": {"max_relative_regression": 0.10},
+    "pg_lock_waiters_mean": {"max_absolute_regression": 1},
 }
 
 KPIS = {
     "spans_per_second": ("Active replay spans per second", "spans/s", True),
+    "mlflow_otlp_replay_p50_ms": ("OTLP replay p50", "ms", False),
+    "mlflow_otlp_replay_p95_ms": ("OTLP replay p95", "ms", False),
     "otel_drain_seconds": ("Observed Collector drain duration", "s", False),
     "otel_queue_utilization_p95": ("Collector queue utilization p95", "%", False),
     "pg_cpu_mean": ("PostgreSQL mean CPU", "cores", False),
@@ -78,6 +78,7 @@ KPIS = {
     "pg_sql_ms_per_span": ("PostgreSQL execution time per delivered span", "ms/span", False),
     "total_exported_spans_per_second": ("Total exported spans per second", "spans/s", True),
     "mlflow_cpu_mean": ("MLflow mean CPU", "cores", False),
+    "mlflow_cpu_peak": ("MLflow peak CPU", "cores", False),
     "mlflow_memory_peak": ("MLflow peak working set", "GiB", False),
     "spans_per_cpu_second": ("MLflow CPU efficiency", "spans/CPU-s", True),
     "delivery_percent": ("Spans delivered", "%", True),
@@ -85,6 +86,7 @@ KPIS = {
     "otel_failed_spans": ("Failed exports", "spans", False),
     "k6_batch_p95_ms": ("Agent to Collector p95", "ms", False),
     "k6_lag_p95_ms": ("Agent scheduling lag p95", "ms", False),
+    "pg_lock_waiters_mean": ("PostgreSQL mean lock waiters", "sessions", False),
     "pg_lock_waiters_peak": ("PostgreSQL peak lock waiters", "sessions", False),
     "pg_deadlocks_peak": ("PostgreSQL peak deadlocks per minute", "deadlocks/min", False),
     "pg_cache_hit_mean": ("PostgreSQL mean shared buffer hit ratio", "%", True),
