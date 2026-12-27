@@ -37,8 +37,7 @@ def test_nightly_matrix_uses_fixed_iops_storage_class():
     presets = _yaml("presets.d/presets.yaml")
 
     assert (
-        presets["nightly-matrix-upstream"]["platform.storage_class"]
-        == "ibmc-vpc-block-metro-10iops-tier"
+        presets["nightly-matrix-upstream"]["platform.storage_class"] == "ibmc-vpc-block-10iops-tier"
     )
 
 
@@ -59,7 +58,7 @@ def test_pr_testing_preset_collects_pr_run_settings():
     assert preset["extends"] == ["upstream"]
     assert preset["test.agents"] == 1024
     assert preset["platform.replicas"] == 1
-    assert preset["platform.storage_class"] == "ibmc-vpc-block-metro-10iops-tier"
+    assert preset["platform.storage_class"] == "ibmc-vpc-block-10iops-tier"
     assert preset["caliper.postprocess.s3.import.enabled"] is False
     assert preset["caliper.postprocess.s3.export.enabled"] is False
     assert preset["caliper.postprocess.analyze.enabled"] is False

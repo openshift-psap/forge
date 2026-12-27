@@ -35,7 +35,7 @@ nightly-matrix-midstream:
 
 nightly-matrix-upstream:
   extends: [upstream, nightly-matrix]
-  platform.storage_class: ibmc-vpc-block-metro-10iops-tier
+  platform.storage_class: ibmc-vpc-block-10iops-tier
   test.matrix_benchmarking.dimensions:
     test.agents: [64, 128, 256, 512, 1024, 2048]
     platform.replicas: [1]
@@ -46,7 +46,7 @@ pr-testing:
   extends: [upstream]
   test.agents: 1024
   platform.replicas: 1
-  platform.storage_class: ibmc-vpc-block-metro-10iops-tier
+  platform.storage_class: ibmc-vpc-block-10iops-tier
   caliper.postprocess.s3.import.enabled: false
   caliper.postprocess.s3.export.enabled: false
   caliper.postprocess.analyze.enabled: false
