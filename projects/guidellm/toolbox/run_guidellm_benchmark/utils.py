@@ -544,6 +544,7 @@ def render_guidellm_shared_volume_job_from_parts(
     api_key_secret: str = "",
     replica_count: int = 1,
     validate_backend: bool = True,
+    epp_cpu_profile: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Render a GuideLL-M job manifest with shared volume (main + sidecar containers).
 
@@ -610,9 +611,49 @@ def render_guidellm_shared_volume_job_from_parts(
             api_key_secret=bool(api_key_secret),
         )
 
-    manifest["spec"]["template"]["spec"]["containers"][0]["command"] = ["/bin/sh", "-c"]
-    manifest["spec"]["template"]["spec"]["containers"][0]["args"] = [main_script]
+    pod = manifest["spec"]["template"]["spec"]
+    main, sidecar = pod["containers"]
+    main["command"] = ["/bin/sh", "-c"]
+    main["args"] = [main_script]
+    if epp_cpu_profile:
+        _configure_epp_cpu_profile(pod, main, sidecar, epp_cpu_profile)
     return manifest
+
+
+def _configure_epp_cpu_profile(pod: dict, main: dict, sidecar: dict, profile: dict) -> None:
+    main["args"][0] = "trap 'touch /results/stop-epp-profile' EXIT\n" + main["args"][0]
+    main["env"].extend(
+        [
+            {"name": "GUIDELLM__LOGGING__LOG_FILE", "value": "/results/guidellm-progress.jsonl"},
+            {"name": "GUIDELLM__LOGGING__LOG_FILE_LEVEL", "value": "INFO"},
+        ]
+    )
+    script = Path(__file__).with_name("scripts") / "collect_epp_cpu_profile.py"
+    sidecar["command"] = ["python3", "-c"]
+    sidecar["args"] = [script.read_text(encoding="utf-8"), profile["url"], str(profile["seconds"])]
+    sidecar["volumeMounts"].append(
+        {"name": "epp-profiler", "mountPath": "/var/run/epp-profiler", "readOnly": True}
+    )
+    pod["serviceAccountName"] = profile["service_account"]
+    pod["automountServiceAccountToken"] = False
+    pod["volumes"].append(
+        {
+            "name": "epp-profiler",
+            "projected": {
+                "sources": [
+                    {"serviceAccountToken": {"path": "token", "expirationSeconds": 600}},
+                    {
+                        "secret": {
+                            "name": profile["ca_secret"],
+                            "items": [
+                                {"key": "ca.crt", "path": "ca.crt"},
+                            ],
+                        }
+                    },
+                ],
+            },
+        }
+    )
 
 
 def render_guidellm_copy_pod_from_parts(

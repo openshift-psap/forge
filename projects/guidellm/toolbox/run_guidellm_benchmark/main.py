@@ -7,6 +7,7 @@ import json
 import logging
 import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -167,6 +168,7 @@ def run(
     validate_backend: bool = True,
     skip_from_postprocessing: bool = False,
     iteration: int | None = None,
+    epp_cpu_profile: dict[str, str | int] | None = None,
 ) -> int:
     """
     Run the GuideLLM benchmark against a resolved endpoint.
@@ -211,10 +213,15 @@ def run(
             reads to attribute the results to their iteration. None leaves
             no marker: post-processing then attributes the results to
             iteration 1.
+        epp_cpu_profile: Optional in-cluster EPP target and capture duration for a
+            single shared-volume benchmark pod.
     """
 
     if timeout <= 0:
         raise ValueError("timeout must be greater than zero")
+
+    if epp_cpu_profile and (use_pvc or replica_count != 1):
+        raise ValueError("EPP CPU profiling requires a single shared-volume benchmark pod")
 
     # bool is a subclass of int: --iteration=true must not pass as 1
     if iteration is not None and (
@@ -475,6 +482,7 @@ def create_guidellm_resources_task(args, ctx):
                 api_key_secret=api_key_secret,
                 replica_count=args.replica_count,
                 validate_backend=args.validate_backend,
+                epp_cpu_profile=getattr(args, "epp_cpu_profile", None),
             ),
         )
 
@@ -772,6 +780,53 @@ def capture_guidellm_state_task(args, ctx):
         benchmark_name=ctx.benchmark_name,
     )
     return f"GuideLLM benchmark {ctx.benchmark_name} state captured"
+
+
+@always
+@task
+def retrieve_epp_cpu_profile(args, ctx):
+    """Copy the EPP profile and capture status while the sidecar is still running."""
+    profile = getattr(args, "epp_cpu_profile", None)
+    if not profile:
+        return "EPP CPU profile not requested"
+
+    pod_names = _get_job_pod_names(ctx.target_namespace, ctx.benchmark_name)
+    if len(pod_names) != 1:
+        raise RuntimeError(f"Expected one GuideLLM pod for EPP profiling, found {pod_names}")
+    pod_name = pod_names[0]
+    oc(
+        "exec",
+        "-n",
+        ctx.target_namespace,
+        pod_name,
+        "-c",
+        "guidellm-sidecar",
+        "--",
+        "/bin/sh",
+        "-ec",
+        "touch /results/stop-epp-profile; "
+        "until test -f /results/epp-profile/capture.json; do sleep 1; done",
+        timeout_seconds=profile["seconds"] + 20,
+    )
+
+    destination = args.artifact_dir / "epp-profile"
+    with tempfile.TemporaryDirectory(dir=args.artifact_dir) as temporary_dir:
+        staged = Path(temporary_dir) / "epp-profile"
+        oc_cp_from_pod(
+            "/results/epp-profile",
+            staged,
+            namespace=ctx.target_namespace,
+            pod=pod_name,
+            container="guidellm-sidecar",
+            timeout_seconds=60,
+        )
+        status = json.loads((staged / "capture.json").read_text(encoding="utf-8"))
+        staged.replace(destination)
+    if error := status.get("error"):
+        raise RuntimeError(f"EPP CPU profiling failed: {error}")
+    if not (destination / "epp-cpu.pprof").is_file():
+        raise RuntimeError("EPP CPU profile was missing from the sidecar artifacts")
+    return f"EPP CPU profile captured in {destination}"
 
 
 @task

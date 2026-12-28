@@ -1,9 +1,12 @@
-"""PyTorch profiler phase for the llm_d project.
+"""PyTorch and EPP CPU profiling for the llm_d project.
 
 Runs the vLLM profiler against the deployed LLMInferenceService before the
 main benchmark: verify the env-injector prerequisites, open the profiler
 gate, drive a short GuideLLM run at the profiler rate, close the gate, and
 transfer the rank-0 traces out of the pod into the test artifacts.
+
+When an EPP service is present, a separate GuideLLM job profiles it after
+the PyTorch profiling workload.
 
 The test phase only captures data: the S3 export of the captured traces
 runs from the CI entrypoint after the tests (upload_captured_traces), like
@@ -20,11 +23,13 @@ from typing import Any
 
 import yaml
 
+from projects.core.dsl.utils import slugify_identifier
 from projects.core.library import config
 from projects.guidellm.toolbox.run_guidellm_benchmark import build_guidellm_args
 from projects.guidellm.toolbox.run_guidellm_benchmark.main import run as run_guidellm_benchmark
 from projects.kserve.toolbox.copy_profiler_traces.main import run as copy_profiler_traces
 from projects.kserve.toolbox.enable_profiler_gate.main import run as enable_profiler_gate
+from projects.kserve.toolbox.epp_cpu_profile import epp_cpu_profile_target
 from projects.kserve.toolbox.verify_profiler_prereqs.main import run as verify_profiler_prereqs
 from projects.llm_d.orchestration import runtime_config
 from projects.llm_d.orchestration.runtime_config import get_model_name
@@ -200,8 +205,7 @@ def run_profiler_phase(*, endpoint_url: str, llmisvc_name: str, namespace: str) 
         logger.exception("Profiler phase failed")
         add_notification_file(
             "profiler-failed",
-            "Profiler trace collection or upload failed; the benchmark phase "
-            "continues. See the profiler task logs.",
+            "Profiler capture failed. The benchmark phase continues. See the profiler task logs.",
         )
 
 
@@ -275,6 +279,26 @@ def _run_profiler_phase(*, endpoint_url: str, llmisvc_name: str, namespace: str)
         trace_files = [Path(path) for path in copy_result.copied_traces]
 
     _write_upload_metadata(profiler_cfg, trace_files, profile_labels=labels)
+
+    with epp_cpu_profile_target(
+        namespace=namespace,
+        llmisvc_name=llmisvc_name,
+        seconds=profiler_cfg["epp_capture_seconds"],
+    ) as target:
+        if target is None:
+            logger.info("Skipping EPP CPU profiling: no EPP service found for %s", llmisvc_name)
+            return
+        with env.NextArtifactDir(f"epp_profiler_{benchmark_key}"):
+            run_guidellm_benchmark(
+                endpoint_url=endpoint_url,
+                name=slugify_identifier(f"guidellm-epp-profiler-{llmisvc_name}"),
+                namespace=namespace,
+                image=benchmark_cfg.get("image"),
+                timeout=profiler_cfg.get("max_seconds", 60) * 10,
+                guidellm_args=guidellm_args,
+                skip_from_postprocessing=True,
+                epp_cpu_profile=target,
+            )
 
 
 # Written next to the captured traces by the test phase; the post-test

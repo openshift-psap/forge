@@ -445,6 +445,43 @@ class TestBuildRunArgs:
         assert "rampup_duration=30" in profile_arg
 
 
+def test_epp_profiling_shares_the_progress_log_and_mounts_credentials_on_sidecar() -> None:
+    profile = {
+        "service_account": "forge-epp-profiler",
+        "url": "https://epp.test.svc:9090/debug/pprof/profile",
+        "ca_secret": "epp-tls",
+        "seconds": 30,
+    }
+    job_args = {
+        "namespace": "test",
+        "name": "guidellm-profiler",
+        "image": "ghcr.io/vllm-project/guidellm:v0.8.1",
+        "endpoint_url": "https://inference.test",
+        "timeout_seconds": 300,
+        "guidellm_args": ["--rate=200"],
+    }
+    job = render_guidellm_shared_volume_job_from_parts(**job_args, epp_cpu_profile=profile)
+    pod = job["spec"]["template"]["spec"]
+    main, sidecar = pod["containers"]
+
+    assert {"name": "GUIDELLM__LOGGING__LOG_FILE_LEVEL", "value": "INFO"} in main["env"]
+    assert "/results/guidellm-progress.jsonl" in {entry["value"] for entry in main["env"]}
+    assert "/results/stop-epp-profile" in main["args"][0]
+    assert pod["serviceAccountName"] == "forge-epp-profiler"
+    assert pod["automountServiceAccountToken"] is False
+    assert all(mount["name"] != "epp-profiler" for mount in main["volumeMounts"])
+    assert any(mount["name"] == "epp-profiler" for mount in sidecar["volumeMounts"])
+    assert sidecar["args"][-2:] == [profile["url"], "30"]
+
+    regular_job = render_guidellm_shared_volume_job_from_parts(**job_args)
+    regular_pod = regular_job["spec"]["template"]["spec"]
+    assert regular_pod["serviceAccountName"] == "default"
+    assert all(
+        not entry["name"].startswith("GUIDELLM__LOGGING__")
+        for entry in regular_pod["containers"][0]["env"]
+    )
+
+
 class TestApiKeySecret:
     def test_render_shared_volume_job_with_api_key_secret(self) -> None:
         manifest = render_guidellm_shared_volume_job_from_parts(

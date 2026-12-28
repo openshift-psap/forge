@@ -24,6 +24,8 @@ labels: []
 # Rate(s) of the short GuideLLM profiler run, and its duration cap.
 rates: [200]
 max_seconds: 200
+# Duration of the EPP CPU sample during the second profiling job.
+epp_capture_seconds: 30
 # Timeout for copying the traces out of the serving pod.
 transfer_timeout_seconds: 300
 # Serving version label in the S3 key layout (e.g. vLLM-0.24.0).
