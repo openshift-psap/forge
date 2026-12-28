@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: "{{ dch_perf.namespace }}"
+  labels:
+    app.kubernetes.io/name: data-connect-hub
+    app.kubernetes.io/part-of: dch-perf
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: "{{ dch_perf.load_namespace }}"
+  labels:
+    app.kubernetes.io/name: dch-loadgen
+    app.kubernetes.io/part-of: dch-perf

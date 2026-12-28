@@ -1,0 +1,3 @@
+# Run only prepare on the cluster selected by the Fourno /cluster directive.
+prepare:
+  ci_job.pipeline: forge-prepare-only
