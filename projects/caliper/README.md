@@ -28,3 +28,23 @@ Install optional backends: `pip install -e '.[caliper]'`
 | `ai-eval-export` | AI evaluation JSON |
 
 See [quickstart.md](../../specs/009-artifact-post-processing/quickstart.md) and [plan.md](../../specs/009-artifact-post-processing/plan.md).
+
+## Run naming
+
+`run_naming` templates can use test labels, `{prefix}`, and `{timestamp}`. Caliper also provides shared fields such as `fjob_name`, `fjob_owner`, `fjob_project`, `pull_number`, `pull_sha`, and `pull_base_ref`. `{timestamp}` uses the fjob's `YYYYMMDD-HHMMSS` suffix when present and otherwise falls back to the current UTC time.
+
+Additional fields can be declared under `run_naming.fields`:
+
+```yaml
+run_naming:
+  prefix: forge-pr
+  fields:
+    pr_number: {env: PULL_NUMBER}
+    owner: {config: ci_job.owner}
+    agent_count: {label: agents}
+    team: {literal: performance}
+  parent_run: "{prefix}-{pr_number}-{timestamp}"
+  child_run: "{prefix}-{pr_number}-{mode}-agents-{agent_count}-{timestamp}"
+```
+
+Each field must define exactly one source: `env`, `config`, `label`, or `literal`. `default` is optional. A bare scalar is treated as a literal. `prefix` and `timestamp` are reserved placeholders.

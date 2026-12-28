@@ -12,6 +12,8 @@ import copy
 import logging
 import os
 import re
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +42,7 @@ from projects.caliper.orchestration.export_config import (
 )
 from projects.caliper.orchestration.mlflow_credentials import load_mlflow_connection
 from projects.caliper.orchestration.postprocess import POSTPROCESS_STATUS_FILENAME
-from projects.core.library import env
+from projects.core.library import config, env
 from projects.core.library.config import requires
 from projects.core.library.export_notifications import ExportStatus
 
@@ -68,6 +70,31 @@ class ExportFailedException(CaliperExportError):
 
 _TIMESTAMP_RE = re.compile(r"(\d{8}-\d{6})")
 _DIR_INDEX_RE = re.compile(r"^(\d+__)")
+_FIELD_SOURCES = ("env", "config", "label", "literal")
+
+
+@dataclass(frozen=True)
+class RunNamingContext:
+    """Resolved values available to run-name templates.
+
+    Precedence is shared fields, then project labels, then user fields, with
+    the reserved ``prefix`` and ``timestamp`` values applied last.
+    """
+
+    prefix: str
+    timestamp: str
+    shared_fields: dict[str, str]
+    labels: dict[str, str]
+    user_fields: dict[str, str]
+
+    def as_template_fields(self) -> dict[str, str]:
+        return {
+            **self.shared_fields,
+            **self.labels,
+            **self.user_fields,
+            "prefix": self.prefix,
+            "timestamp": self.timestamp,
+        }
 
 
 def _extract_timestamp_from_fjob() -> str:
@@ -75,6 +102,75 @@ def _extract_timestamp_from_fjob() -> str:
     fjob = os.environ.get("FJOB_NAME", "")
     m = _TIMESTAMP_RE.search(fjob)
     return m.group(1) if m else ""
+
+
+def _current_timestamp() -> str:
+    return datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+
+
+def _run_naming_timestamp() -> str:
+    """Use the fjob timestamp when present, otherwise the current UTC time."""
+    return _extract_timestamp_from_fjob() or _current_timestamp()
+
+
+def _stringify(value: Any) -> str:
+    return "" if value is None else str(value)
+
+
+def _config_value(path: str, default: str = "") -> str:
+    if config.project is None:
+        return default
+    value = config.project.get_config(path, default, print=False, warn=False)
+    return default if value is None else _stringify(value)
+
+
+def _shared_run_naming_fields() -> dict[str, str]:
+    """Resolve Caliper-provided fields shared by every run in an export."""
+    return {
+        "fjob_name": os.environ.get("FJOB_NAME", "") or _config_value("ci_job.fjob_name"),
+        "fjob_display_name": _config_value("ci_job.display_name"),
+        "fjob_owner": _config_value("ci_job.owner"),
+        "fjob_project": _config_value("project.name"),
+        "fjob_cluster": _config_value("ci_job.cluster"),
+        "fjob_pipeline": _config_value("ci_job.pipeline"),
+        "pull_number": os.environ.get("PULL_NUMBER", "") or _config_value("ci_job.gh.pr.num"),
+        "pull_sha": os.environ.get("PULL_PULL_SHA", ""),
+        "pull_base_ref": os.environ.get("PULL_BASE_REF", ""),
+    }
+
+
+def _resolve_user_fields(field_specs: Any, labels: dict[str, str]) -> dict[str, str]:
+    """Resolve ``run_naming.fields`` from env, config, labels, or literals."""
+    if field_specs is None:
+        return {}
+    if not isinstance(field_specs, dict):
+        raise ValueError("run_naming.fields must be a mapping")
+
+    resolved: dict[str, str] = {}
+    for name, spec in field_specs.items():
+        if not isinstance(name, str) or not name:
+            raise ValueError("run_naming.fields names must be non-empty strings")
+        if isinstance(spec, dict):
+            sources = [source for source in _FIELD_SOURCES if source in spec]
+            if len(sources) != 1:
+                raise ValueError(
+                    f"run_naming.fields.{name} must define exactly one of: "
+                    + ", ".join(_FIELD_SOURCES)
+                )
+            source = sources[0]
+            default = _stringify(spec.get("default", ""))
+            if source == "literal":
+                value = spec["literal"]
+            elif source == "env":
+                value = os.environ.get(str(spec["env"]), default)
+            elif source == "config":
+                value = _config_value(str(spec["config"]), default)
+            else:
+                value = labels.get(str(spec["label"]), default)
+        else:
+            value = spec
+        resolved[name] = _stringify(value)
+    return resolved
 
 
 def _read_test_labels(run_dir: Path) -> dict[str, str]:
@@ -93,14 +189,48 @@ def _read_test_labels(run_dir: Path) -> dict[str, str]:
         return {}
 
 
-def _format_run_name(template: str, labels: dict[str, str], *, prefix: str, timestamp: str) -> str:
-    """Format a run name template using labels plus computed fields (prefix, timestamp)."""
-    fields = {**labels, "prefix": prefix, "timestamp": timestamp}
+def _format_run_name(
+    template: str,
+    labels: dict[str, str],
+    *,
+    prefix: str,
+    timestamp: str,
+    shared_fields: dict[str, str] | None = None,
+    user_fields: dict[str, str] | None = None,
+) -> str:
+    """Format a run name using shared, project, and user-defined fields."""
+    context = RunNamingContext(
+        prefix=prefix,
+        timestamp=timestamp,
+        shared_fields=shared_fields or {},
+        labels=labels,
+        user_fields=user_fields or {},
+    )
     try:
-        return template.format_map(fields)
+        return template.format_map(context.as_template_fields())
     except (KeyError, ValueError) as e:
         logger.warning("Run naming template error (%s), falling back to raw template", e)
         return template
+
+
+def _format_run_name_for_labels(
+    template: str,
+    labels: dict[str, str],
+    *,
+    naming_cfg: dict[str, Any],
+    prefix: str,
+    timestamp: str,
+    shared_fields: dict[str, str],
+) -> str:
+    user_fields = _resolve_user_fields(naming_cfg.get("fields"), labels)
+    return _format_run_name(
+        template,
+        labels,
+        prefix=prefix,
+        timestamp=timestamp,
+        shared_fields=shared_fields,
+        user_fields=user_fields,
+    )
 
 
 def format_child_run_name(
@@ -109,13 +239,22 @@ def format_child_run_name(
     template: str,
     prefix: str,
     timestamp: str,
+    shared_fields: dict[str, str] | None = None,
+    naming_cfg: dict[str, Any] | None = None,
 ) -> str:
     """Build a child run name: preserve the NNN__ index prefix, apply the template for the rest."""
     dir_name = run_dir.name
     m = _DIR_INDEX_RE.match(dir_name)
     num_prefix = m.group(1) if m else ""
     labels = _read_test_labels(run_dir)
-    formatted = _format_run_name(template, labels, prefix=prefix, timestamp=timestamp)
+    formatted = _format_run_name_for_labels(
+        template,
+        labels,
+        naming_cfg=naming_cfg or {},
+        prefix=prefix,
+        timestamp=timestamp,
+        shared_fields=shared_fields or {},
+    )
     return f"{num_prefix}{formatted}"
 
 
@@ -141,7 +280,8 @@ def resolve_run_names(
         }
 
     prefix = naming_cfg.get("prefix", "")
-    timestamp = _extract_timestamp_from_fjob()
+    timestamp = _run_naming_timestamp()
+    shared_fields = _shared_run_naming_fields()
     single_tpl = naming_cfg.get("single_run")
     parent_tpl = naming_cfg.get("parent_run")
     child_tpl = naming_cfg.get("child_run")
@@ -154,21 +294,36 @@ def resolve_run_names(
 
     if len(run_dirs) == 1 and single_tpl:
         labels = _read_test_labels(run_dirs[0])
-        result["single_run_name"] = _format_run_name(
-            single_tpl, labels, prefix=prefix, timestamp=timestamp
+        result["single_run_name"] = _format_run_name_for_labels(
+            single_tpl,
+            labels,
+            naming_cfg=naming_cfg,
+            prefix=prefix,
+            timestamp=timestamp,
+            shared_fields=shared_fields,
         )
 
     if len(run_dirs) > 1 and parent_tpl:
         labels = _read_test_labels(run_dirs[0])
-        result["parent_run_name"] = _format_run_name(
-            parent_tpl, labels, prefix=prefix, timestamp=timestamp
+        result["parent_run_name"] = _format_run_name_for_labels(
+            parent_tpl,
+            labels,
+            naming_cfg=naming_cfg,
+            prefix=prefix,
+            timestamp=timestamp,
+            shared_fields=shared_fields,
         )
 
     if child_tpl:
         child_names: dict[Path, str] = {}
         for rd in run_dirs:
             child_names[rd] = format_child_run_name(
-                rd, template=child_tpl, prefix=prefix, timestamp=timestamp
+                rd,
+                template=child_tpl,
+                prefix=prefix,
+                timestamp=timestamp,
+                shared_fields=shared_fields,
+                naming_cfg=naming_cfg,
             )
         result["child_run_names"] = child_names
 
