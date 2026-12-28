@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -207,7 +207,6 @@ def _fake_phase_steps(
     monkeypatch.setattr(profiler_phase, "verify_profiler_prereqs", lambda **_k: None)
     monkeypatch.setattr(profiler_phase, "enable_profiler_gate", lambda **_k: None)
     monkeypatch.setattr(profiler_phase, "copy_profiler_traces", lambda **_k: _CopyResult([trace]))
-    monkeypatch.setattr(profiler_phase, "epp_cpu_profile_target", lambda **_k: nullcontext())
     monkeypatch.setattr(profiler_phase, "_benchconf_spec", lambda _cfg: BENCHCONF_SPEC)
     monkeypatch.setattr(profiler_phase, "get_model_name", lambda: "openai/gpt-oss-120b")
     monkeypatch.setattr(
@@ -240,22 +239,43 @@ def _read_upload_metadata(tmp_path: Path) -> dict:
 
 
 @pytest.mark.parametrize(
-    ("deployment_settings", "has_epp"),
+    ("deployment_settings", "has_epp", "pytorch_enabled", "epp_enabled", "expected_events"),
     [
-        pytest.param({}, False, id="no-epp"),
-        pytest.param({"scheduler": {}}, True, id="aggregated"),
+        pytest.param({}, False, True, True, ["opened", "PyTorch", "closed"], id="no-epp"),
+        pytest.param(
+            {"scheduler": {}},
+            True,
+            True,
+            True,
+            ["opened", "PyTorch", "closed", "EPP"],
+            id="aggregated",
+        ),
         pytest.param(
             {"scheduler": {}, "prefill": {"replicas": 2}, "decode": {"replicas": 2}},
             True,
+            True,
+            True,
+            ["opened", "PyTorch", "closed", "EPP"],
             id="prefill-decode",
         ),
-        pytest.param({"simulator": True}, True, id="epp-managed-outside-the-profile"),
+        pytest.param({"simulator": True}, True, False, True, ["EPP"], id="epp-only"),
+        pytest.param(
+            {"scheduler": {}}, True, True, False, ["opened", "PyTorch", "closed"], id="pytorch-only"
+        ),
     ],
 )
-def test_epp_profiles_the_same_workload_after_pytorch_stops(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, deployment_settings: dict, has_epp: bool
+def test_profilers_run_in_order_when_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    deployment_settings: dict,
+    has_epp: bool,
+    pytorch_enabled: bool,
+    epp_enabled: bool,
+    expected_events: list[str],
 ) -> None:
     _init_project_config()
+    core_config.project.set_config("profiler.enabled", pytorch_enabled)
+    core_config.project.set_config("profiler.epp_enabled", epp_enabled)
     _fake_phase_steps(monkeypatch, "trace_rank0_runisl1000_osl1000.json", tmp_path)
     monkeypatch.setattr(
         profiler_phase.runtime_config,
@@ -264,10 +284,12 @@ def test_epp_profiles_the_same_workload_after_pytorch_stops(
     )
     events = []
     runs = []
+    checked_namespaces = []
     target = {"url": "https://epp.test.svc:9090/debug/pprof/profile", "seconds": 30}
 
     @contextmanager
     def fake_target(**kwargs):
+        assert epp_enabled
         assert kwargs["seconds"] == 30
         yield target if has_epp else None
 
@@ -279,22 +301,28 @@ def test_epp_profiles_the_same_workload_after_pytorch_stops(
     monkeypatch.setattr(profiler_phase, "run_guidellm_benchmark", fake_benchmark)
     monkeypatch.setattr(
         profiler_phase,
+        "verify_profiler_prereqs",
+        lambda *, namespace: checked_namespaces.append(namespace),
+    )
+    monkeypatch.setattr(
+        profiler_phase,
         "enable_profiler_gate",
         lambda **kwargs: events.append("closed" if kwargs.get("disable") else "opened"),
     )
 
-    profiler_phase._run_profiler_phase(
+    profiler_phase.run_profiler_phase(
         endpoint_url="http://endpoint", llmisvc_name="llm-d-test", namespace="test-ns"
     )
 
     assert profiler_phase.workload_completed()
-    if has_epp:
-        assert events == ["opened", "PyTorch", "closed", "EPP"]
+    assert events == expected_events
+    assert checked_namespaces == (["test-ns"] if pytorch_enabled else [])
+    assert all(run["skip_from_postprocessing"] for run in runs)
+    assert (tmp_path / profiler_phase.UPLOAD_METADATA_FILENAME).exists() == pytorch_enabled
+    if "EPP" in expected_events:
+        assert runs[-1]["epp_cpu_profile"] == target
+    if len(runs) == 2:
         assert runs[0]["guidellm_args"] == runs[1]["guidellm_args"]
-        assert all(run["skip_from_postprocessing"] for run in runs)
-        assert runs[1]["epp_cpu_profile"] == target
-    else:
-        assert events == ["opened", "PyTorch", "closed"]
 
 
 def test_metadata_receives_the_derived_gate_label(

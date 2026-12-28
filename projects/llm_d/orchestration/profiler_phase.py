@@ -5,8 +5,8 @@ main benchmark: verify the env-injector prerequisites, open the profiler
 gate, drive a short GuideLLM run at the profiler rate, close the gate, and
 transfer the rank-0 traces out of the pod into the test artifacts.
 
-When an EPP service is present, a separate GuideLLM job profiles it after
-the PyTorch profiling workload.
+EPP CPU profiling has its own flag and GuideLLM job. When both profilers
+are enabled, the EPP job runs after the PyTorch profiling workload.
 
 The test phase only captures data: the S3 export of the captured traces
 runs from the CI entrypoint after the tests (upload_captured_traces), like
@@ -181,9 +181,7 @@ def workload_completed() -> bool:
 def run_profiler_phase(*, endpoint_url: str, llmisvc_name: str, namespace: str) -> None:
     """Run the profiler phase; failures are reported and do not stop the test.
 
-    No-op when the profiler is disabled: do_test calls this unconditionally,
-    and a disabled run must not verify prerequisites or emit failure
-    notifications.
+    No-op when both profilers are disabled: do_test calls this unconditionally.
     """
     # Reset per run_spec: run_all_tests drives several do_test calls in this
     # process, and a workload-completed flag left over from a previous
@@ -192,20 +190,28 @@ def run_profiler_phase(*, endpoint_url: str, llmisvc_name: str, namespace: str) 
     global _profiler_workload_completed
     _profiler_workload_completed = False
 
-    if not is_enabled():
+    pytorch_enabled = is_enabled()
+    epp_enabled = config.project.get_config("profiler.epp_enabled")
+    if not (pytorch_enabled or epp_enabled):
         return
 
     from projects.core.library.ci import add_notification_file
 
     try:
-        _run_profiler_phase(
-            endpoint_url=endpoint_url, llmisvc_name=llmisvc_name, namespace=namespace
-        )
+        if pytorch_enabled:
+            _run_profiler_phase(
+                endpoint_url=endpoint_url, llmisvc_name=llmisvc_name, namespace=namespace
+            )
+        if epp_enabled:
+            _run_epp_profiler(
+                endpoint_url=endpoint_url, llmisvc_name=llmisvc_name, namespace=namespace
+            )
     except Exception:
         logger.exception("Profiler phase failed")
         add_notification_file(
             "profiler-failed",
-            "Profiler capture failed. The benchmark phase continues. See the profiler task logs.",
+            "Profiler trace collection or upload failed; the benchmark phase "
+            "continues. See the profiler task logs.",
         )
 
 
@@ -280,6 +286,12 @@ def _run_profiler_phase(*, endpoint_url: str, llmisvc_name: str, namespace: str)
 
     _write_upload_metadata(profiler_cfg, trace_files, profile_labels=labels)
 
+
+def _run_epp_profiler(*, endpoint_url: str, llmisvc_name: str, namespace: str) -> None:
+    from projects.core.library import env
+
+    global _profiler_workload_completed
+    profiler_cfg = config.project.get_config("profiler", print=False)
     with epp_cpu_profile_target(
         namespace=namespace,
         llmisvc_name=llmisvc_name,
@@ -288,17 +300,21 @@ def _run_profiler_phase(*, endpoint_url: str, llmisvc_name: str, namespace: str)
         if target is None:
             logger.info("Skipping EPP CPU profiling: no EPP service found for %s", llmisvc_name)
             return
+        benchmark_cfg = runtime_config.get_benchmark_config() or {}
+        benchmark_key = runtime_config.get_benchmark_keys()[0]
+        guidellm_args = build_profiler_args(benchmark_cfg, _benchconf_spec(benchmark_cfg))
         with env.NextArtifactDir(f"epp_profiler_{benchmark_key}"):
             run_guidellm_benchmark(
                 endpoint_url=endpoint_url,
                 name=slugify_identifier(f"guidellm-epp-profiler-{llmisvc_name}"),
                 namespace=namespace,
                 image=benchmark_cfg.get("image"),
-                timeout=profiler_cfg.get("max_seconds", 60) * 10,
+                timeout=profiler_cfg["max_seconds"] * 10,
                 guidellm_args=guidellm_args,
                 skip_from_postprocessing=True,
                 epp_cpu_profile=target,
             )
+        _profiler_workload_completed = True
 
 
 # Written next to the captured traces by the test phase; the post-test
