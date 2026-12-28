@@ -1,5 +1,5 @@
 __multiple: true
 
-# Exercise prepare, readiness, safe cleanup, and artifact export through Forge CI.
 prepare-cleanup:
   ci_job.pipeline: forge-full
+  skip.test: true

@@ -1,31 +1,15 @@
-# DCH Forge — Base Configuration (deduplicated, P1 fix)
-# This file is the Forge base; domain overlays live in config.d/*.yaml:
-#   config.d/runtime.yaml   — DCH source pin and DCH service settings
-#
-# Hierarchy: config.yaml → config.d/*.yaml → presets.d/presets.yaml
-#            → --config ~/dch-perf-forge-settings.yaml → --results /tmp/..
-# Effective config is dumped to $ARTIFACT_DIR/config.yaml for reproducibility.
-# See forge/README.md §3 for editing guide.
-
 vaults:
   all: []
   all-optional: []
-  prepare: []
-  prepare-optional: []
-  test: []
-  test-optional: []
 
-# Explicit cluster target — must be supplied together (PR 598 pattern).
-# Use ./cli.py --target-kubeconfig /abs/path --target-context <name> --target-api-server https://api.example.com:6443
 target:
   kubeconfig: null
   context: null
   expected_api_server: null
 
-# Minimal DCH and Caliper configuration for the prepare proof.
 dch_perf:
-  namespace: opendatahub
-  load_namespace: perf-loadgen
+  source_commit: d7cb5545c60a0a235e82b51999c7c5d2ecf0a8c5
+  postgres_image: registry.redhat.io/rhel10/postgresql-18@sha256:1e1a140e30591ec84aa0d5953e1953dd1669025994e45241f5bf435c76c3b557
 
 caliper:
   export:
@@ -42,9 +26,9 @@ caliper:
         config:
           workspace: aharush
           experiment: dch-prepare
-          run_name: DCH prepare proof
-          description: DCH prepare validation on the cluster selected by Fourno
-          source_script: dch_perf prepare via Fourno
+          run_name: null
+          description: DCH prepare validation on the cluster selected by Fournos
+          source_script: dch_perf prepare via Fournos
           tags:
             project: dch_perf
             stage: prepare
