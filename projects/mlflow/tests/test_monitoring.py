@@ -265,7 +265,24 @@ def test_per_replica_resources_and_cluster_page(tmp_path):
     project = Path(__file__).parents[1] / "orchestration"
     config = yaml.safe_load((project / "config.d/prom.yaml").read_text())
     assert config["capture"]["metrics"]["groups"]["cluster"] == {"files": ["cluster"]}
+    assert config["capture"]["metrics"]["groups"]["network"] == {"files": ["network"]}
+    assert config["capture"]["metrics"]["groups"]["storage"] == {
+        "files": ["storage"],
+        "variables": {"NAMESPACE": "{namespace}"},
+    }
     cluster_profile = metrics.load_profile_metadata(project / "metrics/cluster.yaml")
+    network_profile = metrics.load_profile_metadata(project / "metrics/network.yaml")
+    storage_profile = metrics.load_profile_metadata(project / "metrics/storage.yaml")
+    assert {entry.metric_name for entry in network_profile} >= {
+        "node_network_receive_mib",
+        "pod_network_receive_mib",
+        "pod_network_transmit_mib",
+    }
+    assert {entry.metric_name for entry in storage_profile} >= {
+        "node_disk_read_mib",
+        "pvc_utilization_percent",
+        "pod_fs_write_mib",
+    }
     assert {entry.metric_name for entry in cluster_profile} == {
         "node_cpu_usage",
         "node_cpu_utilization",
@@ -380,3 +397,106 @@ def test_per_replica_resources_and_cluster_page(tmp_path):
     assert "Per-node pod CPU" in cluster
     assert all(node in cluster for node in ("worker-a", "worker-b"))
     assert all(pod in cluster for pod in ("pod-a", "pod-b", "pod-c"))
+
+
+def test_network_storage_pages_share_run_filter(tmp_path):
+    records = []
+    for index, (agents, ref) in enumerate([(64, "first"), (128, "second")]):
+        samples = {
+            "__series__": {
+                "node_network_receive_mib": [
+                    {
+                        "labels": {"node": "worker-a"},
+                        "points": [(60, 1 + index), (75, 2 + index)],
+                    }
+                ],
+                "pod_network_receive_mib": [
+                    {
+                        "labels": {
+                            "node": "worker-a",
+                            "namespace": "bench",
+                            "pod": f"pod-{index}",
+                        },
+                        "points": [(60, 0.1), (75, 0.2)],
+                    }
+                ],
+                "node_disk_read_mib": [
+                    {
+                        "labels": {"node": "worker-a"},
+                        "points": [(60, 3 + index), (75, 4 + index)],
+                    }
+                ],
+                "pvc_used_gib": [
+                    {
+                        "labels": {
+                            "namespace": "bench",
+                            "persistentvolumeclaim": "postgresql",
+                        },
+                        "points": [(60, 10), (75, 11)],
+                    }
+                ],
+                "pod_fs_read_mib": [
+                    {
+                        "labels": {
+                            "node": "worker-a",
+                            "namespace": "bench",
+                            "pod": f"pod-{index}",
+                        },
+                        "points": [(60, 0.3), (75, 0.4)],
+                    }
+                ],
+                "node_pod_cpu": [
+                    {
+                        "labels": {
+                            "node": "worker-a",
+                            "namespace": "bench",
+                            "pod": f"pod-{index}",
+                        },
+                        "points": [(60, 0.5), (75, 0.6)],
+                    }
+                ],
+            }
+        }
+        records.append(
+            SimpleNamespace(
+                distinguishing_labels={
+                    "agents": agents,
+                    "workers": 3,
+                    "replicas": 1,
+                    "upstream_ref": ref,
+                },
+                metrics={
+                    "elapsed_seconds": 120,
+                    "total_exported_spans_per_second": 10 + index,
+                    "samples": samples,
+                    "postgresql_diagnostics": [],
+                },
+            )
+        )
+
+    reports = ReplayPlugin().visualize(SimpleNamespace(unified_result_records=records), tmp_path)
+    pages = {}
+    for suffix in ("_cluster_resources.html", "_networking.html", "_storage.html"):
+        report = next(report for report in reports if report.path.endswith(suffix))
+        pages[suffix] = (tmp_path / report.path).read_text()
+        assert "data-run-filter" in pages[suffix]
+        assert "All runs" in pages[suffix]
+        assert "Run 1" in pages[suffix] and "Run 2" in pages[suffix]
+        assert "data-run-card" in pages[suffix]
+        assert "Plotly.restyle" in pages[suffix]
+        assert '"meta":{"run":0}' in pages[suffix]
+        assert '"meta":{"run":1}' in pages[suffix]
+
+    assert "Node network" in pages["_networking.html"]
+    assert "Per-node pod network receive" in pages["_networking.html"]
+    assert "pod-0" in pages["_networking.html"]
+    assert "pod-1" in pages["_networking.html"]
+    assert "Storage metrics" in pages["_storage.html"]
+    assert "Per-node pod filesystem reads" in pages["_storage.html"]
+    assert "postgresql" in pages["_storage.html"]
+    assert "Per-node pod CPU" in pages["_cluster_resources.html"]
+
+    resources = next(
+        tmp_path / report.path for report in reports if report.path.endswith("_resources.html")
+    ).read_text()
+    assert "data-run-filter" not in resources

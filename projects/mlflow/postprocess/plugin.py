@@ -24,12 +24,16 @@ from projects.mlflow.postprocess.resources import (
     cluster_pod_timeline,
     cluster_timeline,
     mlflow_otlp_internal_timeline,
+    networking_sections,
     postgresql_details,
     postgresql_timeline,
     read_postgresql_diagnostics,
     read_samples,
     replay_labels,
     resource_timeline,
+    run_filter_script,
+    run_selector,
+    storage_sections,
     timeline,
     utilization_table,
 )
@@ -427,6 +431,8 @@ class ReplayPlugin(PostProcessingPlugin):
         performance_name = f"{report_stem}_performance.html"
         resources_name = f"{report_stem}_resources.html"
         cluster_resources_name = f"{report_stem}_cluster_resources.html"
+        networking_name = f"{report_stem}_networking.html"
+        storage_name = f"{report_stem}_storage.html"
         postgresql_name = f"{report_stem}_postgresql.html"
         otlp_internal_name = f"{report_stem}_otlp_internal.html"
         matrix_comparison = (
@@ -449,11 +455,13 @@ class ReplayPlugin(PostProcessingPlugin):
             ("Replay performance", performance_name),
             ("SUT Resource utilization", resources_name),
             ("Cluster resources", cluster_resources_name),
+            ("Networking", networking_name),
+            ("Storage", storage_name),
             ("PostgreSQL", postgresql_name),
             ("MLflow OTLP internals", otlp_internal_name),
         ]
 
-        def page_navigation(active_title):
+        def page_navigation(active_title, filter_labels=None):
             links = []
             for title, filename in page_files:
                 current = title == active_title
@@ -463,6 +471,8 @@ class ReplayPlugin(PostProcessingPlugin):
                     f'<a href="{escape(filename, quote=True)}"{active_class}{current_attr}>'
                     f"{escape(title)}</a>"
                 )
+            if filter_labels is not None:
+                links.append(run_selector(filter_labels))
             return '<nav class="report-nav" aria-label="Report pages">' + "".join(links) + "</nav>"
 
         overview_sections = [summary, matrix_comparison, ratio_html]
@@ -477,6 +487,8 @@ class ReplayPlugin(PostProcessingPlugin):
             cluster_timeline(samples, run_labels),
             cluster_pod_timeline(samples, run_labels),
         ]
+        networking_page_sections = networking_sections(samples, run_labels)
+        storage_page_sections = storage_sections(samples, run_labels)
         postgresql_sections = [
             postgresql_timeline(samples, run_labels),
             postgresql_details(rows, run_labels, label_keys),
@@ -488,6 +500,9 @@ class ReplayPlugin(PostProcessingPlugin):
         .report-nav { position:sticky; top:0; z-index:5; display:flex; flex-wrap:wrap; gap:8px; padding:10px 0; background:rgba(245,247,250,.96); backdrop-filter:blur(8px); }
         .report-nav a { padding:8px 13px; border:1px solid #d6e0eb; border-radius:18px; background:#fff; color:#28557e; font-size:13px; text-decoration:none; white-space:nowrap; }
         .report-nav a:hover, .report-nav a.active { background:#e4eff8; border-color:#a9c5dd; color:#173f62; }
+        .run-filter { display:flex; align-items:center; gap:6px; margin-left:auto; color:#43546a; font-size:12px; font-weight:600; }
+        .run-filter select { max-width:min(52vw,560px); padding:7px 9px; border:1px solid #bdc9d8; border-radius:7px; background:#fff; color:#15253b; font:inherit; font-weight:400; }
+        .run-filter-status { color:#596a80; font-size:12px; }
         .metric-section { background: white; border: 1px solid #dce3ec; border-radius: 12px; padding: 22px; margin: 20px 0; }
         .plot-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr)); gap:16px; }
         .matrix-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
@@ -538,7 +553,7 @@ class ReplayPlugin(PostProcessingPlugin):
         .pg-group-toggle:hover { background:#eef4fa; }
         .pg-chart-group-content { padding:8px 12px 12px; border-top:1px solid #e0e6ee; }
         .pg-chart { min-width:0; border:1px solid #e0e6ee; border-radius:7px; background:white; padding:0 10px; }
-        .pg-chart[hidden], .pg-chart-group[hidden], .pg-chart-group-content[hidden], .pg-cell[hidden], .pg-snapshot[hidden] { display:none; }
+        .plot-card[hidden], .pg-chart[hidden], .pg-chart-group[hidden], .pg-chart-group-content[hidden], .pg-cell[hidden], .pg-snapshot[hidden] { display:none; }
         pre { max-height: 480px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background:#f7f9fc; padding:12px; border-radius:6px; font-size:12px; }
         table { border-collapse:collapse; min-width:100%; font-variant-numeric:tabular-nums; }
         th,td { border-bottom:1px solid #dce3ec; text-align:right; white-space:nowrap; padding:10px; }
@@ -550,18 +565,26 @@ class ReplayPlugin(PostProcessingPlugin):
             "Replay performance": performance_sections,
             "SUT Resource utilization": resource_sections,
             "Cluster resources": cluster_sections,
+            "Networking": networking_page_sections,
+            "Storage": storage_page_sections,
             "PostgreSQL": postgresql_sections,
             "MLflow OTLP internals": otlp_internal_sections,
         }
+        filter_pages = {"Cluster resources", "Networking", "Storage"}
         reports = []
         for page_title, filename in page_files:
             display_title = create_report_title_display(f"{REPORT_TITLE} — {page_title}")
             sections = [
-                page_navigation(page_title),
+                page_navigation(
+                    page_title,
+                    run_labels if page_title in filter_pages else None,
+                ),
                 overview_context,
                 *page_sections[page_title],
-                _PLOT_RESIZE_SCRIPT,
             ]
+            if page_title in filter_pages:
+                sections.append(run_filter_script())
+            sections.append(_PLOT_RESIZE_SCRIPT)
             html = assemble_report(
                 display_title,
                 sections,

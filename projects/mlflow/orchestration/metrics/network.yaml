@@ -1,0 +1,116 @@
+# Worker-node and per-pod network metrics for the networking report page.
+# These queries are cluster-scoped; no metric profile variables are required.
+
+- metricName: node_network_receive_mib
+  description: Network receive throughput per worker node
+  unit: MiB/s
+  query: >-
+    sum by (node) (
+      rate(node_network_receive_bytes_total{device!="lo"}[1m])
+      * on (instance) group_left(node)
+        label_replace(
+          kube_node_role{role="worker"},
+          "instance", "$1", "node", "(.*)"
+        )
+    ) / 1048576
+  legendLabels: [node]
+
+- metricName: node_network_transmit_mib
+  description: Network transmit throughput per worker node
+  unit: MiB/s
+  query: >-
+    sum by (node) (
+      rate(node_network_transmit_bytes_total{device!="lo"}[1m])
+      * on (instance) group_left(node)
+        label_replace(
+          kube_node_role{role="worker"},
+          "instance", "$1", "node", "(.*)"
+        )
+    ) / 1048576
+  legendLabels: [node]
+
+- metricName: node_network_receive_packets
+  description: Network receive packets per worker node
+  unit: packets/s
+  query: >-
+    sum by (node) (
+      rate(node_network_receive_packets_total{device!="lo"}[1m])
+      * on (instance) group_left(node)
+        label_replace(
+          kube_node_role{role="worker"},
+          "instance", "$1", "node", "(.*)"
+        )
+    )
+  legendLabels: [node]
+
+- metricName: node_network_transmit_packets
+  description: Network transmit packets per worker node
+  unit: packets/s
+  query: >-
+    sum by (node) (
+      rate(node_network_transmit_packets_total{device!="lo"}[1m])
+      * on (instance) group_left(node)
+        label_replace(
+          kube_node_role{role="worker"},
+          "instance", "$1", "node", "(.*)"
+        )
+    )
+  legendLabels: [node]
+
+- metricName: node_network_receive_errors
+  description: Network receive errors per worker node
+  unit: errors/s
+  query: >-
+    sum by (node) (
+      rate(node_network_receive_errs_total{device!="lo"}[1m])
+      * on (instance) group_left(node)
+        label_replace(
+          kube_node_role{role="worker"},
+          "instance", "$1", "node", "(.*)"
+        )
+    )
+  legendLabels: [node]
+
+- metricName: node_network_transmit_errors
+  description: Network transmit errors per worker node
+  unit: errors/s
+  query: >-
+    sum by (node) (
+      rate(node_network_transmit_errs_total{device!="lo"}[1m])
+      * on (instance) group_left(node)
+        label_replace(
+          kube_node_role{role="worker"},
+          "instance", "$1", "node", "(.*)"
+        )
+    )
+  legendLabels: [node]
+
+- metricName: pod_network_receive_mib
+  description: Network receive throughput per pod on each worker node
+  unit: MiB/s
+  query: >-
+    sum by (node, namespace, pod) (
+      sum by (namespace, pod) (
+        rate(container_network_receive_bytes_total[1m])
+      )
+      * on (namespace, pod) group_left(node)
+        kube_pod_info
+      * on (node) group_left()
+        kube_node_role{role="worker"}
+    ) / 1048576
+  legendLabels: [node, namespace, pod]
+
+- metricName: pod_network_transmit_mib
+  description: Network transmit throughput per pod on each worker node
+  unit: MiB/s
+  query: >-
+    sum by (node, namespace, pod) (
+      sum by (namespace, pod) (
+        rate(container_network_transmit_bytes_total[1m])
+      )
+      * on (namespace, pod) group_left(node)
+        kube_pod_info
+      * on (node) group_left()
+        kube_node_role{role="worker"}
+    ) / 1048576
+  legendLabels: [node, namespace, pod]

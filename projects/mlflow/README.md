@@ -395,9 +395,14 @@ span-content reads, lock snapshots, I/O settings and representative plans.
 The resource page also plots k6 and OpenTelemetry Collector CPU and working set,
 with one line per replica. The separate **Cluster resources** page shows
 worker-node CPU and memory utilization, followed by one CPU chart per node with
-one line per namespace/pod. Select a cell in the timelines to see whether queue
-growth coincided with server latency, CPU or database activity. Caliper also
-writes `matrix.csv` beside the report and `kpis/kpis.json` under postprocessing.
+one line per namespace/pod. **Networking** adds node and per-pod throughput,
+packet and error rates. **Storage** adds node disk throughput/IOPS/busy time,
+PVC usage and PostgreSQL storage pressure, plus per-pod filesystem I/O. On the
+Cluster resources, Networking and Storage pages, use the shared **Run** selector
+in the navigation bar to isolate one matrix run or show all runs. Select a cell
+in the timelines to see whether queue growth coincided with server latency, CPU
+or database activity. Caliper also writes `matrix.csv` beside the report and
+`kpis/kpis.json` under postprocessing.
 
 ### Slack notifications
 

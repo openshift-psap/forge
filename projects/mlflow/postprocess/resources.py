@@ -136,7 +136,74 @@ def _series_label(labels):
     if "pod" in labels:
         pod = labels["pod"]
         return f"{labels['namespace']}/{pod}" if labels.get("namespace") else pod
+    if "persistentvolumeclaim" in labels:
+        claim = labels["persistentvolumeclaim"]
+        return f"{labels['namespace']}/{claim}" if labels.get("namespace") else claim
     return " · ".join(f"{key}={value}" for key, value in sorted(labels.items()))
+
+
+def run_selector(labels):
+    """Render the shared run picker used by the resource-oriented report pages."""
+    options = ['<option value="all">All runs</option>']
+    options.extend(
+        f'<option value="{index}">Run {index + 1} · {escape(label)}</option>'
+        for index, label in enumerate(labels)
+    )
+    return (
+        '<label class="run-filter">Run '
+        f'<select data-run-filter aria-label="Select report run">{"".join(options)}</select>'
+        "</label>"
+        '<span class="run-filter-status" data-run-filter-status aria-live="polite"></span>'
+    )
+
+
+def run_filter_script():
+    """Filter Plotly traces by their ``meta.run`` value on the current page."""
+    return """
+<script>
+(() => {
+  const select = document.querySelector("select[data-run-filter]");
+  if (!select) return;
+  const status = document.querySelector("[data-run-filter-status]");
+  const cards = [...document.querySelectorAll("[data-run-card]")];
+  const apply = () => {
+    const selected = select.value;
+    for (const card of cards) {
+      let hasRunTraces = false;
+      let anyVisible = false;
+      for (const plot of card.querySelectorAll(".js-plotly-plot")) {
+        if (!plot.data) continue;
+        const indices = [];
+        const visibility = [];
+        plot.data.forEach((trace, index) => {
+          const run = trace.meta && trace.meta.run;
+          if (typeof run === "undefined") {
+            anyVisible = true;
+            return;
+          }
+          hasRunTraces = true;
+          const visible = selected === "all" || String(run) === selected;
+          indices.push(index);
+          visibility.push(visible);
+          if (visible) anyVisible = true;
+        });
+        if (indices.length && window.Plotly) {
+          Plotly.restyle(plot, {visible: visibility}, indices);
+        }
+      }
+      card.hidden = selected !== "all" && hasRunTraces && !anyVisible;
+    }
+    if (status) {
+      status.textContent = selected === "all"
+        ? `Showing all ${select.options.length - 1} runs`
+        : `Showing ${select.options[select.selectedIndex].text}`;
+    }
+  };
+  select.addEventListener("change", apply);
+  apply();
+})();
+</script>
+"""
 
 
 def _relative_points(metric, series, start, elapsed_seconds):
@@ -339,22 +406,31 @@ def cluster_timeline(rows, labels):
     )
 
 
-def cluster_pod_timeline(rows, labels):
-    """Render one CPU chart per worker node, with one line per namespace/pod."""
+def _per_node_pod_timeline(
+    rows,
+    labels,
+    metric_key,
+    heading,
+    chart_title,
+    unit,
+    description,
+    empty_message,
+):
+    """Render one chart per worker node, with one line per namespace/pod."""
     import plotly.graph_objects as go
 
     nodes = sorted(
         {
             entry["labels"]["node"]
             for samples in rows
-            for entry in _series_entries(samples, "node_pod_cpu")
+            for entry in _series_entries(samples, metric_key)
             if entry["labels"].get("node")
         }
     )
     if not nodes:
         return (
-            '<div class="metric-section"><h2>Per-node pod CPU</h2>'
-            "<p>No per-pod CPU samples were captured for these runs.</p></div>"
+            f'<div class="metric-section"><h2>{escape(heading)}</h2>'
+            f"<p>{escape(empty_message)}</p></div>"
         )
 
     cards = []
@@ -363,7 +439,7 @@ def cluster_pod_timeline(rows, labels):
         for index, (samples, label) in enumerate(zip(rows, labels, strict=True)):
             entries = [
                 entry
-                for entry in _series_entries(samples, "node_pod_cpu")
+                for entry in _series_entries(samples, metric_key)
                 if entry["labels"].get("node") == node
             ]
             entries.sort(key=lambda entry: _series_label(entry["labels"]))
@@ -378,6 +454,7 @@ def cluster_pod_timeline(rows, labels):
                         x=x,
                         y=y,
                         name=name,
+                        meta={"run": index},
                         mode="lines",
                         line={
                             "color": _RUN_COLORS[index % len(_RUN_COLORS)],
@@ -385,7 +462,7 @@ def cluster_pod_timeline(rows, labels):
                             "dash": _DASHES[series_index % len(_DASHES)],
                         },
                         hovertemplate=(
-                            "%{x:.0f}s<br>%{y:,.3f} cores<extra>" + escape(name) + "</extra>"
+                            f"%{{x:.0f}}s<br>%{{y:,.3f}} {unit}<extra>{escape(name)}</extra>"
                         ),
                     )
                 )
@@ -404,23 +481,137 @@ def cluster_pod_timeline(rows, labels):
             ),
         )
         fig.update_xaxes(title="Elapsed time (s)", rangemode="tozero", automargin=True)
-        fig.update_yaxes(title="cores", rangemode="tozero", automargin=True)
+        fig.update_yaxes(title=unit, rangemode="tozero", automargin=True)
         plot = fig.to_html(include_plotlyjs=False, full_html=False, config={"responsive": True})
         cards.append(
-            f'<article class="plot-card"><h3>Node {escape(node)} · pod CPU</h3>{plot}</article>'
+            f'<article class="plot-card" data-run-card><h3>Node {escape(node)} · '
+            f"{escape(chart_title)}</h3>{plot}</article>"
         )
 
     if not cards:
         return (
-            '<div class="metric-section"><h2>Per-node pod CPU</h2>'
-            "<p>No per-pod CPU samples were captured for these runs.</p></div>"
+            f'<div class="metric-section"><h2>{escape(heading)}</h2>'
+            f"<p>{escape(empty_message)}</p></div>"
         )
     return (
-        '<div class="metric-section"><h2>Per-node pod CPU</h2>'
-        "<p>Each chart covers one worker node. Container CPU is summed per pod, "
-        "with one line per namespace/pod.</p>"
+        f'<div class="metric-section"><h2>{escape(heading)}</h2>'
+        f"<p>{escape(description)}</p>"
         f'<div class="plot-grid">{"".join(cards)}</div></div>'
     )
+
+
+def cluster_pod_timeline(rows, labels):
+    """Render one CPU chart per worker node, with one line per namespace/pod."""
+    return _per_node_pod_timeline(
+        rows,
+        labels,
+        "node_pod_cpu",
+        "Per-node pod CPU",
+        "pod CPU",
+        "cores",
+        "Each chart covers one worker node. Container CPU is summed per pod, "
+        "with one line per namespace/pod.",
+        "No per-pod CPU samples were captured for these runs.",
+    )
+
+
+def networking_timeline(rows, labels):
+    """Render worker-node network throughput, packets and errors."""
+    metrics = [
+        ("Network receive · MiB/s", "node_network_receive_mib", "MiB/s"),
+        ("Network transmit · MiB/s", "node_network_transmit_mib", "MiB/s"),
+        ("Network receive · packets/s", "node_network_receive_packets", "packets/s"),
+        ("Network transmit · packets/s", "node_network_transmit_packets", "packets/s"),
+        ("Network receive errors · errors/s", "node_network_receive_errors", "errors/s"),
+        ("Network transmit errors · errors/s", "node_network_transmit_errors", "errors/s"),
+    ]
+    return _time_series_section(
+        rows,
+        labels,
+        metrics,
+        "Node network",
+        "Worker-node network throughput, packet rates and errors, with one line per node.",
+        empty_message="No worker-node network samples were captured for these runs.",
+    )
+
+
+def networking_sections(rows, labels):
+    """Render the complete networking page body."""
+    return [
+        networking_timeline(rows, labels),
+        _per_node_pod_timeline(
+            rows,
+            labels,
+            "pod_network_receive_mib",
+            "Per-node pod network receive",
+            "network receive",
+            "MiB/s",
+            "Each chart covers one worker node, with one receive line per namespace/pod.",
+            "No per-pod network receive samples were captured for these runs.",
+        ),
+        _per_node_pod_timeline(
+            rows,
+            labels,
+            "pod_network_transmit_mib",
+            "Per-node pod network transmit",
+            "network transmit",
+            "MiB/s",
+            "Each chart covers one worker node, with one transmit line per namespace/pod.",
+            "No per-pod network transmit samples were captured for these runs.",
+        ),
+    ]
+
+
+def storage_timeline(rows, labels):
+    """Render node disk, PVC and PostgreSQL storage time series."""
+    metrics = [
+        ("Disk read throughput · MiB/s", "node_disk_read_mib", "MiB/s"),
+        ("Disk write throughput · MiB/s", "node_disk_write_mib", "MiB/s"),
+        ("Disk read operations · IOPS", "node_disk_read_iops", "IOPS"),
+        ("Disk write operations · IOPS", "node_disk_write_iops", "IOPS"),
+        ("Disk busy · %", "node_disk_busy_percent", "%"),
+        ("PVC used · GiB", "pvc_used_gib", "GiB"),
+        ("PVC capacity · GiB", "pvc_capacity_gib", "GiB"),
+        ("PVC utilization · %", "pvc_utilization_percent", "%"),
+        ("PostgreSQL WAL throughput · bytes/s", "pg_wal_bytes", "bytes/s"),
+        ("PostgreSQL block read time · ms/s", "pg_read_time", "ms/s"),
+        ("PostgreSQL block write time · ms/s", "pg_write_time", "ms/s"),
+    ]
+    return _time_series_section(
+        rows,
+        labels,
+        metrics,
+        "Storage metrics",
+        "Worker-node disk activity, benchmark PVC usage and PostgreSQL storage pressure.",
+        empty_message="No storage samples were captured for these runs.",
+    )
+
+
+def storage_sections(rows, labels):
+    """Render the complete storage page body."""
+    return [
+        storage_timeline(rows, labels),
+        _per_node_pod_timeline(
+            rows,
+            labels,
+            "pod_fs_read_mib",
+            "Per-node pod filesystem reads",
+            "filesystem reads",
+            "MiB/s",
+            "Each chart covers one worker node, with one filesystem-read line per namespace/pod.",
+            "No per-pod filesystem read samples were captured for these runs.",
+        ),
+        _per_node_pod_timeline(
+            rows,
+            labels,
+            "pod_fs_write_mib",
+            "Per-node pod filesystem writes",
+            "filesystem writes",
+            "MiB/s",
+            "Each chart covers one worker node, with one filesystem-write line per namespace/pod.",
+            "No per-pod filesystem write samples were captured for these runs.",
+        ),
+    ]
 
 
 def postgresql_timeline(rows, labels):
@@ -600,6 +791,7 @@ def _time_series_section(
                         x=x,
                         y=y,
                         name=name,
+                        meta={"run": index},
                         mode="lines+markers",
                         line={
                             "color": _RUN_COLORS[index % len(_RUN_COLORS)],
@@ -628,11 +820,13 @@ def _time_series_section(
             category = _PG_METRIC_GROUPS.get(key, "Other")
             searchable = escape(f"{category} {title}".lower(), quote=True)
             pg_groups.setdefault(category, []).append(
-                f'<article class="plot-card pg-chart" data-search="{searchable}">'
+                f'<article class="plot-card pg-chart" data-run-card data-search="{searchable}">'
                 f"<h3>{escape(title)}</h3>" + plot + "</article>"
             )
         else:
-            card = f'<article class="plot-card"><h3>{escape(title)}</h3>{plot}</article>'
+            card = (
+                f'<article class="plot-card" data-run-card><h3>{escape(title)}</h3>{plot}</article>'
+            )
             if group_map:
                 time_groups.setdefault(group_map.get(key, "Other"), []).append(card)
             else:

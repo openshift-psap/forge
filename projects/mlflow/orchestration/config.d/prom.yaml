@@ -18,3 +18,9 @@ capture:
           MLFLOW_NAMESPACE: "{applications}"
       cluster:
         files: [cluster]
+      network:
+        files: [network]
+      storage:
+        files: [storage]
+        variables:
+          NAMESPACE: "{namespace}"
