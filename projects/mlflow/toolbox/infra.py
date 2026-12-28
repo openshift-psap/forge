@@ -2,7 +2,7 @@
 
 import json
 
-from projects.core.dsl.utils.k8s import oc, oc_get_json
+from projects.core.dsl.utils.k8s import condition_status, oc, oc_get_json
 
 DSC_CRD = "datascienceclusters.datasciencecluster.opendatahub.io"
 PLATFORM_OWNER = "forge.openshift.io/mlflow-platform"
@@ -11,6 +11,34 @@ CONTROLLER = "mlflow-operator-controller-manager"
 OWNER = "forge.openshift.io/mlflow-infra"
 CRD = "mlflows.mlflow.opendatahub.io"
 STANDALONE_BINDING = "forge-mlflow-operator-manager-rolebinding"
+
+
+def assign_worker_roles(nodes):
+    """Assign the three benchmark roles to schedulable workers.
+
+    PostgreSQL gets its own worker, k6/SeaweedFS/Collector share the load worker, and the
+    remaining workers run MLflow. The order is stable so apply_infra and the replay workload
+    independently select the same hosts.
+    """
+    workers = sorted(
+        (node["metadata"]["labels"]["kubernetes.io/hostname"], node["metadata"]["name"])
+        for node in nodes
+        if condition_status(node, "Ready") == "True"
+        and not node["spec"].get("unschedulable")
+        and not any(
+            t["effect"] in ("NoSchedule", "NoExecute") for t in node["spec"].get("taints", [])
+        )
+    )
+    if len(workers) < 3:
+        raise RuntimeError(
+            "MLflow needs at least three schedulable workers: PostgreSQL, load generation, "
+            "and MLflow"
+        )
+    return {
+        "storage_host": workers[0][0],
+        "load_host": workers[1][0],
+        "mlflow_workers": dict(workers[2:]),
+    }
 
 
 def mlflow_role_binding(namespace, applications, role, name):

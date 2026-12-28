@@ -14,6 +14,7 @@ import yaml
 from projects.cluster.library.prom import metrics
 from projects.mlflow.orchestration import test_phase
 from projects.mlflow.postprocess.plugin import ReplayPlugin
+from projects.mlflow.postprocess.resources import read_samples
 from projects.mlflow.toolbox.backends import backend_for_mode
 from projects.mlflow.toolbox.run_k6_workload import histogram, main
 
@@ -165,7 +166,7 @@ def test_capture_and_report(tmp_path, monkeypatch):
         json.dumps(
             {
                 "elapsed_seconds": 90,
-                "otel_exported_spans_per_second": 60,
+                "total_exported_spans_per_second": 60,
                 "delivery_percent": 100,
                 "mlflow_otlp_replay_p50_ms": 4,
                 "mlflow_otlp_replay_p95_ms": 8,
@@ -198,8 +199,10 @@ def test_capture_and_report(tmp_path, monkeypatch):
     assert "pg_active_peak" not in result
     model = SimpleNamespace(unified_result_records=records)
     kpis, _ = plugin.compute_kpis(model)
-    assert "pg_cpu_mean" in {kpi.kpi_id for kpi in kpis}
-    assert all(not kpi.kpi_id.startswith("mlflow_otlp_replay_p") for kpi in kpis)
+    kpi_ids = {kpi.kpi_id for kpi in kpis}
+    assert "pg_cpu_mean" in kpi_ids
+    assert {"mlflow_otlp_replay_p50_ms", "mlflow_otlp_replay_p95_ms"} <= kpi_ids
+    assert "mlflow_otlp_replay_p99_ms" not in kpi_ids
     reports = plugin.visualize(model, tmp_path)
     for report in reports:
         page = (tmp_path / report.path).read_text()
@@ -236,7 +239,7 @@ def test_scaling_and_diagnostic_labels_follow_agent_count(tmp_path):
                     "expected_spans": agents * 10,
                 },
                 metrics={
-                    "otel_exported_spans_per_second": agents / 2,
+                    "total_exported_spans_per_second": agents / 2,
                     "postgresql_diagnostics": [
                         {"name": "pg_stat_statements.txt", "content": "SELECT a < b"}
                     ],
@@ -256,3 +259,244 @@ def test_scaling_and_diagnostic_labels_follow_agent_count(tmp_path):
     assert "<summary>Run configuration</summary>" in diagnostics
     assert "<dt>expected_spans</dt><dd>640</dd>" in diagnostics
     assert '<pre class="pg-aligned">SELECT a &lt; b</pre>' in diagnostics
+
+
+def test_per_replica_resources_and_cluster_page(tmp_path):
+    project = Path(__file__).parents[1] / "orchestration"
+    config = yaml.safe_load((project / "config.d/prom.yaml").read_text())
+    assert config["capture"]["metrics"]["groups"]["cluster"] == {"files": ["cluster"]}
+    assert config["capture"]["metrics"]["groups"]["network"] == {"files": ["network"]}
+    assert config["capture"]["metrics"]["groups"]["storage"] == {
+        "files": ["storage"],
+        "variables": {"NAMESPACE": "{namespace}"},
+    }
+    cluster_profile = metrics.load_profile_metadata(project / "metrics/cluster.yaml")
+    network_profile = metrics.load_profile_metadata(project / "metrics/network.yaml")
+    storage_profile = metrics.load_profile_metadata(project / "metrics/storage.yaml")
+    assert {entry.metric_name for entry in network_profile} >= {
+        "node_network_receive_mib",
+        "pod_network_receive_mib",
+        "pod_network_transmit_mib",
+    }
+    assert {entry.metric_name for entry in storage_profile} >= {
+        "node_disk_read_mib",
+        "pvc_utilization_percent",
+        "pod_fs_write_mib",
+    }
+    assert {entry.metric_name for entry in cluster_profile} == {
+        "node_cpu_usage",
+        "node_cpu_utilization",
+        "node_memory_usage",
+        "node_memory_utilization",
+        "node_pod_cpu",
+    }
+
+    work = tmp_path / "003__run_k6_workload"
+    work.mkdir()
+    (work / "replay-start.txt").write_text("2026-01-01T12:00:00Z")
+    capture = tmp_path / "004__capture_prometheus_metrics_cluster"
+    prom_dir = capture / "prometheus_metrics"
+    profiles_dir = capture / "src/metric_profiles"
+    prom_dir.mkdir(parents=True)
+    profiles_dir.mkdir(parents=True)
+
+    profile = [
+        {
+            "metricName": name,
+            "description": name.replace("_", " "),
+            "unit": unit,
+            "query": f"{name}[1m]",
+            "legendLabels": labels,
+        }
+        for name, unit, labels in [
+            ("k6_cpu_by_pod", "cores", ["pod"]),
+            ("otel_collector_cpu_by_pod", "cores", ["pod"]),
+            ("node_cpu_usage", "cores", ["node"]),
+            ("node_cpu_utilization", "%", ["node"]),
+            ("node_memory_usage", "GiB", ["node"]),
+            ("node_memory_utilization", "%", ["node"]),
+            ("node_pod_cpu", "cores", ["node", "namespace", "pod"]),
+        ]
+    ]
+    profile_path = profiles_dir / "cluster.yaml"
+    profile_path.write_text(yaml.safe_dump(profile, sort_keys=False))
+    series = {
+        "k6_cpu_by_pod": [
+            ({"pod": "k6-a"}, [1.0, 1.5]),
+            ({"pod": "k6-b"}, [2.0, 2.5]),
+        ],
+        "otel_collector_cpu_by_pod": [
+            ({"pod": "collector-a"}, [0.5, 0.7]),
+            ({"pod": "collector-b"}, [0.6, 0.8]),
+        ],
+        "node_cpu_usage": [
+            ({"node": "worker-a"}, [4.0, 5.0]),
+            ({"node": "worker-b"}, [8.0, 9.0]),
+        ],
+        "node_cpu_utilization": [
+            ({"node": "worker-a"}, [25.0, 30.0]),
+            ({"node": "worker-b"}, [50.0, 55.0]),
+        ],
+        "node_memory_usage": [
+            ({"node": "worker-a"}, [16.0, 17.0]),
+            ({"node": "worker-b"}, [32.0, 33.0]),
+        ],
+        "node_memory_utilization": [
+            ({"node": "worker-a"}, [40.0, 42.0]),
+            ({"node": "worker-b"}, [60.0, 62.0]),
+        ],
+        "node_pod_cpu": [
+            ({"node": "worker-a", "namespace": "bench", "pod": "pod-a"}, [0.5, 0.6]),
+            ({"node": "worker-a", "namespace": "bench", "pod": "pod-b"}, [0.25, 0.3]),
+            ({"node": "worker-b", "namespace": "bench", "pod": "pod-c"}, [1.0, 1.1]),
+        ],
+    }
+    for entry in profile:
+        points = []
+        for labels, values in series[entry["metricName"]]:
+            points.extend(
+                {"timestamp": f"2026-01-01T12:01:{second:02d}Z", "value": value, "labels": labels}
+                for second, value in zip((0, 15), values, strict=True)
+            )
+        (prom_dir / f"{entry['metricName']}.json").write_text(json.dumps(points))
+    metrics.build_metadata_index(metrics.load_profile_metadata(profile_path), prom_dir)
+
+    captured_metrics = {"elapsed_seconds": 120, "total_exported_spans_per_second": 10}
+    samples = read_samples(
+        work,
+        list(tmp_path.rglob("*")),
+        captured_metrics,
+        {},
+    )
+    assert {entry["labels"]["pod"] for entry in samples["__series__"]["k6_cpu_by_pod"]} == {
+        "k6-a",
+        "k6-b",
+    }
+    assert len(samples["__series__"]["otel_collector_cpu_by_pod"]) == 2
+
+    record = SimpleNamespace(
+        distinguishing_labels={"agents": 4, "workers": 8, "replicas": 2},
+        metrics={**captured_metrics, "samples": samples, "postgresql_diagnostics": []},
+    )
+    reports = ReplayPlugin().visualize(
+        SimpleNamespace(unified_result_records=[record]), tmp_path / "report"
+    )
+    resources = next(
+        tmp_path / "report" / report.path
+        for report in reports
+        if report.path.endswith("_resources.html")
+    ).read_text()
+    assert all(pod in resources for pod in ("k6-a", "k6-b", "collector-a", "collector-b"))
+
+    cluster = next(
+        tmp_path / "report" / report.path
+        for report in reports
+        if report.path.endswith("_cluster_resources.html")
+    ).read_text()
+    assert "Node resources" in cluster
+    assert "Per-node pod CPU" in cluster
+    assert all(node in cluster for node in ("worker-a", "worker-b"))
+    assert all(pod in cluster for pod in ("pod-a", "pod-b", "pod-c"))
+
+
+def test_network_storage_pages_share_run_filter(tmp_path):
+    records = []
+    for index, (agents, ref) in enumerate([(64, "first"), (128, "second")]):
+        samples = {
+            "__series__": {
+                "node_network_receive_mib": [
+                    {
+                        "labels": {"node": "worker-a"},
+                        "points": [(60, 1 + index), (75, 2 + index)],
+                    }
+                ],
+                "pod_network_receive_mib": [
+                    {
+                        "labels": {
+                            "node": "worker-a",
+                            "namespace": "bench",
+                            "pod": f"pod-{index}",
+                        },
+                        "points": [(60, 0.1), (75, 0.2)],
+                    }
+                ],
+                "node_disk_read_mib": [
+                    {
+                        "labels": {"node": "worker-a"},
+                        "points": [(60, 3 + index), (75, 4 + index)],
+                    }
+                ],
+                "pvc_used_gib": [
+                    {
+                        "labels": {
+                            "namespace": "bench",
+                            "persistentvolumeclaim": "postgresql",
+                        },
+                        "points": [(60, 10), (75, 11)],
+                    }
+                ],
+                "pod_fs_read_mib": [
+                    {
+                        "labels": {
+                            "node": "worker-a",
+                            "namespace": "bench",
+                            "pod": f"pod-{index}",
+                        },
+                        "points": [(60, 0.3), (75, 0.4)],
+                    }
+                ],
+                "node_pod_cpu": [
+                    {
+                        "labels": {
+                            "node": "worker-a",
+                            "namespace": "bench",
+                            "pod": f"pod-{index}",
+                        },
+                        "points": [(60, 0.5), (75, 0.6)],
+                    }
+                ],
+            }
+        }
+        records.append(
+            SimpleNamespace(
+                distinguishing_labels={
+                    "agents": agents,
+                    "workers": 3,
+                    "replicas": 1,
+                    "upstream_ref": ref,
+                },
+                metrics={
+                    "elapsed_seconds": 120,
+                    "total_exported_spans_per_second": 10 + index,
+                    "samples": samples,
+                    "postgresql_diagnostics": [],
+                },
+            )
+        )
+
+    reports = ReplayPlugin().visualize(SimpleNamespace(unified_result_records=records), tmp_path)
+    pages = {}
+    for suffix in ("_cluster_resources.html", "_networking.html", "_storage.html"):
+        report = next(report for report in reports if report.path.endswith(suffix))
+        pages[suffix] = (tmp_path / report.path).read_text()
+        assert "data-run-filter" in pages[suffix]
+        assert "All runs" in pages[suffix]
+        assert "Run 1" in pages[suffix] and "Run 2" in pages[suffix]
+        assert "data-run-card" in pages[suffix]
+        assert "Plotly.restyle" in pages[suffix]
+        assert '"meta":{"run":0}' in pages[suffix]
+        assert '"meta":{"run":1}' in pages[suffix]
+
+    assert "Node network" in pages["_networking.html"]
+    assert "Per-node pod network receive" in pages["_networking.html"]
+    assert "pod-0" in pages["_networking.html"]
+    assert "pod-1" in pages["_networking.html"]
+    assert "Storage metrics" in pages["_storage.html"]
+    assert "Per-node pod filesystem reads" in pages["_storage.html"]
+    assert "postgresql" in pages["_storage.html"]
+    assert "Per-node pod CPU" in pages["_cluster_resources.html"]
+
+    resources = next(
+        tmp_path / report.path for report in reports if report.path.endswith("_resources.html")
+    ).read_text()
+    assert "data-run-filter" not in resources

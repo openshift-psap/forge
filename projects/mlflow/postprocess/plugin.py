@@ -21,13 +21,19 @@ from projects.caliper.postprocess.helpers.visualization_utils import (
 )
 from projects.caliper.postprocess.prometheus.report import assemble_report
 from projects.mlflow.postprocess.resources import (
+    cluster_pod_timeline,
+    cluster_timeline,
     mlflow_otlp_internal_timeline,
+    networking_sections,
     postgresql_details,
     postgresql_timeline,
     read_postgresql_diagnostics,
     read_samples,
     replay_labels,
     resource_timeline,
+    run_filter_script,
+    run_selector,
+    storage_sections,
     timeline,
     utilization_table,
 )
@@ -58,26 +64,27 @@ _PLOT_RESIZE_SCRIPT = """
 """
 
 REGRESSION_THRESHOLDS = {
-    "otel_active_spans_per_second": {"max_relative_regression": 0.10},
     "delivery_percent": {"max_absolute_regression": 5},
-    "otel_drain_seconds": {"max_relative_regression": 0.20},
-    "otel_queue_utilization_p95": {"max_absolute_regression": 15},
-    "spans_per_cpu_second": {"max_relative_regression": 0.15},
     "mlflow_memory_peak": {"max_relative_regression": 0.15},
-    "pg_cpu_mean": {"max_relative_regression": 0.15},
-    "pg_lock_contention_percent": {"max_absolute_regression": 10},
-    "pg_sql_ms_per_span": {"max_relative_regression": 0.15},
+    "mlflow_otlp_replay_p50_ms": {"max_relative_regression": 0.15},
+    "mlflow_otlp_replay_p95_ms": {"max_relative_regression": 0.15},
+    "mlflow_cpu_peak": {"max_relative_regression": 0.15},
+    "spans_per_second": {"max_relative_regression": 0.10},
+    "pg_lock_waiters_mean": {"max_absolute_regression": 1},
 }
 
 KPIS = {
-    "otel_active_spans_per_second": ("Active replay export throughput", "spans/s", True),
+    "spans_per_second": ("Active replay spans per second", "spans/s", True),
+    "mlflow_otlp_replay_p50_ms": ("OTLP replay p50", "ms", False),
+    "mlflow_otlp_replay_p95_ms": ("OTLP replay p95", "ms", False),
     "otel_drain_seconds": ("Observed Collector drain duration", "s", False),
     "otel_queue_utilization_p95": ("Collector queue utilization p95", "%", False),
     "pg_cpu_mean": ("PostgreSQL mean CPU", "cores", False),
     "pg_lock_contention_percent": ("PostgreSQL samples with lock waits", "%", False),
     "pg_sql_ms_per_span": ("PostgreSQL execution time per delivered span", "ms/span", False),
-    "otel_exported_spans_per_second": ("MLflow export throughput", "spans/s", True),
+    "total_exported_spans_per_second": ("Total exported spans per second", "spans/s", True),
     "mlflow_cpu_mean": ("MLflow mean CPU", "cores", False),
+    "mlflow_cpu_peak": ("MLflow peak CPU", "cores", False),
     "mlflow_memory_peak": ("MLflow peak working set", "GiB", False),
     "spans_per_cpu_second": ("MLflow CPU efficiency", "spans/CPU-s", True),
     "delivery_percent": ("Spans delivered", "%", True),
@@ -85,6 +92,7 @@ KPIS = {
     "otel_failed_spans": ("Failed exports", "spans", False),
     "k6_batch_p95_ms": ("Agent to Collector p95", "ms", False),
     "k6_lag_p95_ms": ("Agent scheduling lag p95", "ms", False),
+    "pg_lock_waiters_mean": ("PostgreSQL mean lock waiters", "sessions", False),
     "pg_lock_waiters_peak": ("PostgreSQL peak lock waiters", "sessions", False),
     "pg_deadlocks_peak": ("PostgreSQL peak deadlocks per minute", "deadlocks/min", False),
     "pg_cache_hit_mean": ("PostgreSQL mean shared buffer hit ratio", "%", True),
@@ -265,8 +273,8 @@ class ReplayPlugin(PostProcessingPlugin):
             + int(row.get("k6_dropped_spans", 0))
             for row in rows
         ]
-        peak_row = max(rows, key=lambda row: float(row.get("otel_exported_spans_per_second", 0)))
-        peak = float(peak_row.get("otel_exported_spans_per_second", 0))
+        peak_row = max(rows, key=lambda row: float(row.get("total_exported_spans_per_second", 0)))
+        peak = float(peak_row.get("total_exported_spans_per_second", 0))
         agent_runs = {}
         for row in rows:
             version = str(row.get("upstream_ref") or row.get("image_id") or "single build")
@@ -285,7 +293,7 @@ class ReplayPlugin(PostProcessingPlugin):
         ):
             mean_delivery = fmean(float(run.get("delivery_percent", 0)) for run in runs)
             mean_throughput = fmean(
-                float(run.get("otel_exported_spans_per_second", 0)) for run in runs
+                float(run.get("total_exported_spans_per_second", 0)) for run in runs
             )
             short_version = version[:8] if len(version) > 12 else version
             agent_result_cards.append(
@@ -359,7 +367,7 @@ class ReplayPlugin(PostProcessingPlugin):
             (
                 "Throughput · spans/s",
                 {
-                    "Collector export": "otel_exported_spans_per_second",
+                    "Collector export": "total_exported_spans_per_second",
                     "Agent generation": "k6_spans_per_second",
                 },
             ),
@@ -422,6 +430,9 @@ class ReplayPlugin(PostProcessingPlugin):
         report_stem = Path(report_name).stem
         performance_name = f"{report_stem}_performance.html"
         resources_name = f"{report_stem}_resources.html"
+        cluster_resources_name = f"{report_stem}_cluster_resources.html"
+        networking_name = f"{report_stem}_networking.html"
+        storage_name = f"{report_stem}_storage.html"
         postgresql_name = f"{report_stem}_postgresql.html"
         otlp_internal_name = f"{report_stem}_otlp_internal.html"
         matrix_comparison = (
@@ -442,12 +453,15 @@ class ReplayPlugin(PostProcessingPlugin):
         page_files = [
             ("Overview", report_name),
             ("Replay performance", performance_name),
-            ("Resource utilization", resources_name),
+            ("SUT Resource utilization", resources_name),
+            ("Cluster resources", cluster_resources_name),
+            ("Networking", networking_name),
+            ("Storage", storage_name),
             ("PostgreSQL", postgresql_name),
             ("MLflow OTLP internals", otlp_internal_name),
         ]
 
-        def page_navigation(active_title):
+        def page_navigation(active_title, filter_labels=None):
             links = []
             for title, filename in page_files:
                 current = title == active_title
@@ -457,6 +471,8 @@ class ReplayPlugin(PostProcessingPlugin):
                     f'<a href="{escape(filename, quote=True)}"{active_class}{current_attr}>'
                     f"{escape(title)}</a>"
                 )
+            if filter_labels is not None:
+                links.append(run_selector(filter_labels))
             return '<nav class="report-nav" aria-label="Report pages">' + "".join(links) + "</nav>"
 
         overview_sections = [summary, matrix_comparison, ratio_html]
@@ -467,6 +483,12 @@ class ReplayPlugin(PostProcessingPlugin):
             + "</div>",
             resource_timeline(samples, run_labels),
         ]
+        cluster_sections = [
+            cluster_timeline(samples, run_labels),
+            cluster_pod_timeline(samples, run_labels),
+        ]
+        networking_page_sections = networking_sections(samples, run_labels)
+        storage_page_sections = storage_sections(samples, run_labels)
         postgresql_sections = [
             postgresql_timeline(samples, run_labels),
             postgresql_details(rows, run_labels, label_keys),
@@ -478,6 +500,9 @@ class ReplayPlugin(PostProcessingPlugin):
         .report-nav { position:sticky; top:0; z-index:5; display:flex; flex-wrap:wrap; gap:8px; padding:10px 0; background:rgba(245,247,250,.96); backdrop-filter:blur(8px); }
         .report-nav a { padding:8px 13px; border:1px solid #d6e0eb; border-radius:18px; background:#fff; color:#28557e; font-size:13px; text-decoration:none; white-space:nowrap; }
         .report-nav a:hover, .report-nav a.active { background:#e4eff8; border-color:#a9c5dd; color:#173f62; }
+        .run-filter { display:flex; align-items:center; gap:6px; margin-left:auto; color:#43546a; font-size:12px; font-weight:600; }
+        .run-filter select { max-width:min(52vw,560px); padding:7px 9px; border:1px solid #bdc9d8; border-radius:7px; background:#fff; color:#15253b; font:inherit; font-weight:400; }
+        .run-filter-status { color:#596a80; font-size:12px; }
         .metric-section { background: white; border: 1px solid #dce3ec; border-radius: 12px; padding: 22px; margin: 20px 0; }
         .plot-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr)); gap:16px; }
         .matrix-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
@@ -528,7 +553,7 @@ class ReplayPlugin(PostProcessingPlugin):
         .pg-group-toggle:hover { background:#eef4fa; }
         .pg-chart-group-content { padding:8px 12px 12px; border-top:1px solid #e0e6ee; }
         .pg-chart { min-width:0; border:1px solid #e0e6ee; border-radius:7px; background:white; padding:0 10px; }
-        .pg-chart[hidden], .pg-chart-group[hidden], .pg-chart-group-content[hidden], .pg-cell[hidden], .pg-snapshot[hidden] { display:none; }
+        .plot-card[hidden], .pg-chart[hidden], .pg-chart-group[hidden], .pg-chart-group-content[hidden], .pg-cell[hidden], .pg-snapshot[hidden] { display:none; }
         pre { max-height: 480px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background:#f7f9fc; padding:12px; border-radius:6px; font-size:12px; }
         table { border-collapse:collapse; min-width:100%; font-variant-numeric:tabular-nums; }
         th,td { border-bottom:1px solid #dce3ec; text-align:right; white-space:nowrap; padding:10px; }
@@ -538,19 +563,28 @@ class ReplayPlugin(PostProcessingPlugin):
         page_sections = {
             "Overview": overview_sections,
             "Replay performance": performance_sections,
-            "Resource utilization": resource_sections,
+            "SUT Resource utilization": resource_sections,
+            "Cluster resources": cluster_sections,
+            "Networking": networking_page_sections,
+            "Storage": storage_page_sections,
             "PostgreSQL": postgresql_sections,
             "MLflow OTLP internals": otlp_internal_sections,
         }
+        filter_pages = {"Cluster resources", "Networking", "Storage"}
         reports = []
         for page_title, filename in page_files:
             display_title = create_report_title_display(f"{REPORT_TITLE} — {page_title}")
             sections = [
-                page_navigation(page_title),
+                page_navigation(
+                    page_title,
+                    run_labels if page_title in filter_pages else None,
+                ),
                 overview_context,
                 *page_sections[page_title],
-                _PLOT_RESIZE_SCRIPT,
             ]
+            if page_title in filter_pages:
+                sections.append(run_filter_script())
+            sections.append(_PLOT_RESIZE_SCRIPT)
             html = assemble_report(
                 display_title,
                 sections,
@@ -585,7 +619,7 @@ def _render_scaling_comparison(rows, label_keys):
             continue
         group_key = tuple(str(row.get(key, "")) for key in fixed_keys)
         groups.setdefault(group_key, {}).setdefault(agents, []).append(
-            float(row.get("otel_exported_spans_per_second", 0))
+            float(row.get("total_exported_spans_per_second", 0))
         )
 
     plots = []

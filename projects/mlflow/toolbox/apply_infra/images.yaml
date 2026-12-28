@@ -1,4 +1,4 @@
-postgresql: registry.redhat.io/rhel9/postgresql-18:latest
+postgresql: registry.redhat.io/rhel9/postgresql-18:latest@sha256:ad038c1a37ac7ba1040818a6ba4e660cd2a53d2ff0a0a1741f3657f2286c3ccc
 seaweedfs: docker.io/chrislusf/seaweedfs:3.99
 aws_cli: docker.io/amazon/aws-cli:2.31.0
 mlflow: ""

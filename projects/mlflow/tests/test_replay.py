@@ -174,7 +174,7 @@ def test_delivery_and_caliper(monkeypatch, tmp_path):
     )
     records = plugin.parse([node]).records
     model = SimpleNamespace(unified_result_records=records)
-    assert records[0].metrics["otel_exported_spans_per_second"] == 2
+    assert records[0].metrics["total_exported_spans_per_second"] == 2
     assert records[0].metrics["k6_spans_per_second"] == 3
     kpis, _ = plugin.compute_kpis(model)
     assert kpis
@@ -196,7 +196,9 @@ def test_matrix(monkeypatch):
         "platform.collector_batch_timeout": ["1s", "5s"],
         "platform.collector_queue_size": [1000, 2000],
     }
-    cfg = SimpleNamespace(matrix={"dimensions": dims}, replay=True, monitoring=False)
+    cfg = SimpleNamespace(
+        matrix={"dimensions": dims}, replay=True, monitoring=False, agent_counts=""
+    )
     test_phase.run_matrix.__wrapped__(cfg)
     cells = combos.call_args.args[1]
     assert len({cell.artifact_dirname for cell in cells}) == 128
@@ -207,4 +209,19 @@ def test_matrix(monkeypatch):
     dims["platform.workers"] = [4, 8]
     dims["platform.collector_batch_timeout"] = [0]
     with pytest.raises(ValueError, match="nonempty strings"):
+        test_phase.run_matrix.__wrapped__(cfg)
+
+
+def test_agent_counts_expand_matrix(monkeypatch):
+    combos = Mock()
+    monkeypatch.setattr(test_phase.postprocess, "run_and_postprocess", combos)
+    cfg = SimpleNamespace(
+        matrix={"dimensions": {}}, replay=True, monitoring=False, agent_counts="1, 2, 4, 2"
+    )
+    test_phase.run_matrix.__wrapped__(cfg)
+    cells = combos.call_args.args[1]
+    assert [cell.overrides["test.agents"] for cell in cells] == [1, 2, 4]
+
+    cfg.agent_counts = "1,nope"
+    with pytest.raises(ValueError, match="only integers"):
         test_phase.run_matrix.__wrapped__(cfg)

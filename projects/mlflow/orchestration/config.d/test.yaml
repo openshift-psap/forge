@@ -1,5 +1,7 @@
 replay: true
 agents: 28
+# Optional comma-separated agent counts for matrix runs (e.g. "1,2,4,8").
+agent_counts: ""
 source: exgentic
 cache: ~/.cache/forge/mlflow
 matrix_benchmarking:

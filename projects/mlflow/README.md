@@ -392,9 +392,17 @@ The report has a separate PostgreSQL plots section for sessions, lock
 waits/deadlocks, cache hit ratio, block I/O, WAL, checkpoint and backend-write
 rates. Expand a cell under PostgreSQL query diagnostics for `pg_stat_statements`,
 span-content reads, lock snapshots, I/O settings and representative plans.
-Select a cell in the timelines to see whether queue growth coincided with
-server latency, CPU or database activity. Caliper also writes `matrix.csv`
-beside the report and `kpis/kpis.json` under postprocessing.
+The resource page also plots k6 and OpenTelemetry Collector CPU and working set,
+with one line per replica. The separate **Cluster resources** page shows
+worker-node CPU and memory utilization, followed by one CPU chart per node with
+one line per namespace/pod. **Networking** adds node and per-pod throughput,
+packet and error rates. **Storage** adds node disk throughput/IOPS/busy time,
+PVC usage and PostgreSQL storage pressure, plus per-pod filesystem I/O. On the
+Cluster resources, Networking and Storage pages, use the shared **Run** selector
+in the navigation bar to isolate one matrix run or show all runs. Select a cell
+in the timelines to see whether queue growth coincided with server latency, CPU
+or database activity. Caliper also writes `matrix.csv` beside the report and
+`kpis/kpis.json` under postprocessing.
 
 ### Slack notifications
 
@@ -428,15 +436,13 @@ New KPI exports use the replay start time when that artifact is available.
 
 | KPI | Regression when deterioration exceeds |
 | --- | --- |
-| Active export throughput | 10% decrease |
 | Delivery | 5 percentage point decrease |
-| Observed Collector drain time | 20% increase |
-| Collector queue utilization p95 | 15 percentage point increase |
-| Delivered spans per MLflow CPU-second | 15% decrease |
+| OTLP replay p50 | 15% increase |
+| OTLP replay p95 | 15% increase |
+| MLflow peak CPU | 15% increase |
 | MLflow peak memory | 15% increase |
-| PostgreSQL mean CPU | 15% increase |
-| PostgreSQL samples with lock waits | 10 percentage point increase |
-| PostgreSQL SQL execution time per delivered span | 15% increase |
+| Active replay spans per second | 10% decrease |
+| PostgreSQL mean lock waiters | increase of 1 waiting session |
 
 The replay report shows OTLP p50, p95, and p99 from the change in the histogram
 between the pre-replay baseline and the first scrape after Collector drain.

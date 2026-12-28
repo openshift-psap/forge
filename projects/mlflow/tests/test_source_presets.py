@@ -33,6 +33,39 @@ def test_source_presets_route_results_to_separate_experiments():
     assert presets["upstream"]["extends"] == ["mlflow-benchmark"]
 
 
+def test_nightly_matrix_uses_fixed_iops_storage_class():
+    presets = _yaml("presets.d/presets.yaml")
+
+    assert (
+        presets["nightly-matrix-upstream"]["platform.storage_class"] == "ibmc-vpc-block-10iops-tier"
+    )
+
+
+def test_postgresql_and_k6_images_are_pinned_by_digest():
+    defaults = yaml.safe_load(
+        (ORCHESTRATION.parent / "toolbox/apply_infra/images.yaml").read_text()
+    )
+    images = _yaml("config.d/images.yaml")
+
+    assert "@sha256:" in defaults["postgresql"]
+    assert "@sha256:" in images["k6"]
+
+
+def test_pr_testing_preset_collects_pr_run_settings():
+    presets = _yaml("presets.d/presets.yaml")
+    preset = presets["pr-testing"]
+
+    assert preset["extends"] == ["upstream"]
+    assert preset["test.agents"] == 1024
+    assert preset["platform.replicas"] == 1
+    assert preset["platform.storage_class"] == "ibmc-vpc-block-10iops-tier"
+    assert preset["caliper.postprocess.s3.import.enabled"] is False
+    assert preset["caliper.postprocess.s3.export.enabled"] is False
+    assert preset["caliper.postprocess.analyze.enabled"] is False
+    assert preset["caliper.export.backend.mlflow.config.workspace"] == "ashtarkb"
+    assert preset["caliper.export.backend.mlflow.config.experiment"] == "mlflow-testing-prs"
+
+
 def test_nightly_status_presets_use_distinct_experiments_and_sources():
     presets = _yaml("presets.d/presets.yaml")
 

@@ -21,12 +21,29 @@ logger = logging.getLogger(__name__)
 
 
 @config.requires(
-    matrix="test.matrix_benchmarking", replay="test.replay", monitoring="prom.capture.enabled"
+    matrix="test.matrix_benchmarking",
+    replay="test.replay",
+    monitoring="prom.capture.enabled",
+    agent_counts="test.agent_counts",
 )
 def run_matrix(_cfg):
     if not _cfg.replay:
         return run_current()
-    dimensions = _cfg.matrix.get("dimensions", {})
+    dimensions = dict(_cfg.matrix.get("dimensions", {}))
+    if _cfg.agent_counts:
+        if isinstance(_cfg.agent_counts, str):
+            raw_counts = [value.strip() for value in _cfg.agent_counts.split(",") if value.strip()]
+        elif isinstance(_cfg.agent_counts, (list, tuple)):
+            raw_counts = list(_cfg.agent_counts)
+        else:
+            raise ValueError("test.agent_counts must be a comma-separated string or a list")
+        try:
+            agent_counts = [int(value) for value in raw_counts]
+        except (TypeError, ValueError) as error:
+            raise ValueError("test.agent_counts must contain only integers") from error
+        if not agent_counts or any(value < 1 for value in agent_counts):
+            raise ValueError("test.agent_counts must contain positive integers")
+        dimensions["test.agents"] = list(dict.fromkeys(agent_counts))
     integer_dimensions = {
         "test.agents",
         "platform.workers",
@@ -60,7 +77,9 @@ def run_matrix(_cfg):
             raise ValueError(f"{key} requires a nonempty list of {expected}")
     if _cfg.monitoring:
         prepare_user_workload_monitoring(during="test")
-    return postprocess.run_and_postprocess(run_cells, compute_matrix(_cfg.matrix))
+    return postprocess.run_and_postprocess(
+        run_cells, compute_matrix({**_cfg.matrix, "dimensions": dimensions})
+    )
 
 
 def run_cells(combinations):
