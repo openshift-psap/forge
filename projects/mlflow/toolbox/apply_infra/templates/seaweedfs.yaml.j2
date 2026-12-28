@@ -55,7 +55,7 @@ spec:
         app: seaweedfs
     spec:
       nodeSelector:
-        kubernetes.io/hostname: {{ storage_host | tojson }}
+        kubernetes.io/hostname: {{ load_host | tojson }}
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true

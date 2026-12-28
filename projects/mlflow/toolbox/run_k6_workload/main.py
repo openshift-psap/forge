@@ -14,7 +14,7 @@ from projects.core.dsl.template import render_template
 from projects.core.dsl.utils.k8s import condition_status, oc, oc_apply, oc_get_json
 from projects.mlflow.toolbox.backends import backend_for_mode
 from projects.mlflow.toolbox.capture_postgresql_stats import postgres
-from projects.mlflow.toolbox.infra import OWNER
+from projects.mlflow.toolbox.infra import OWNER, assign_worker_roles
 from projects.mlflow.toolbox.run_k6_workload import histogram, metrics, sources
 
 DRAIN_ATTEMPTS = 46
@@ -36,7 +36,9 @@ def run(
     *,
     namespace: str = "mlflow-perf-testing",
     agents: int = 28,
-    k6_image: str = "docker.io/grafana/k6:1.4.2",
+    k6_image: str = (
+        "docker.io/grafana/k6:1.4.2@sha256:3656673de3f30424e8ebcfa46acd9558d83b6a43612d0f668ffeac953950c6c7"
+    ),
     monitoring: bool = False,
     postgresql_diagnostics: bool = False,
     source: str = "exgentic",
@@ -206,7 +208,6 @@ def wait_for_prometheus_baseline(args, ctx):
 def deploy_k6(args, ctx):
     """Start k6 with the namespace default service account's MLflow integration access."""
     ns = args.namespace
-    pg = oc_get_json("deployment", namespace=ns, name="postgresql")
     if ctx.backend.auth_enabled:
         oc("label", "namespace", ns, "mlflow-enabled=true", "--overwrite")
     oc("delete", "job/k6", "-n", ns, "--ignore-not-found")
@@ -229,7 +230,11 @@ def deploy_k6(args, ctx):
             "auth_enabled": ctx.backend.auth_enabled,
             "workspace_header": ns if ctx.backend.workspace_header else "",
             "agents": args.agents,
-            "selector": pg["spec"]["template"]["spec"]["nodeSelector"],
+            "selector": {
+                "kubernetes.io/hostname": assign_worker_roles(
+                    oc_get_json("nodes", selector="node-role.kubernetes.io/worker")["items"]
+                )["load_host"]
+            },
             "image": args.k6_image,
             "lengths": ctx.lengths,
         },
@@ -418,7 +423,7 @@ def finalize_metrics(args, ctx):
         user_notification.warning("replay-delivery", message)
         return f"Delivery warning: {message}"
 
-    return f"Exported {point['sent']} spans to MLflow at {result['otel_exported_spans_per_second']:.2f} spans/s"
+    return f"Exported {point['sent']} spans to MLflow at {result['total_exported_spans_per_second']:.2f} spans/s"
 
 
 @always

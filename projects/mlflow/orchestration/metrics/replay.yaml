@@ -6,6 +6,26 @@
   description: MLflow working set across replicas
   unit: GiB
   query: sum(container_memory_working_set_bytes{namespace="{{.MLFLOW_NAMESPACE}}",pod=~"mlflow-.*",container="mlflow"}) / 1073741824
+- metricName: k6_cpu_by_pod
+  description: k6 CPU by pod
+  unit: cores
+  query: sum by (pod) (rate(container_cpu_usage_seconds_total{namespace="{{.NAMESPACE}}",pod=~"k6-.*",container="k6"}[1m]))
+  legendLabels: [pod]
+- metricName: k6_memory_by_pod
+  description: k6 working set by pod
+  unit: GiB
+  query: sum by (pod) (container_memory_working_set_bytes{namespace="{{.NAMESPACE}}",pod=~"k6-.*",container="k6"}) / 1073741824
+  legendLabels: [pod]
+- metricName: otel_collector_cpu_by_pod
+  description: OpenTelemetry Collector CPU by pod
+  unit: cores
+  query: sum by (pod) (rate(container_cpu_usage_seconds_total{namespace="{{.NAMESPACE}}",pod=~"collector-.*",container="collector"}[1m]))
+  legendLabels: [pod]
+- metricName: otel_collector_memory_by_pod
+  description: OpenTelemetry Collector working set by pod
+  unit: GiB
+  query: sum by (pod) (container_memory_working_set_bytes{namespace="{{.NAMESPACE}}",pod=~"collector-.*",container="collector"}) / 1073741824
+  legendLabels: [pod]
 - metricName: mlflow_otlp_p95
   description: MLflow OTLP request p95
   unit: ms

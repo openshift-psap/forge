@@ -1,0 +1,200 @@
+schema_version: 1
+project: mlflow
+title: MLflow
+description: >
+  MLflow trace-replay performance testing. Replays Exgentic/SWE-bench OTLP
+  traces through a Collector into MLflow and reports delivery, latency, CPU
+  efficiency, and PostgreSQL diagnostics.
+
+modes:
+  - id: single
+    label: Submit Job
+    default: true
+    sections:
+      - id: image
+        label: Image Configuration
+        fields:
+          - key: profile
+            label: Run Profile
+            type: select
+            required: true
+            default: pr-testing
+            help: >
+              PR testing uses the 10 IOPS storage class and the shared PR
+              experiment. Upstream uses its standard project settings.
+            options:
+              - value: pr-testing
+                label: PR testing (10 IOPS, PR experiment)
+              - value: upstream
+                label: Upstream MLflow (master or commit)
+
+          - key: upstream_ref
+            label: MLflow Upstream Ref
+            type: text
+            default: master
+            placeholder: master or a full 40-character commit SHA
+            help: MLflow Git ref to install.
+            maps_to: platform.upstream_ref
+
+      - id: dataset
+        label: Dataset
+        fields:
+          - key: source
+            label: Trace Dataset
+            type: select
+            default: exgentic
+            help: Recorded sessions replayed through the Collector.
+            maps_to: test.source
+            options:
+              - value: exgentic
+                label: Exgentic SWE-bench traces
+              - value: exgentic-no-usage-cost
+                label: Exgentic without token/cost attributes
+              - value: synthetic
+                label: Synthetic smoke trace
+
+      - id: agents
+        label: Agents
+        fields:
+          - key: agent_counts
+            label: Concurrent Agents
+            type: text
+            default: "1024"
+            placeholder: "1,2,4,8"
+            help: >
+              Comma-separated agent counts. Each value becomes a matrix cell.
+              Clear the field to use the profile default.
+            maps_to: test.agent_counts
+
+      - id: mlflow
+        label: MLflow Configuration
+        fields:
+          - key: replicas
+            label: MLflow Replicas
+            type: number
+            default: 1
+            min: 1
+            help: Number of MLflow tracking-server pods.
+            maps_to: platform.replicas
+
+          - key: workers
+            label: MLflow Server Workers
+            type: number
+            default: 8
+            min: 1
+            help: Gunicorn worker processes per MLflow replica.
+            maps_to: platform.workers
+
+      - id: storage
+        label: Storage
+        fields:
+          - key: storage_class
+            label: Storage Class
+            type: select
+            default: ""
+            help: >
+              Storage for PostgreSQL and SeaweedFS. Leave blank to use the
+              profile default (PR testing: 10 IOPS).
+            visible_if: {field: profile, one_of: [pr-testing, upstream]}
+            maps_to: platform.storage_class
+            options:
+              - value: ""
+                label: Profile default
+              - value: ibmc-vpc-block-10iops-tier
+                label: 10 IOPS/GB (IBM Cloud VPC block)
+              - value: ibmc-vpc-block-5iops-tier
+                label: 5 IOPS/GB (IBM Cloud VPC block)
+              - value: ibmc-vpc-block-general-purpose
+                label: General purpose (IBM Cloud VPC block)
+
+      - id: collector
+        label: Collector
+        fields:
+          - key: collector_replicas
+            label: Collector Replicas
+            type: number
+            default: 2
+            min: 1
+            help: Number of OpenTelemetry Collector pods.
+            maps_to: platform.collector_replicas
+
+          - key: collector_batch_size
+            label: Collector Batch Size
+            type: number
+            default: 5
+            min: 1
+            help: Maximum spans per OTLP export batch.
+            maps_to: platform.collector_batch_size
+
+          - key: collector_queue_size
+            label: Collector Queue Size
+            type: number
+            default: 1000
+            min: 1
+            help: Exporter queue capacity per Collector, in batches.
+            maps_to: platform.collector_queue_size
+
+      - id: caliper
+        label: Caliper & Results
+        fields:
+          - key: workspace
+            label: MLflow Workspace
+            type: text
+            placeholder: Profile default
+            help: Override the MLflow workspace used for results.
+            maps_to: caliper.export.backend.mlflow.config.workspace
+
+          - key: experiment
+            label: MLflow Experiment
+            type: text
+            placeholder: Profile default
+            help: Override the MLflow experiment used for results.
+            maps_to: caliper.export.backend.mlflow.config.experiment
+
+          - key: run_naming
+            label: Run Naming
+            type: text
+            placeholder: Profile default
+            help: Override the MLflow run-name prefix.
+            maps_to: caliper.export.backend.mlflow.config.run_naming.prefix
+
+          - key: historical_runs
+            label: Import Historical Runs
+            type: boolean
+            default: false
+            help: Import previous KPI history from the dashboard bucket.
+            visible_if: {field: profile, equals: pr-testing}
+            maps_to: caliper.postprocess.s3.import.enabled
+
+          - key: historical_depth
+            label: Historical Runs to Import
+            type: number
+            default: 50
+            min: 1
+            help: Maximum number of previous KPI exports to download.
+            visible_if: {field: profile, equals: pr-testing}
+            maps_to: caliper.postprocess.s3.import.max_downloads
+
+          - key: analysis
+            label: Regression Analysis
+            type: boolean
+            default: false
+            help: Compare this run against imported historical KPIs.
+            visible_if: {field: profile, equals: pr-testing}
+            maps_to: caliper.postprocess.analyze.enabled
+
+          - key: fail_on_regression
+            label: Fail on Regression
+            type: boolean
+            default: false
+            help: Mark the run failed when Caliper detects a regression.
+            visible_if: {field: profile, equals: pr-testing}
+            maps_to: caliper.postprocess.analyze.fail_on_regression
+
+          - key: s3_export
+            label: Export Results to S3
+            type: boolean
+            default: false
+            help: Upload KPI and CSV results to the dashboard bucket.
+            visible_if: {field: profile, equals: pr-testing}
+            maps_to: caliper.postprocess.s3.export.enabled

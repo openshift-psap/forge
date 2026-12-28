@@ -1,0 +1,87 @@
+# Worker-node and per-pod resource usage for the cluster resources report page.
+# These queries are cluster-scoped; no metric profile variables are required.
+
+- metricName: node_cpu_usage
+  description: CPU usage per worker node
+  unit: cores
+  query: >-
+    sum by (node) (
+      (1 - rate(node_cpu_seconds_total{mode="idle"}[1m]))
+      * on (namespace, pod) group_left(node)
+        node_namespace_pod:kube_pod_info:{pod=~"node-exporter.+"}
+      * on (node) group_left()
+        kube_node_role{role="worker"}
+    )
+  legendLabels: [node]
+
+- metricName: node_cpu_utilization
+  description: CPU utilization per worker node
+  unit: "%"
+  query: >-
+    100 * (
+      sum by (node) (
+        (1 - rate(node_cpu_seconds_total{mode="idle"}[1m]))
+        * on (namespace, pod) group_left(node)
+          node_namespace_pod:kube_pod_info:{pod=~"node-exporter.+"}
+        * on (node) group_left()
+          kube_node_role{role="worker"}
+      )
+      /
+      sum by (node) (
+        kube_node_status_capacity{resource="cpu"}
+        * on (node) group_left()
+          kube_node_role{role="worker"}
+      )
+    )
+  legendLabels: [node]
+
+- metricName: node_memory_usage
+  description: Memory usage per worker node
+  unit: GiB
+  query: >-
+    sum by (node) (
+      (node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes)
+      * on (instance) group_left(node)
+        label_replace(
+          kube_node_role{role="worker"},
+          "instance", "$1", "node", "(.*)"
+        )
+    ) / 1073741824
+  legendLabels: [node]
+
+- metricName: node_memory_utilization
+  description: Memory utilization per worker node
+  unit: "%"
+  query: >-
+    100 * (
+      sum by (node) (
+        (node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes)
+        * on (instance) group_left(node)
+          label_replace(
+            kube_node_role{role="worker"},
+            "instance", "$1", "node", "(.*)"
+          )
+      )
+      /
+      sum by (node) (
+        kube_node_status_capacity{resource="memory"}
+        * on (node) group_left()
+          kube_node_role{role="worker"}
+      )
+    )
+  legendLabels: [node]
+
+- metricName: node_pod_cpu
+  description: CPU usage per pod on each worker node
+  unit: cores
+  query: >-
+    sum by (node, namespace, pod) (
+      sum by (namespace, pod) (
+        rate(container_cpu_usage_seconds_total{container!="",container!="POD"}[1m])
+      )
+      * on (namespace, pod) group_left(node)
+        kube_pod_info
+      * on (node) group_left()
+        kube_node_role{role="worker"}
+    )
+  legendLabels: [node, namespace, pod]

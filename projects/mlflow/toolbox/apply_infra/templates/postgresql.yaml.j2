@@ -97,6 +97,10 @@ spec:
       containers:
         - name: postgresql
           image: {{ image | tojson }}
+          resources:
+            requests:
+              cpu: "4"
+              memory: 2Gi
           envFrom:
             - secretRef: {name: postgresql}
           env:
@@ -118,6 +122,10 @@ spec:
 {% if exporter %}
         - name: postgres-exporter
           image: {{ exporter | tojson }}
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
           args: ["--extend.query-path=/etc/postgres-exporter/queries.yaml"]
           ports:
             - {name: metrics, containerPort: 9187}

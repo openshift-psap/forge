@@ -103,7 +103,7 @@ def summarize(otel, k6, expected):
     sent = metric("spans_sent")
     delivered = otel["sent"]
     return {
-        "otel_exported_spans_per_second": delivered / otel["seconds"],
+        "total_exported_spans_per_second": delivered / otel["seconds"],
         "otel_received_spans_per_second": otel["accepted"] / otel["seconds"],
         "otel_exported_spans": delivered,
         "otel_received_spans": otel["accepted"],
