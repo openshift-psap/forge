@@ -43,6 +43,13 @@ def fallback_group():
         return rc
 
     @main.command()
+    def test() -> int:
+        rc = prepare_dch_perf.test()
+        if rc != 0:
+            raise click.exceptions.Exit(rc)
+        return rc
+
+    @main.command()
     def launcher() -> int:
         return 0
 

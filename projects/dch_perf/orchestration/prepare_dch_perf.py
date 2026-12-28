@@ -221,6 +221,31 @@ def preflight() -> int:
         return 1
 
 
+def test() -> int:
+    """Verify prepare produced the expected non-secret readiness artifacts."""
+    import json
+
+    _base, readiness, report = artifact_dirs()
+    expected = (
+        (readiness, "dch/readiness/v1"),
+        (report, "dch/foundation/v1"),
+    )
+    try:
+        for path, schema in expected:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if (
+                not isinstance(payload, dict)
+                or payload.get("schema") != schema
+                or payload.get("status") != "READY"
+            ):
+                raise ValueError(f"prepare artifact is not READY: {path.name}")
+        logger.info("Prepare readiness artifacts are valid")
+        return 0
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        logger.error("Prepare artifact validation failed: %s", exc)
+        return 1
+
+
 def cleanup() -> int:
     """Remove DCH resources and namespaces owned by the current run."""
     base, readiness, report = artifact_dirs()

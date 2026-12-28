@@ -1,3 +1,5 @@
-# Run only prepare on the cluster selected by the Fourno /cluster directive.
-prepare:
-  ci_job.pipeline: forge-prepare-only
+__multiple: true
+
+# Exercise prepare, readiness, safe cleanup, and artifact export through Forge CI.
+prepare-cleanup:
+  ci_job.pipeline: forge-full

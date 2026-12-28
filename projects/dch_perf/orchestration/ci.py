@@ -55,6 +55,13 @@ def preflight(_ctx: click.Context) -> int:
 @main.command()
 @click.pass_context
 @ci_lib.safe_ci_entrypoint
+def test(_ctx: click.Context) -> int:
+    return prepare_dch_perf.test()
+
+
+@main.command()
+@click.pass_context
+@ci_lib.safe_ci_entrypoint
 def pre_cleanup(_ctx: click.Context) -> int:
     return prepare_dch_perf.cleanup()
 
