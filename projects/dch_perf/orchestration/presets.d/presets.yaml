@@ -1,0 +1,4 @@
+# Small CI proof: provision a disposable IBM Cloud cluster, run DCH prepare,
+# clean the run-owned DCH resources, destroy the disposable cluster, and export artifacts.
+prepare-cleanup:
+  ci_job.pipeline: forge-dch-prepare-cleanup

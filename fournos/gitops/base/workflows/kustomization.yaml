@@ -6,6 +6,7 @@ resources:
   - task-forge-step.yaml
   - pipeline-full.yaml
   - pipeline-cloud-cluster.yaml
+  - pipeline-dch-prepare-cleanup.yaml
   - pipeline-launcher.yaml
   - pipeline-nightly.yaml
   - pipeline-prepare-only.yaml

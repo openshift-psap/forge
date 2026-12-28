@@ -1,0 +1,56 @@
+# DCH Forge — Base Configuration (deduplicated, P1 fix)
+# This file is the Forge base; domain overlays live in config.d/*.yaml:
+#   config.d/runtime.yaml   — DCH source pin and DCH service settings
+#   config.d/workloads.yaml — backends enabled for prepare
+#   config.d/ibmcloud.yaml  — ephemeral cluster defaults
+#
+# Hierarchy: config.yaml → config.d/*.yaml → presets.d/presets.yaml
+#            → --config ~/dch-perf-forge-settings.yaml → --results /tmp/..
+# Effective config is dumped to $ARTIFACT_DIR/config.yaml for reproducibility.
+# See forge/README.md §3 for editing guide.
+
+vaults:
+  all: []
+  all-optional: []
+  prepare: []
+  prepare-optional: []
+  test: []
+  test-optional: []
+
+# Explicit cluster target — must be supplied together (PR 598 pattern).
+# Use ./cli.py --target-kubeconfig /abs/path --target-context <name> --target-api-server https://api.example.com:6443
+target:
+  kubeconfig: null
+  context: null
+  expected_api_server: null
+
+# Minimal DCH and Caliper configuration for the prepare/cleanup proof.
+dch_perf:
+  namespace: opendatahub
+  load_namespace: perf-loadgen
+
+caliper:
+  export:
+    from: null
+    verbose: true
+    dry_run: false
+    backend:
+      mlflow:
+        enabled: true
+        secrets:
+          vault:
+            name: psap-forge-mlflow-export
+            mlflow_secret: mlflow-secret.yaml
+        config:
+          workspace: aharush
+          experiment: dch-prepare-cleanup
+          run_name: DCH prepare-cleanup proof
+          description: Fresh-cluster DCH prepare and cleanup validation
+          source_script: dch_perf prepare-cleanup pipeline
+          tags:
+            project: dch_perf
+            stage: prepare-cleanup
+          parameters: {}
+          metrics: {}
+  postprocess:
+    enabled: false

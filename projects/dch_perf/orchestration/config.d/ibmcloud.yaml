@@ -1,0 +1,4 @@
+# Defaults for the ephemeral cluster used by the prepare/cleanup proof.
+__defaults: projects/ibmcloud_cluster/defaults.yaml
+region: eu-gb
+zones: [eu-gb-1]

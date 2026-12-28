@@ -26,12 +26,22 @@ from projects.ibmcloud_cluster.toolbox.public import ClusterConfig, validate_vau
 
 IBM_CLOUD_VAULT = "ibmcloud-ipi"
 PIPELINE = "forge-cloud-cluster"
+ADDITIONAL_PIPELINES = frozenset({"forge-dch-prepare-cleanup"})
 LIFECYCLE_PHASES = frozenset({"ibmcloud-create", "ibmcloud-destroy"})
 
 
-def validate_spec(spec: dict) -> None:
-    if spec.get("pipeline") != PIPELINE or spec.get("clusterless") is not True:
-        raise ValueError(f"Use pipeline {PIPELINE} with clusterless: true")
+def validate_spec(spec: dict, *, pipeline: str | None = None) -> None:
+    expected_pipeline = pipeline or spec.get("pipeline")
+    supported = {PIPELINE, *ADDITIONAL_PIPELINES}
+    if expected_pipeline not in supported or spec.get("pipeline") != expected_pipeline:
+        raise ValueError(f"Use one of {sorted(supported)}")
+    # A /cluster directive selects the Fournos job execution cluster. The
+    # lifecycle pipeline creates a separate disposable IBM Cloud test target.
+    # Allow either an explicit Fournos execution cluster or clusterless mode.
+    if spec.get("clusterless") is not True and not spec.get("cluster"):
+        raise ValueError(
+            f"Use pipeline {expected_pipeline} with clusterless: true or a Fournos execution cluster"
+        )
 
 
 def shared_state_directory() -> Path:

@@ -1,0 +1,134 @@
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: forge-dch-prepare-cleanup
+  annotations:
+    fournos.dev/resolve-image: image-registry.openshift-image-registry.svc:5000/${NAMESPACE}/forge-core:latest
+spec:
+  workspaces:
+    - name: artifacts
+  params:
+    - name: fjob-name
+      type: string
+    - name: fournos-workload-namespace
+      type: string
+    - name: kubeconfig-secret
+      type: string
+  tasks:
+    - name: 00-ibmcloud-create
+      timeout: 4h
+      taskRef:
+        name: forge-step
+      workspaces:
+        - name: artifacts
+          workspace: artifacts
+          subPath: public
+        - name: internal
+          workspace: artifacts
+          subPath: internal
+      params:
+        - name: fjob-name
+          value: "$(params.fjob-name)"
+        - name: fournos-workload-namespace
+          value: "$(params.fournos-workload-namespace)"
+        - name: kubeconfig-secret
+          value: "$(params.kubeconfig-secret)"
+        - name: job-step
+          value: ibmcloud-create
+        - name: job-step-name
+          value: 00__ibmcloud-create
+
+    - name: 01-prepare
+      runAfter: [00-ibmcloud-create]
+      taskRef:
+        name: forge-step
+      workspaces:
+        - name: artifacts
+          workspace: artifacts
+          subPath: public
+        - name: target-kubeconfig
+          workspace: artifacts
+          subPath: internal/ibmcloud/target
+      params:
+        - name: fjob-name
+          value: "$(params.fjob-name)"
+        - name: fournos-workload-namespace
+          value: "$(params.fournos-workload-namespace)"
+        - name: kubeconfig-secret
+          value: "$(params.kubeconfig-secret)"
+        - name: job-step
+          value: prepare
+        - name: job-step-name
+          value: 01__prepare
+
+  finally:
+    - name: 02-post-cleanup
+      taskRef:
+        name: forge-step
+      workspaces:
+        - name: artifacts
+          workspace: artifacts
+          subPath: public
+        - name: target-kubeconfig
+          workspace: artifacts
+          subPath: internal/ibmcloud/target
+      params:
+        - name: fjob-name
+          value: "$(params.fjob-name)"
+        - name: fournos-workload-namespace
+          value: "$(params.fournos-workload-namespace)"
+        - name: kubeconfig-secret
+          value: "$(params.kubeconfig-secret)"
+        - name: job-step
+          value: post_cleanup
+        - name: job-step-name
+          value: 02__post-cleanup
+
+    - name: 03-destroy-cluster
+      timeout: 59m
+      taskRef:
+        name: forge-step
+      workspaces:
+        - name: artifacts
+          workspace: artifacts
+          subPath: public
+        - name: internal
+          workspace: artifacts
+          subPath: internal
+      params:
+        - name: fjob-name
+          value: "$(params.fjob-name)"
+        - name: fournos-workload-namespace
+          value: "$(params.fournos-workload-namespace)"
+        - name: kubeconfig-secret
+          value: "$(params.kubeconfig-secret)"
+        - name: job-step
+          value: ibmcloud-destroy
+        - name: job-step-name
+          value: 03__ibmcloud-destroy
+        - name: forge-wait-for-step
+          value: 02__post-cleanup
+
+    - name: 04-export-artifacts
+      timeout: 75m
+      taskRef:
+        name: forge-step
+      workspaces:
+        - name: artifacts
+          workspace: artifacts
+          subPath: public
+      params:
+        - name: fjob-name
+          value: "$(params.fjob-name)"
+        - name: fournos-workload-namespace
+          value: "$(params.fournos-workload-namespace)"
+        - name: kubeconfig-secret
+          value: "$(params.kubeconfig-secret)"
+        - name: job-step
+          value: export-artifacts
+        - name: job-step-name
+          value: 04__export-artifacts
+        - name: forge-wait-for-step
+          value: 03__ibmcloud-destroy
+        - name: forge-wait-duration
+          value: "3600"

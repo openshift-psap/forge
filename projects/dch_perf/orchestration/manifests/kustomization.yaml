@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: "{{ dch_perf.namespace }}"
+
+resources:
+  - namespace.yaml
+  - dataconnectservice.yaml.j2
+  - limitrange.yaml
+
+# Forge renders *.j2 before kustomize apply (see dch_deploy toolbox).
+# Plain YAML resources are applied verbatim; templated ones use Jinja2 context:
+#   {{ dch_perf.namespace }}, {{ dch_perf.load_namespace }}, {{ dch_perf.sizings }}, etc.
