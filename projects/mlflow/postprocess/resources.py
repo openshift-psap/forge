@@ -407,7 +407,7 @@ def cluster_pod_timeline(rows, labels):
         fig.update_yaxes(title="cores", rangemode="tozero", automargin=True)
         plot = fig.to_html(include_plotlyjs=False, full_html=False, config={"responsive": True})
         cards.append(
-            f'<article class="plot-card"><h3>Node {escape(node)} · pod CPU</h3>' f"{plot}</article>"
+            f'<article class="plot-card"><h3>Node {escape(node)} · pod CPU</h3>{plot}</article>'
         )
 
     if not cards:
