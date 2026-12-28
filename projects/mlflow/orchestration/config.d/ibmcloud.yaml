@@ -9,3 +9,10 @@
 __defaults: projects/ibmcloud_cluster/defaults.yaml
 region: au-syd
 zones: [au-syd-1]
+
+# Pin the benchmark to fixed Intel profiles so nightly runs do not move
+# between Flex CPU families. Counts are inherited from the defaults.
+control_plane:
+  type: bx2-8x32
+workers:
+  type: bx2-16x64
