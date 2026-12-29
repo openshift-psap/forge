@@ -40,6 +40,23 @@ export FORGE_ENABLE_SLACK_NOTIFICATIONS=true
 run my_project test
 ```
 
+### Chai regression replies
+
+Projects using `CaliperSlackProvider` can ask Chai to investigate regressions:
+
+```yaml
+notifications:
+  slack:
+    allow_chai: true
+    chai_user_id: U0123456789
+    chai_prompt: "Investigate the regression using the test definition and recent commits."
+```
+
+When `kpi_analyze.json` contains a `REGRESSION`, the provider posts the prompt
+and `<@chai_user_id>` as a reply in the results message's thread. The prompt and
+user ID are required when `allow_chai` is enabled. Projects can enable this only
+for selected runs through their config overrides.
+
 ## Architecture
 
 ```

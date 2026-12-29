@@ -2,3 +2,10 @@ slack:
   channel_id: C0BEBS6929L
   dimension: agents
   always_send: true
+  allow_chai: false
+  chai_user_id: U0AKNPBBVT7
+  chai_prompt: >-
+    chai bot, see the results of this nightly run, go over the test definition
+    in forge, understand how the test looks like, and see the commits that were
+    done between this and previous nightly, try to pinpoint what caused this
+    regression

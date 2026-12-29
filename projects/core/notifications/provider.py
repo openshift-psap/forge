@@ -232,6 +232,11 @@ class SlackNotificationProvider(ABC):
         """Return messages to post as thread replies after the main message."""
         return []
 
+    def extra_thread_replies(self, context: NotificationContext) -> list[str]:
+        """Return additional replies that must not be lost when subclasses
+        override :meth:`format_thread_replies`."""
+        return []
+
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
@@ -245,7 +250,10 @@ class SlackNotificationProvider(ABC):
         channel_id: str,
         dry_run: bool,
     ) -> bool:
-        replies = self.format_thread_replies(context)
+        replies = [
+            *self.format_thread_replies(context),
+            *self.extra_thread_replies(context),
+        ]
         if not replies:
             return True
 

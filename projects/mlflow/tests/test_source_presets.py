@@ -178,3 +178,13 @@ def test_workload_presets_extend_each_source_with_requested_agent_counts():
         "platform.replicas": [1],
     }
     assert not {"standalone", "nightly", "midstream-nightly", "upstream-nightly"} & set(presets)
+
+
+def test_nightly_child_enables_chai_regression_prompt():
+    notifications = _yaml("config.d/notifications.yaml")
+    nightly = _yaml("config.d/nightly.yaml")
+
+    assert notifications["slack"]["allow_chai"] is False
+    assert notifications["slack"]["chai_user_id"] == "U0AKNPBBVT7"
+    assert "pinpoint what caused this regression" in notifications["slack"]["chai_prompt"]
+    assert nightly["forge"]["configOverrides"] == {"notifications.slack.allow_chai": True}
