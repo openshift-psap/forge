@@ -61,7 +61,6 @@ def selected_cluster(target):
             ).stdout.strip()
             if not server.startswith("https://") or (expected and server != expected):
                 raise ValueError("Unexpected cluster API server")
-            oc("whoami", timeout_seconds=20)
             yield
         finally:
             os.environ.clear()

@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
 """Run the DCH lifecycle on the cluster selected by Fournos."""
 
-import hashlib
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import click
 
 from projects.caliper.orchestration.export import ensure_mlflow_destination_marker
-from projects.cluster.toolbox import deploy_postgres
 from projects.core.ci_entrypoint.fournos_resolve import create_fournos_resolve_entrypoint
 from projects.core.library import ci, config, env, run, vault
 from projects.core.library.export import (
@@ -18,23 +15,8 @@ from projects.core.library.export import (
     caliper_export_list_vaults,
 )
 from projects.core.notifications.caliper_slack import CaliperSlackProvider
+from projects.dch_perf.orchestration import cleanup_phase, prepare_phase
 from projects.dch_perf.orchestration.target import selected_cluster
-from projects.dch_perf.toolbox import (
-    DATABASE,
-    DATABASE_CA,
-    cleanup_platform,
-    cleanup_test_resources,
-    prepare_platform,
-    prepare_test,
-    readiness,
-)
-
-
-def namespace():
-    job = os.getenv("FJOB_NAME") or os.getenv("DCH_RUN_ID")
-    if not job:
-        raise ValueError("FJOB_NAME or DCH_RUN_ID is required for cleanup ownership")
-    return "dch-" + hashlib.sha256(job.encode()).hexdigest()[:20]
 
 
 @click.group(cls=ci.HelpfulGroup)
@@ -54,39 +36,20 @@ def main(ctx):
         ensure_mlflow_destination_marker()
         return
     ctx.with_resource(selected_cluster(config.project.get_config("target")))
+    ci.ensure_kubeconfig_works()
 
 
 @main.command()
 @ci.safe_ci_entrypoint
 def prepare():
-    ns = namespace()
-    prepare_platform.run(
-        namespace=ns,
-        source_repo=config.project.get_config("dch_perf.source_repo"),
-        source_commit=config.project.get_config("dch_perf.source_commit"),
-    )
-    prepare_test_resources(ns)
-
-
-def prepare_test_resources(ns):
-    """Deploy what one test needs. The test phase will call this for each test of a matrix."""
-    prepare_test.run(namespace=ns)
-    deploy_postgres.run(
-        namespace=ns,
-        image=config.project.get_config("dch_perf.postgres_image"),
-        pvc=DATABASE,
-        credential_secret_name=DATABASE,
-        ca_configmap=DATABASE_CA,
-        username="dch",
-        database="dch",
-    )
-    readiness.run(namespace=ns, create=True)
+    """Install DCH and provision the test environment."""
+    return prepare_phase.prepare()
 
 
 @main.command()
 @ci.safe_ci_entrypoint
 def preflight():
-    readiness.run(namespace=namespace(), create=False)
+    return prepare_phase.preflight()
 
 
 @main.command()
@@ -98,15 +61,13 @@ def test():
 @main.command()
 @ci.safe_ci_entrypoint
 def pre_cleanup():
-    cleanup_test_resources.run(namespace=namespace())
+    return cleanup_phase.pre_cleanup()
 
 
 @main.command()
 @ci.safe_ci_entrypoint
 def post_cleanup():
-    ns = namespace()
-    cleanup_test_resources.run(namespace=ns)
-    cleanup_platform.run(namespace=ns)
+    return cleanup_phase.post_cleanup()
 
 
 main.add_command(caliper_export_entrypoint)

@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 from projects.dch_perf import toolbox
-from projects.dch_perf.orchestration import ci, target
+from projects.dch_perf.orchestration import ci, cleanup_phase, namespace, prepare_phase, target
 from projects.dch_perf.toolbox import CRDS, DCS, OWNER
 from projects.dch_perf.toolbox.cleanup_platform import main as cleanup_platform
 from projects.dch_perf.toolbox.cleanup_test_resources import main as cleanup_test_resources
@@ -86,9 +86,9 @@ def test_database_provision_keeps_generated_password_out_of_artifacts(monkeypatc
 def test_readiness_preflight_only_calls_readiness_tool(monkeypatch):
     monkeypatch.setenv("FJOB_NAME", "example")
     check = Mock()
-    monkeypatch.setattr(ci.readiness, "run", check)
+    monkeypatch.setattr(prepare_phase.readiness, "run", check)
     ci.preflight.callback.__wrapped__()
-    check.assert_called_once_with(namespace=ci.namespace(), create=False)
+    check.assert_called_once_with(namespace=namespace(), create=False)
 
 
 def test_source_checkout_requires_a_pinned_commit():
@@ -122,9 +122,9 @@ def test_test_cleanup_keeps_resources_outside_an_owned_namespace(monkeypatch):
 def test_post_cleanup_removes_test_resources_before_the_platform(monkeypatch):
     monkeypatch.setenv("FJOB_NAME", "example")
     calls = Mock()
-    monkeypatch.setattr(ci.cleanup_test_resources, "run", calls.test_resources)
-    monkeypatch.setattr(ci.cleanup_platform, "run", calls.platform)
-    ns = ci.namespace()
+    monkeypatch.setattr(cleanup_phase.cleanup_test_resources, "run", calls.test_resources)
+    monkeypatch.setattr(cleanup_phase.cleanup_platform, "run", calls.platform)
+    ns = namespace()
 
     ci.pre_cleanup.callback.__wrapped__()
     assert calls.mock_calls == [call.test_resources(namespace=ns)]
