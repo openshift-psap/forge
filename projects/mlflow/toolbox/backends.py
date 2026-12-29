@@ -79,7 +79,7 @@ class BackendAdapter:
                         "workers": args.workers,
                         "hosts": list(ctx.mlflow_workers),
                     },
-                    templates_dir=Path(__file__).parent / "apply_infra" / "templates",
+                    templates_dir=Path(__file__).parent / "deploy_mlflow" / "templates",
                 )
             )
             oc_apply(ctx.src_dir / "mlflow.yaml", manifest)
@@ -95,7 +95,7 @@ class BackendAdapter:
                 "workers": args.workers,
                 "hosts": list(ctx.mlflow_workers),
             },
-            templates_dir=Path(__file__).parent / "apply_infra" / "templates",
+            templates_dir=Path(__file__).parent / "deploy_mlflow" / "templates",
         )
         for manifest in yaml.safe_load_all(rendered):
             oc_apply(ctx.src_dir / f"upstream-{manifest['kind']}.yaml", manifest)

@@ -114,8 +114,8 @@ region, zones, machine sizes, and OpenShift payload come from
 payload by digest, otherwise the `{version}-{arch}` tag is used.
 
 The default mode is RHOAI. Forge reads `orchestration/config.d/platform.yaml`
-and imports the toolbox image defaults from `toolbox/apply_infra/images.yaml`
-through `config.d/images.yaml`. Use the following keys in Forge
+and imports the toolbox image defaults from `toolbox/images.yaml` through
+`config.d/images.yaml`. Use the following keys in Forge
 `variable_overrides.yaml` or job `configOverrides` for standalone mode.
 
 ```yaml
@@ -127,14 +127,16 @@ images.mlflow: quay.io/opendatahub/mlflow:odh-stable
 For either mode, override `images.postgresql`, `images.seaweedfs` and
 `images.aws_cli` independently. Direct toolbox runs take the corresponding
 `--postgresql-image`, `--seaweedfs-image` and `--aws-cli-image` flags.
-The apply command saves rendered non-secret manifests under `src/` in
-the task artifacts. Each readiness check appears separately in the task log.
+The stack toolboxes save rendered non-secret manifests under `src/` in their
+task artifacts. Each readiness check appears separately in the task log. CI
+composes `prepare_stack`, `deploy_pg`, `deploy_seaweedfs`, `deploy_collector`,
+and `deploy_mlflow`; the same toolboxes can be invoked individually for
+component-level work.
 
 ## RHOAI
 
 ```sh
 ./bin/run_toolbox mlflow install_platform --mode rhoai --dsc default-dsc
-./bin/run_toolbox mlflow apply_infra
 ```
 
 On a fresh OpenShift cluster, Forge uses the shared OLM installer for
@@ -158,8 +160,6 @@ RHOAI supplies the server image and manages the controller in
 ```sh
 ./bin/run_toolbox mlflow install_platform --mode standalone \
   --operator-image quay.io/opendatahub/mlflow-operator:odh-stable
-./bin/run_toolbox mlflow apply_infra \
-  --mlflow-image quay.io/opendatahub/mlflow:odh-stable
 ```
 
 In standalone mode, `ci prepare` needs only `images.operator`. Each `ci test`
@@ -283,7 +283,7 @@ recorded in every run's labels and `selection.json`.
 These eight runs execute sequentially, each with fresh storage. A failure
 stops the matrix. Set `test.replay: false` to deploy the stack without replaying
 traces. The IBM Cloud pipeline runs the trace write/read smoke check during
-preflight, before the benchmark test phase. For direct use after `apply_infra`, run
+preflight, before the benchmark test phase. For direct use after deploying the stack, run
 `./bin/run_toolbox mlflow run_k6_workload --source synthetic --agents 1` for
 the short replay, or omit `--source` for the Exgentic default. Capture logs and
 run test cleanup afterward. CI handles those steps and Caliper automatically.
@@ -327,6 +327,23 @@ test.matrix_benchmarking.dimensions:
   platform.collector_batch_timeout: [1s, 5s]
   platform.collector_queue_size: [1000, 5000]
 ```
+
+PostgreSQL is tuned with:
+
+- `platform.postgresql_shared_buffers` (default `128MB`)
+- `platform.postgresql_max_wal_size` (default `1GB`)
+- `platform.postgresql_max_connections` (default `100`)
+- `platform.postgresql_memory_request` (default `2Gi`; empty disables the request)
+
+`shared_buffers` and `max_connections` are passed through the PostgreSQL
+image's native `POSTGRESQL_SHARED_BUFFERS` and `POSTGRESQL_MAX_CONNECTIONS`
+environment variables. `max_wal_size` is mounted as a `postgresql-cfg` snippet
+because the image does not support `POSTGRESQL_EXTRA_ARGS`. The memory request
+is set on the container's resource requests. Values can be overridden in
+`configOverrides` or presets. They are also recorded as test labels so runs
+with different PostgreSQL configurations are not compared as equivalent
+baselines. The deployment verifies that all three database settings are active
+before MLflow starts.
 
 Replay input is source-independent after preparation: each registered source
 returns sessions of span records with base64 OTLP resource/span payloads,
@@ -497,7 +514,7 @@ monitoring configuration untouched. Smoke-only tests skip monitoring.
 
 ## Worker placement
 
-Set `platform.replicas` in CI or pass `--replicas` to `apply_infra` (default 1).
+Set `platform.replicas` in CI or pass `--replicas` to `deploy_mlflow` (default 1).
 Forge requires at least two ready, schedulable workers. PostgreSQL and SeaweedFS
 share the first eligible hostname in sorted order. The Collector and k6 use the same
 worker, leaving the other workers for MLflow. PVCs still use the
@@ -561,9 +578,12 @@ detect every sensitive value in application output.
 
 ## Storage and cleanup
 
-When running toolboxes directly, `apply_infra` discovers the installed
-operator and leaves the stack running for `smoke_test` and manual checks.
-Run `cleanup_test_resources` before starting another test.
+When running toolboxes directly, `prepare_stack` discovers the installed
+operator and prepares the namespace, credentials, backend, and worker
+placement. The component toolboxes `deploy_pg`, `deploy_seaweedfs`,
+`deploy_collector`, and `deploy_mlflow` then deploy their resources and leave
+the stack running for `smoke_test` and manual checks. Run
+`cleanup_test_resources` before starting another test.
 
 Both modes create a dedicated `mlflow-perf-testing` namespace with PostgreSQL
 and SeaweedFS, each using a 10 GiB claim. A Job creates the

@@ -17,8 +17,8 @@ def assign_worker_roles(nodes):
     """Assign the three benchmark roles to schedulable workers.
 
     PostgreSQL gets its own worker, k6/SeaweedFS/Collector share the load worker, and the
-    remaining workers run MLflow. The order is stable so apply_infra and the replay workload
-    independently select the same hosts.
+    remaining workers run MLflow. The order is stable so the stack toolboxes and the
+    replay workload independently select the same hosts.
     """
     workers = sorted(
         (node["metadata"]["labels"]["kubernetes.io/hostname"], node["metadata"]["name"])

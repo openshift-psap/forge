@@ -9,10 +9,14 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
-from projects.mlflow.toolbox import backends, infra
-from projects.mlflow.toolbox.apply_infra import main as apply
+from projects.mlflow.toolbox import backends, infra, stack
 from projects.mlflow.toolbox.cleanup_test_resources import main as cleanup
+from projects.mlflow.toolbox.deploy_collector import main as collector_toolbox
+from projects.mlflow.toolbox.deploy_mlflow import main as mlflow
+from projects.mlflow.toolbox.deploy_pg import main as pg
+from projects.mlflow.toolbox.deploy_seaweedfs import main as seaweedfs
 from projects.mlflow.toolbox.install_platform import main as install
+from projects.mlflow.toolbox.prepare_stack import main as prepare
 from projects.rhoai.toolbox.apply_datasciencecluster import utils as dsc_utils
 
 
@@ -72,17 +76,27 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
         postgresql_image="example/pg:test",
         postgres_exporter_image="example/exporter:test",
         storage_class="fast-ssd",
+        postgresql_shared_buffers="256MB",
+        postgresql_max_wal_size="2GB",
+        postgresql_max_connections=200,
+        postgresql_memory_request="4Gi",
         seaweedfs_image="example/s3:test",
         aws_cli_image="example/aws:test",
         artifact_dir=tmp_path,
     )
     ctx = SimpleNamespace()
     oc = Mock(side_effect=fake_oc)
-    monkeypatch.setattr(apply, "oc", oc)
-    monkeypatch.setattr(infra, "oc_get_json", lambda *a, **kw: None)
-    monkeypatch.setattr(apply, "oc_get_json", lambda *a, **kw: None)
     manifests = []
-    monkeypatch.setattr(apply, "oc_apply", lambda path, manifest: manifests.append(manifest))
+    for module in (prepare, pg, seaweedfs, collector_toolbox, mlflow, stack):
+        if hasattr(module, "oc"):
+            monkeypatch.setattr(module, "oc", oc)
+        if hasattr(module, "oc_get_json"):
+            monkeypatch.setattr(module, "oc_get_json", lambda *a, **kw: None)
+        if hasattr(module, "oc_apply"):
+            monkeypatch.setattr(
+                module, "oc_apply", lambda path, manifest: manifests.append(manifest)
+            )
+    monkeypatch.setattr(infra, "oc_get_json", lambda *a, **kw: None)
     monkeypatch.setattr(backends, "oc_apply", lambda path, manifest: manifests.append(manifest))
     monkeypatch.setattr(backends, "owned", lambda *args, **kwargs: None)
     monkeypatch.setattr(install, "oc", oc)
@@ -134,15 +148,15 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
 
     ctx = SimpleNamespace()
     monkeypatch.setattr(
-        apply,
+        prepare,
         "get_mlflow_deployment",
         lambda name: {"metadata": {"namespace": infra.APPLICATIONS[mode]}},
     )
     monkeypatch.setattr(backends, "oc_get_json", lambda kind, **kwargs: {"items": []})
     monkeypatch.setattr(backends, "deployment_ready", lambda *args, **kwargs: True)
     access = Mock()
-    monkeypatch.setattr(apply, "check_operator_access", access)
-    apply.validate_parameters(args, ctx)
+    monkeypatch.setattr(prepare, "check_operator_access", access)
+    prepare.validate_parameters(args, ctx)
     assert access.call_count == int(mode == "standalone")
     nodes = [
         {
@@ -155,23 +169,81 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
     nodes[0]["spec"]["unschedulable"] = True
     nodes[1]["spec"]["taints"] = [{"effect": "NoSchedule"}]
     monkeypatch.setattr(
-        apply, "oc_get_json", lambda kind, **kw: {"items": nodes} if kind == "nodes" else None
+        prepare, "oc_get_json", lambda kind, **kw: {"items": nodes} if kind == "nodes" else None
     )
-    apply.select_workers(args, ctx)
-    apply.ensure_namespace(args, ctx)
-    apply.grant_mlflow_access(args, ctx)
+    prepare.select_workers(args, ctx)
+    prepare.ensure_namespace(args, ctx)
+    prepare.grant_mlflow_access(args, ctx)
     prefix = "forge-" if mode == "standalone" else ""
     assert manifests.pop()["roleRef"]["name"] == prefix + "mlflow-operator-mlflow-integration"
-    apply.ensure_credentials(args, ctx)
+    prepare.ensure_credentials(args, ctx)
     secrets = [c for c in oc.call_args_list if c.kwargs.get("handled_secretly")]
     assert len(secrets) == 4
     assert all(c.args == ("create", "-f", "-") for c in secrets)
-    apply.apply_postgresql(args, ctx)
-    apply.apply_seaweedfs(args, ctx)
+    pg_args = SimpleNamespace(
+        namespace=args.namespace,
+        image=args.postgresql_image,
+        exporter_image=args.postgres_exporter_image,
+        storage_host=ctx.storage_host,
+        storage_class=args.storage_class,
+        shared_buffers=args.postgresql_shared_buffers,
+        max_wal_size=args.postgresql_max_wal_size,
+        max_connections=args.postgresql_max_connections,
+        memory_request=args.postgresql_memory_request,
+        artifact_dir=tmp_path,
+    )
+    seaweedfs_args = SimpleNamespace(
+        namespace=args.namespace,
+        applications=ctx.applications,
+        image=args.seaweedfs_image,
+        aws_cli_image=args.aws_cli_image,
+        load_host=ctx.load_host,
+        storage_class=args.storage_class,
+        artifact_dir=tmp_path,
+    )
+    collector_args = SimpleNamespace(
+        namespace=args.namespace,
+        applications=ctx.applications,
+        load_host=ctx.load_host,
+        trace_endpoint=ctx.backend.trace_endpoint,
+        image=args.collector_image,
+        replicas=args.collector_replicas,
+        batch_size=args.collector_batch_size,
+        batch_timeout=args.collector_batch_timeout,
+        queue_size=args.collector_queue_size,
+        auth_enabled=ctx.backend.auth_enabled,
+        tls_enabled=ctx.backend.metrics_tls,
+        artifact_dir=tmp_path,
+    )
+    pg.apply_postgresql(pg_args, ctx)
+    postgresql = next(
+        manifest
+        for manifest in manifests
+        if manifest["kind"] == "Deployment" and manifest["metadata"]["name"] == "postgresql"
+    )
+    pg_container = postgresql["spec"]["template"]["spec"]["containers"][0]
+    assert pg_container["resources"]["requests"]["memory"] == "4Gi"
+    pg_env = {env["name"]: env["value"] for env in pg_container["env"]}
+    assert pg_env["POSTGRESQL_LIBRARIES"] == "pg_stat_statements"
+    assert pg_env["POSTGRESQL_SHARED_BUFFERS"] == "256MB"
+    assert pg_env["POSTGRESQL_MAX_CONNECTIONS"] == "200"
+    assert "POSTGRESQL_EXTRA_ARGS" not in pg_env
+    pg_tuning = next(
+        manifest
+        for manifest in manifests
+        if manifest["kind"] == "ConfigMap" and manifest["metadata"]["name"] == "postgresql-tuning"
+    )
+    assert "max_wal_size = '2GB'" in pg_tuning["data"]["tuning.conf"]
+    assert {
+        "name": "tuning",
+        "mountPath": "/opt/app-root/src/postgresql-cfg",
+        "readOnly": True,
+    } in pg_container["volumeMounts"]
+    seaweedfs.apply_seaweedfs(seaweedfs_args, ctx)
     claims = [manifest for manifest in manifests if manifest["kind"] == "PersistentVolumeClaim"]
     assert len(claims) == 2
     assert all(claim["spec"]["storageClassName"] == "fast-ssd" for claim in claims)
-    apply.apply_collector(args, ctx)
+    collector_toolbox.apply_collector(collector_args, ctx)
     collector_config = yaml.safe_load(
         next(
             manifest
@@ -196,8 +268,8 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
     }
     assert collector_config["exporters"]["otlphttp"]["auth"] == {"authenticator": "headers_setter"}
     assert collector_config["service"]["extensions"] == ["headers_setter"]
-    apply.create_bucket(args, ctx)
-    apply.apply_mlflow(args, ctx)
+    seaweedfs.create_bucket(seaweedfs_args, ctx)
+    mlflow.apply_mlflow(args, ctx)
     assert ctx.src_dir == tmp_path / "src"
     assert [
         m["spec"]["template"]["spec"]["containers"][0]["image"]
@@ -229,7 +301,7 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
         m for m in manifests if m["kind"] == "Deployment" and m["metadata"]["name"] == "postgresql"
     )
     assert postgresql["spec"]["template"]["spec"]["containers"][0]["resources"] == {
-        "requests": {"cpu": "4", "memory": "2Gi"},
+        "requests": {"cpu": "4", "memory": args.postgresql_memory_request},
     }
     expected_hosts = {"postgresql": "worker-a", "seaweedfs": "worker-b"}
     for manifest in manifests:
@@ -282,6 +354,49 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
     assert cr["metadata"]["labels"][infra.OWNER] == args.namespace
 
 
+@pytest.mark.parametrize(
+    "overrides, message",
+    [
+        ({"postgresql_shared_buffers": "128"}, "shared_buffers"),
+        ({"postgresql_max_wal_size": "1 GB"}, "max_wal_size"),
+        ({"postgresql_max_connections": 0}, "max_connections"),
+        ({"postgresql_memory_request": "2GiB"}, "memory_request"),
+    ],
+)
+def test_postgresql_tuning_validation(monkeypatch, overrides, message):
+    pg_args = SimpleNamespace(
+        namespace="bench",
+        image="pg",
+        storage_host="node-a",
+        shared_buffers=overrides.get("postgresql_shared_buffers", "128MB"),
+        max_wal_size=overrides.get("postgresql_max_wal_size", "1GB"),
+        max_connections=overrides.get("postgresql_max_connections", 100),
+        memory_request=overrides.get("postgresql_memory_request", "2Gi"),
+    )
+    with pytest.raises(ValueError, match=message):
+        pg.validate_parameters(pg_args, SimpleNamespace())
+
+
+def test_postgresql_tuning_verification(monkeypatch):
+    args = SimpleNamespace(shared_buffers="16GB", max_wal_size="1GB", max_connections=300)
+    ctx = SimpleNamespace(psql=["exec", "postgresql"])
+    monkeypatch.setattr(
+        pg,
+        "oc",
+        lambda *args, **kwargs: SimpleNamespace(stdout="17179869184|1073741824|300\n"),
+    )
+    assert pg.verify_tuning(args, ctx) == (
+        "PostgreSQL shared buffers, WAL size and connection limit are active"
+    )
+
+    monkeypatch.setattr(
+        pg,
+        "oc",
+        lambda *args, **kwargs: SimpleNamespace(stdout="17179869184|1073741824|100\n"),
+    )
+    assert pg.verify_tuning(args, ctx)[0] is False
+
+
 def test_upstream_direct_deployment(tmp_path, monkeypatch):
     commit = "a" * 40
     args = SimpleNamespace(
@@ -302,9 +417,9 @@ def test_upstream_direct_deployment(tmp_path, monkeypatch):
         collector_batch_timeout="1s",
         collector_queue_size=1000,
     )
-    monkeypatch.setattr(apply, "oc_get_json", lambda *a, **kw: None)
+    monkeypatch.setattr(prepare, "oc_get_json", lambda *a, **kw: None)
     ctx = SimpleNamespace()
-    apply.validate_parameters(args, ctx)
+    prepare.validate_parameters(args, ctx)
     assert ctx.mode == "upstream" and ctx.applications == "bench"
 
     ctx.mlflow_workers = {"worker-a": "node-a"}
@@ -312,8 +427,7 @@ def test_upstream_direct_deployment(tmp_path, monkeypatch):
     ctx.load_host = "node-b"
     applied = []
     monkeypatch.setattr(backends, "oc_apply", lambda path, manifest: applied.append(manifest))
-    monkeypatch.setattr(apply, "oc_apply", lambda path, manifest: applied.append(manifest))
-    apply.apply_mlflow(args, ctx)
+    mlflow.apply_mlflow(args, ctx)
     deployment, service = applied
     container = deployment["spec"]["template"]["spec"]["containers"][0]
     assert deployment["kind"] == "Deployment"
@@ -336,7 +450,24 @@ def test_upstream_direct_deployment(tmp_path, monkeypatch):
         "timeoutSeconds": 3,
         "failureThreshold": 120,
     }
-    apply.apply_collector(args, ctx)
+    collector_args = SimpleNamespace(
+        namespace=args.namespace,
+        applications=ctx.applications,
+        load_host=ctx.load_host,
+        trace_endpoint=ctx.backend.trace_endpoint,
+        image=args.collector_image,
+        replicas=args.collector_replicas,
+        batch_size=args.collector_batch_size,
+        batch_timeout=args.collector_batch_timeout,
+        queue_size=args.collector_queue_size,
+        auth_enabled=ctx.backend.auth_enabled,
+        tls_enabled=ctx.backend.metrics_tls,
+        artifact_dir=tmp_path,
+    )
+    monkeypatch.setattr(
+        collector_toolbox, "oc_apply", lambda path, manifest: applied.append(manifest)
+    )
+    collector_toolbox.apply_collector(collector_args, ctx)
     collector_config = yaml.safe_load(
         next(
             manifest
@@ -382,22 +513,22 @@ def test_upstream_direct_deployment(tmp_path, monkeypatch):
             ]
         },
     )
-    assert apply.wait_for_mlflow(args, ctx).startswith("http://mlflow.bench.svc:5000")
+    assert mlflow.wait_for_mlflow(args, ctx).startswith("http://mlflow.bench.svc:5000")
 
 
 def test_retries_reuse_password_and_refuse_orphaned_volume(monkeypatch):
     oc = Mock()
-    monkeypatch.setattr(apply, "oc", oc)
+    monkeypatch.setattr(stack, "oc", oc)
     secret = {
         "metadata": {"labels": {infra.OWNER: "bench"}},
         "data": {"key": base64.b64encode(b"existing")},
     }
     monkeypatch.setattr(infra, "oc_get_json", lambda *a, **kw: secret)
-    assert apply.credentials("bench", "db", "bench", {"key": "new"}) == {"key": "existing"}
+    assert stack.credentials("bench", "db", "bench", {"key": "new"}) == {"key": "existing"}
     monkeypatch.setattr(infra, "oc_get_json", lambda *a, **kw: None)
-    monkeypatch.setattr(apply, "oc_get_json", lambda *a, **kw: {"kind": "PersistentVolumeClaim"})
+    monkeypatch.setattr(stack, "oc_get_json", lambda *a, **kw: {"kind": "PersistentVolumeClaim"})
     with pytest.raises(RuntimeError, match="existing volume"):
-        apply.credentials("bench", "db", "bench", {}, claim="postgresql")
+        stack.credentials("bench", "db", "bench", {}, claim="postgresql")
     oc.assert_not_called()
 
 
@@ -456,9 +587,9 @@ def test_wait_for_rollout_checks_generation_replicas_and_image(monkeypatch):
 
 def test_failed_bucket_job_stops_deployment(monkeypatch):
     job = {"status": {"conditions": [{"type": "Failed", "status": "True"}]}}
-    monkeypatch.setattr(apply, "oc_get_json", lambda *a, **kw: job)
+    monkeypatch.setattr(seaweedfs, "oc_get_json", lambda *a, **kw: job)
     with pytest.raises(RuntimeError, match="seaweedfs-init failed"):
-        apply.wait_for_bucket(SimpleNamespace(namespace="bench"), None)
+        seaweedfs.wait_for_bucket(SimpleNamespace(namespace="bench"), None)
 
 
 def test_each_standalone_phase_requires_its_own_image(monkeypatch):
@@ -467,7 +598,7 @@ def test_each_standalone_phase_requires_its_own_image(monkeypatch):
             SimpleNamespace(mode="standalone", operator_image=""), SimpleNamespace()
         )
     monkeypatch.setattr(
-        apply, "get_mlflow_deployment", lambda name: {"metadata": {"namespace": "opendatahub"}}
+        prepare, "get_mlflow_deployment", lambda name: {"metadata": {"namespace": "opendatahub"}}
     )
     args = SimpleNamespace(
         namespace="bench",
@@ -478,7 +609,7 @@ def test_each_standalone_phase_requires_its_own_image(monkeypatch):
         collector_image="collector",
     )
     with pytest.raises(ValueError, match="--mlflow-image"):
-        apply.validate_parameters(args, SimpleNamespace())
+        prepare.validate_parameters(args, SimpleNamespace())
 
 
 def test_existing_controller_reapplies_pinned_manifests(monkeypatch, tmp_path, operator_repo):
@@ -666,9 +797,9 @@ def test_standalone_takes_over_rhoai_mlflow(state, monkeypatch, tmp_path, operat
 
 
 def test_insufficient_workers(monkeypatch):
-    monkeypatch.setattr(apply, "oc_get_json", lambda *a, **kw: {"items": []})
+    monkeypatch.setattr(prepare, "oc_get_json", lambda *a, **kw: {"items": []})
     with pytest.raises(RuntimeError, match="three schedulable workers"):
-        apply.select_workers(SimpleNamespace(replicas=1, workers=8), SimpleNamespace())
+        prepare.select_workers(SimpleNamespace(replicas=1, workers=8), SimpleNamespace())
 
 
 @pytest.mark.parametrize(
@@ -693,10 +824,10 @@ def test_verify_replica_spread(monkeypatch, nodes, valid):
     ctx.backend = backends.backend_for_mode("standalone", "bench")
     args = SimpleNamespace(replicas=len(nodes), mlflow_image="", upstream_image="")
     if valid:
-        assert apply.wait_for_mlflow(args, ctx).startswith("https://")
+        assert mlflow.wait_for_mlflow(args, ctx).startswith("https://")
     else:
         with pytest.raises(RuntimeError, match="Uneven MLflow placement"):
-            apply.wait_for_mlflow(args, ctx)
+            mlflow.wait_for_mlflow(args, ctx)
 
 
 @pytest.mark.parametrize("denied", [None, "mlflows", "httproutes", "clusterrolebindings"])

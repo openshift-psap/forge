@@ -43,7 +43,7 @@ def commands(monkeypatch):
     cleanup_backend = SimpleNamespace(cleanup_platform=commands.remove_platform)
     monkeypatch.setattr(prepare_phase, "backend_for_mode", lambda *args: prepare_backend)
     monkeypatch.setattr(cleanup_phase, "backend_for_mode", lambda *args: cleanup_backend)
-    monkeypatch.setattr(test_phase.apply_infra_command, "run", commands.apply)
+    monkeypatch.setattr(test_phase, "deploy_stack", commands.apply)
     monkeypatch.setattr(cleanup_phase.cleanup_test_command, "run", commands.cleanup)
     monkeypatch.setattr(test_phase, "oc_get_json", lambda *a, **kw: None)
     monkeypatch.setattr(test_phase.capture_test_logs, "run", commands.capture)
@@ -81,6 +81,10 @@ def test_per_test_lifecycle(commands, failure, monkeypatch):
         collector_batch_size=64,
         collector_batch_timeout="2s",
         collector_queue_size=500,
+        postgresql_shared_buffers="256MB",
+        postgresql_max_wal_size="2GB",
+        postgresql_max_connections=200,
+        postgresql_memory_request="4Gi",
         replay=True,
         monitoring=True,
         agents=28,
@@ -118,12 +122,8 @@ def test_per_test_lifecycle(commands, failure, monkeypatch):
             postgresql_diagnostics=True,
         )
     assert [c[0] for c in commands.mock_calls] == expected
-    assert commands.apply.call_args.kwargs["replicas"] == 3
-    assert commands.apply.call_args.kwargs["collector_replicas"] == 2
-    assert commands.apply.call_args.kwargs["collector_batch_size"] == 64
-    assert commands.apply.call_args.kwargs["collector_batch_timeout"] == "2s"
-    assert commands.apply.call_args.kwargs["collector_queue_size"] == 500
-    assert commands.apply.call_args.kwargs["mlflow_image"] == "server:1"
+    assert commands.apply.call_args.args == (cfg,)
+    assert commands.apply.call_args.kwargs == {"monitoring": True}
     commands.cleanup.assert_called_once_with(namespace="bench")
     assert commands.capture.call_args.kwargs["mode"] == "standalone"
     assert commands.capture.call_args.kwargs["namespace"] == "bench"
@@ -171,6 +171,10 @@ def test_replay_names_include_fixed_settings(monkeypatch, tmp_path, dimensions, 
         "platform.collector_batch_size": 5,
         "platform.collector_batch_timeout": "1s",
         "platform.collector_queue_size": 1000,
+        "platform.postgresql_shared_buffers": "128MB",
+        "platform.postgresql_max_wal_size": "1GB",
+        "platform.postgresql_max_connections": 100,
+        "platform.postgresql_memory_request": "2Gi",
         "test.replay": True,
     }
     project = Mock()

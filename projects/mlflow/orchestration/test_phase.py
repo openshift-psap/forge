@@ -12,7 +12,7 @@ from projects.core.dsl.utils.k8s import oc_get_json
 from projects.core.library import ci, config, env, postprocess
 from projects.core.library.matrix import activate_combination, compute_matrix
 from projects.mlflow.orchestration import cleanup_phase
-from projects.mlflow.toolbox.apply_infra import main as apply_infra_command
+from projects.mlflow.orchestration.deploy import deploy_stack
 from projects.mlflow.toolbox.backends import backend_for_mode
 from projects.mlflow.toolbox.capture_test_logs import main as capture_test_logs
 from projects.mlflow.toolbox.run_k6_workload import main as workload
@@ -106,6 +106,10 @@ def run_cells(combinations):
     cache="test.cache",
     upstream_ref="platform.upstream_ref",
     storage_class="platform.storage_class",
+    postgresql_shared_buffers="platform.postgresql_shared_buffers",
+    postgresql_max_wal_size="platform.postgresql_max_wal_size",
+    postgresql_max_connections="platform.postgresql_max_connections",
+    postgresql_memory_request="platform.postgresql_memory_request",
 )
 def run_current(_cfg):
     if not _cfg.replay:
@@ -127,6 +131,10 @@ def run_current(_cfg):
     }
     labels["source"] = source
     labels["storage_class"] = _cfg.storage_class or "default"
+    labels["postgresql_shared_buffers"] = _cfg.postgresql_shared_buffers
+    labels["postgresql_max_wal_size"] = _cfg.postgresql_max_wal_size
+    labels["postgresql_max_connections"] = _cfg.postgresql_max_connections
+    labels["postgresql_memory_request"] = _cfg.postgresql_memory_request or "none"
     name = "mlflow-replay_{mode}_agents-{agents}_replicas-{replicas}_workers-{workers}".format(
         **labels
     )
@@ -154,7 +162,7 @@ def run(cfg):
     monitoring = cfg.replay and cfg.monitoring
     start = datetime.now(UTC).isoformat()
     try:
-        _apply_infra(cfg, monitoring=monitoring)
+        _deploy_stack(cfg, monitoring=monitoring)
         if cfg.replay:
             run_replay(cfg, monitoring)
         return 0
@@ -169,27 +177,9 @@ def run(cfg):
             cleanup_phase.run(cfg.namespace)
 
 
-def _apply_infra(cfg, *, monitoring: bool) -> None:
+def _deploy_stack(cfg, *, monitoring: bool) -> None:
     """Deploy the configured MLflow server and supporting services."""
-    apply_infra_command.run(
-        namespace=cfg.namespace,
-        replicas=cfg.replicas,
-        workers=cfg.workers,
-        collector_replicas=cfg.collector_replicas,
-        collector_batch_size=cfg.collector_batch_size,
-        collector_batch_timeout=cfg.collector_batch_timeout,
-        collector_queue_size=cfg.collector_queue_size,
-        collector_image=cfg.images["collector"],
-        mlflow_image=cfg.images["mlflow"],
-        postgres_exporter_image=cfg.images["postgres_exporter"] if monitoring else "",
-        postgresql_image=cfg.images["postgresql"],
-        seaweedfs_image=cfg.images["seaweedfs"],
-        aws_cli_image=cfg.images["aws_cli"],
-        mode=cfg.mode,
-        upstream_ref=getattr(cfg, "upstream_ref", "master"),
-        upstream_image=cfg.images.get("upstream_runtime", "python:3.12-slim"),
-        storage_class=cfg.storage_class,
-    )
+    deploy_stack(cfg, monitoring=monitoring)
 
 
 def run_replay(cfg, monitoring):

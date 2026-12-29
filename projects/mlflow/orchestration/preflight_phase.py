@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from projects.core.dsl.utils.k8s import oc_get_json
 from projects.core.library import ci, config
 from projects.mlflow.orchestration import cleanup_phase
-from projects.mlflow.toolbox.apply_infra import main as apply_infra_command
+from projects.mlflow.orchestration.deploy import deploy_stack
 from projects.mlflow.toolbox.capture_test_logs import main as capture_test_logs
 from projects.mlflow.toolbox.smoke_test import main as smoke_test_command
 
@@ -48,6 +48,10 @@ def run() -> int:
     replay="test.replay",
     upstream_ref="platform.upstream_ref",
     storage_class="platform.storage_class",
+    postgresql_shared_buffers="platform.postgresql_shared_buffers",
+    postgresql_max_wal_size="platform.postgresql_max_wal_size",
+    postgresql_max_connections="platform.postgresql_max_connections",
+    postgresql_memory_request="platform.postgresql_memory_request",
 )
 def run_smoke_test(_cfg) -> int:
     """Deploy a disposable stack and run the existing trace write/read smoke test."""
@@ -58,27 +62,7 @@ def run_smoke_test(_cfg) -> int:
 
     start = datetime.now(UTC).isoformat()
     try:
-        apply_infra_command.run(
-            namespace=_cfg.namespace,
-            replicas=_cfg.replicas,
-            workers=_cfg.workers,
-            collector_replicas=_cfg.collector_replicas,
-            collector_batch_size=_cfg.collector_batch_size,
-            collector_batch_timeout=_cfg.collector_batch_timeout,
-            collector_queue_size=_cfg.collector_queue_size,
-            collector_image=_cfg.images["collector"],
-            mlflow_image=_cfg.images["mlflow"],
-            postgres_exporter_image=(
-                _cfg.images["postgres_exporter"] if _cfg.replay and _cfg.monitoring else ""
-            ),
-            postgresql_image=_cfg.images["postgresql"],
-            seaweedfs_image=_cfg.images["seaweedfs"],
-            aws_cli_image=_cfg.images["aws_cli"],
-            mode=_cfg.mode,
-            upstream_ref=_cfg.upstream_ref,
-            upstream_image=_cfg.images["upstream_runtime"],
-            storage_class=_cfg.storage_class,
-        )
+        deploy_stack(_cfg, monitoring=_cfg.replay and _cfg.monitoring)
         smoke_test_command.run(
             mode=_cfg.mode,
             namespace=_cfg.namespace,
