@@ -25,6 +25,14 @@ from projects.mlflow.toolbox.infra import (
 )
 
 IMAGES = yaml.safe_load(Path(__file__).with_name("images.yaml").read_text())
+POSTGRESQL_DEFAULTS = {
+    "shared_buffers": "128MB",
+    "max_wal_size": "1GB",
+    "max_connections": 100,
+    "memory_request": "2Gi",
+}
+_PG_SIZE_RE = re.compile(r"^\d+(?:\.\d+)?(?:kb|mb|gb|tb)$", re.IGNORECASE)
+_K8S_MEMORY_RE = re.compile(r"^\d+(?:\.\d+)?(?:Ki|Mi|Gi|Ti|K|M|G|T)?$")
 
 
 @entrypoint
@@ -47,6 +55,10 @@ def run(
     upstream_ref: str = "",
     upstream_image: str = IMAGES["upstream_runtime"],
     storage_class: str = "",
+    postgresql_shared_buffers: str = POSTGRESQL_DEFAULTS["shared_buffers"],
+    postgresql_max_wal_size: str = POSTGRESQL_DEFAULTS["max_wal_size"],
+    postgresql_max_connections: int = POSTGRESQL_DEFAULTS["max_connections"],
+    postgresql_memory_request: str = POSTGRESQL_DEFAULTS["memory_request"],
 ) -> int:
     """Deploy PostgreSQL, SeaweedFS and MLflow.
 
@@ -68,6 +80,10 @@ def run(
         upstream_ref: MLflow Git branch or full commit SHA to install for upstream mode.
         upstream_image: Python runtime image used to install and run upstream MLflow.
         storage_class: Optional Kubernetes StorageClass for the PostgreSQL and SeaweedFS PVCs.
+        postgresql_shared_buffers: PostgreSQL shared_buffers setting, e.g. 128MB.
+        postgresql_max_wal_size: PostgreSQL max_wal_size setting, e.g. 1GB.
+        postgresql_max_connections: PostgreSQL max_connections setting.
+        postgresql_memory_request: Optional Kubernetes memory request for PostgreSQL.
     """
     execute_tasks(locals())
     return 0
@@ -148,6 +164,23 @@ def validate_parameters(args, ctx):
         or not args.collector_batch_timeout.strip()
     ):
         raise ValueError("collector_batch_timeout must be a non-empty duration string")
+    for key in ("shared_buffers", "max_wal_size"):
+        name = f"postgresql_{key}"
+        value = getattr(args, name, POSTGRESQL_DEFAULTS[key])
+        if not isinstance(value, str) or not _PG_SIZE_RE.fullmatch(value):
+            raise ValueError(f"{name} must be a PostgreSQL memory size such as 128MB or 1GB")
+    max_connections = getattr(
+        args, "postgresql_max_connections", POSTGRESQL_DEFAULTS["max_connections"]
+    )
+    if type(max_connections) is not int or not 1 <= max_connections <= 262143:
+        raise ValueError("postgresql_max_connections must be an integer between 1 and 262143")
+    memory_request = getattr(
+        args, "postgresql_memory_request", POSTGRESQL_DEFAULTS["memory_request"]
+    )
+    if memory_request and (
+        not isinstance(memory_request, str) or not _K8S_MEMORY_RE.fullmatch(memory_request)
+    ):
+        raise ValueError("postgresql_memory_request must be a Kubernetes memory quantity")
     if ctx.mode == "standalone":
         check_operator_access(controller)
     if ctx.backend.operator_managed:
@@ -256,6 +289,18 @@ def apply_postgresql(args, ctx):
             "exporter": args.postgres_exporter_image,
             "storage_host": ctx.storage_host,
             "storage_class": args.storage_class,
+            "shared_buffers": getattr(
+                args, "postgresql_shared_buffers", POSTGRESQL_DEFAULTS["shared_buffers"]
+            ),
+            "max_wal_size": getattr(
+                args, "postgresql_max_wal_size", POSTGRESQL_DEFAULTS["max_wal_size"]
+            ),
+            "max_connections": getattr(
+                args, "postgresql_max_connections", POSTGRESQL_DEFAULTS["max_connections"]
+            ),
+            "memory_request": getattr(
+                args, "postgresql_memory_request", POSTGRESQL_DEFAULTS["memory_request"]
+            ),
         },
     )
     for manifest in yaml.safe_load_all(rendered):

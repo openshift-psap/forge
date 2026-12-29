@@ -9,3 +9,7 @@ collector_batch_timeout: 1s
 collector_queue_size: 1000
 upstream_ref: master
 storage_class: ""
+postgresql_shared_buffers: 128MB
+postgresql_max_wal_size: 1GB
+postgresql_max_connections: 100
+postgresql_memory_request: 2Gi

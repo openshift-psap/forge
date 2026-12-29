@@ -100,7 +100,9 @@ spec:
           resources:
             requests:
               cpu: "4"
-              memory: 2Gi
+{% if memory_request %}
+              memory: {{ memory_request | tojson }}
+{% endif %}
           envFrom:
             - secretRef: {name: postgresql}
           env:
@@ -111,6 +113,9 @@ spec:
             - name: POSTGRESQL_EXTRA_ARGS
               value: >-
                 -c shared_preload_libraries=pg_stat_statements
+                -c shared_buffers={{ shared_buffers }}
+                -c max_wal_size={{ max_wal_size }}
+                -c max_connections={{ max_connections }}
           readinessProbe:
             exec:
               command: [pg_isready, -h, 127.0.0.1, -U, mlflow, -d, mlflow]
