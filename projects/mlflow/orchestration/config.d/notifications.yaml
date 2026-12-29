@@ -5,4 +5,6 @@ slack:
   allow_chai: false
   chai_user_id: U0AKNPBBVT7
   chai_prompt: >-
-    chai bot, use the lessons learned for mlflow regression testing, see the kpis that regressed in the message started this thread and start with the analysis.
+    chai bot, use the lessons learned for mlflow regression testing, see the kpis
+    that regressed in the message that started this thread, start with the
+    analysis, and try to pinpoint what caused this regression.
