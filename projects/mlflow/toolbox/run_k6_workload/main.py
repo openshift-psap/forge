@@ -47,7 +47,7 @@ def run(
     """Run batched OTLP replay through the benchmark Collector.
 
     Args:
-        namespace: Disposable namespace provisioned by apply_infra.
+        namespace: Disposable namespace provisioned by prepare_stack.
         agents: Concurrent agent processes simulated by k6.
         k6_image: Image containing k6 and a shell.
         monitoring: Scrape the benchmark PostgreSQL and MLflow deployments.
@@ -67,7 +67,7 @@ def prepare_sessions(args, ctx):
     project = oc_get_json("namespace", name=args.namespace)
     mode = project["metadata"].get("labels", {}).get(OWNER)
     if not mode:
-        raise ValueError("Use the benchmark namespace created by apply_infra")
+        raise ValueError("Use the benchmark namespace created by prepare_stack")
     ctx.backend = backend_for_mode(mode, args.namespace)
     ctx.mode = ctx.backend.mode
     ctx.applications = ctx.backend.applications_namespace

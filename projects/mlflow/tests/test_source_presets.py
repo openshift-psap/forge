@@ -42,9 +42,7 @@ def test_nightly_matrix_uses_fixed_iops_storage_class():
 
 
 def test_postgresql_and_k6_images_are_pinned_by_digest():
-    defaults = yaml.safe_load(
-        (ORCHESTRATION.parent / "toolbox/apply_infra/images.yaml").read_text()
-    )
+    defaults = yaml.safe_load((ORCHESTRATION.parent / "toolbox/images.yaml").read_text())
     images = _yaml("config.d/images.yaml")
 
     assert "@sha256:" in defaults["postgresql"]

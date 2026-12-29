@@ -11,7 +11,7 @@ def run(*, namespace: str = "mlflow-perf-testing") -> int:
     """Delete the benchmark instance and its data.
 
     Args:
-        namespace: Dedicated namespace created by apply_infra.
+        namespace: Dedicated namespace created by prepare_stack.
     """
     execute_tasks(locals())
     return 0
