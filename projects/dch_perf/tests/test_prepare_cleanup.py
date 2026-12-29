@@ -4,15 +4,19 @@ import json
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 import yaml
 
+from projects.dch_perf import toolbox
 from projects.dch_perf.orchestration import ci, target
 from projects.dch_perf.toolbox import CRDS, DCS, OWNER
-from projects.dch_perf.toolbox.cleanup import main as cleanup
-from projects.dch_perf.toolbox.prepare import main as prepare
+from projects.dch_perf.toolbox.cleanup_platform import main as cleanup_platform
+from projects.dch_perf.toolbox.cleanup_test_resources import main as cleanup_test_resources
+from projects.dch_perf.toolbox.prepare_platform import main as prepare_platform
+from projects.dch_perf.toolbox.prepare_test import main as prepare_test
+from projects.dch_perf.toolbox.readiness import main as readiness
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -29,9 +33,11 @@ def test_target_verification_fails_closed_on_failed_oc(monkeypatch, tmp_path):
 
 def test_existing_unowned_backend_namespace_is_not_accepted(monkeypatch):
     command = Mock(return_value=SimpleNamespace(stdout=CRDS[0]))
-    monkeypatch.setattr(prepare, "oc", command)
+    monkeypatch.setattr(prepare_platform, "oc", command)
     with pytest.raises(RuntimeError, match="already installed"):
-        prepare.install_controller.original_func(SimpleNamespace(source_commit="a" * 40), None)
+        prepare_platform.install_controller.original_func(
+            SimpleNamespace(source_commit="a" * 40), None
+        )
     command.assert_called_once()
 
 
@@ -39,12 +45,14 @@ def test_existing_unowned_backend_namespace_is_not_accepted(monkeypatch):
 def test_cleanup_deletes_only_the_current_runs_dcs(monkeypatch, owner):
     ns = "dch-this"
     command = Mock(return_value=SimpleNamespace(stdout=CRDS[0]))
-    monkeypatch.setattr(cleanup, "oc", command)
+    monkeypatch.setattr(cleanup_test_resources, "oc", command)
     monkeypatch.setattr(
-        cleanup, "oc_get_json", lambda *a, **kw: {"metadata": {"labels": {OWNER: owner}}}
+        toolbox, "oc_get_json", lambda *a, **kw: {"metadata": {"labels": {OWNER: owner}}}
     )
     with nullcontext() if owner == ns else pytest.raises(RuntimeError, match="another run"):
-        cleanup.remove_service.original_func(SimpleNamespace(namespace=ns), SimpleNamespace())
+        cleanup_test_resources.remove_service.original_func(
+            SimpleNamespace(namespace=ns), SimpleNamespace()
+        )
     deletes = [c.args for c in command.call_args_list if "delete" in c.args]
     assert deletes == (
         [("-n", ns, "delete", CRDS[0], DCS, "--timeout=180s")] if owner == ns else []
@@ -53,19 +61,19 @@ def test_cleanup_deletes_only_the_current_runs_dcs(monkeypatch, owner):
 
 def test_controller_cleanup_preserves_operator_with_remaining_custom_resources(monkeypatch):
     command = Mock(return_value=SimpleNamespace(stdout="example"))
-    monkeypatch.setattr(cleanup, "oc", command)
-    monkeypatch.setattr(cleanup, "owned", lambda *a: True)
+    monkeypatch.setattr(cleanup_platform, "oc", command)
+    monkeypatch.setattr(cleanup_platform, "owned", lambda *a: True)
     with pytest.raises(RuntimeError, match="still in use"):
-        cleanup.remove_installation.original_func(
-            SimpleNamespace(namespace="dch-this"), SimpleNamespace(crds=CRDS)
+        cleanup_platform.remove_installation.original_func(
+            SimpleNamespace(namespace="dch-this"), SimpleNamespace()
         )
     assert all("delete" not in c.args for c in command.call_args_list)
 
 
 def test_database_provision_keeps_generated_password_out_of_artifacts(monkeypatch, tmp_path):
     command = Mock()
-    monkeypatch.setattr(prepare, "oc", command)
-    prepare.provision_storage.original_func(
+    monkeypatch.setattr(prepare_test, "oc", command)
+    prepare_test.provision_storage.original_func(
         SimpleNamespace(namespace="dch-this", artifact_dir=tmp_path), None
     )
     _, postgres, dch = command.call_args_list
@@ -85,7 +93,53 @@ def test_readiness_preflight_only_calls_readiness_tool(monkeypatch):
 
 def test_source_checkout_requires_a_pinned_commit():
     with pytest.raises(ValueError, match="full commit"):
-        prepare.install_controller.original_func(SimpleNamespace(source_commit="main"), None)
+        prepare_platform.install_controller.original_func(
+            SimpleNamespace(source_commit="main"), None
+        )
+
+
+def test_source_checkout_fetches_the_configured_repository(monkeypatch):
+    repo = "https://example.test/midstream/data-connect-hub.git"
+    monkeypatch.setattr(prepare_platform, "oc", Mock(return_value=SimpleNamespace(stdout="")))
+    fetch = Mock(side_effect=[None, RuntimeError("stop after fetch")])
+    monkeypatch.setattr(prepare_platform.shell, "run", fetch)
+    with pytest.raises(RuntimeError, match="stop after fetch"):
+        prepare_platform.install_controller.original_func(
+            SimpleNamespace(namespace="dch-this", source_repo=repo, source_commit="a" * 40), None
+        )
+    assert fetch.call_args.args[0][-2:] == [repo, "a" * 40]
+
+
+def test_test_cleanup_keeps_resources_outside_an_owned_namespace(monkeypatch):
+    command = Mock()
+    monkeypatch.setattr(cleanup_test_resources, "oc", command)
+    cleanup_test_resources.remove_database.original_func(
+        SimpleNamespace(namespace="dch-this"), SimpleNamespace(owns_namespace=False)
+    )
+    command.assert_not_called()
+
+
+def test_post_cleanup_removes_test_resources_before_the_platform(monkeypatch):
+    monkeypatch.setenv("FJOB_NAME", "example")
+    calls = Mock()
+    monkeypatch.setattr(ci.cleanup_test_resources, "run", calls.test_resources)
+    monkeypatch.setattr(ci.cleanup_platform, "run", calls.platform)
+    ns = ci.namespace()
+
+    ci.pre_cleanup.callback.__wrapped__()
+    assert calls.mock_calls == [call.test_resources(namespace=ns)]
+
+    calls.reset_mock()
+    ci.post_cleanup.callback.__wrapped__()
+    assert calls.mock_calls == [call.test_resources(namespace=ns), call.platform(namespace=ns)]
+
+
+@pytest.mark.parametrize(
+    "module", [prepare_platform, prepare_test, readiness, cleanup_test_resources, cleanup_platform]
+)
+def test_toolbox_replay_command_invokes_the_entrypoint(module):
+    source = Path(module.__file__).read_text()
+    assert source.rstrip().endswith('if __name__ == "__main__":\n    run.main()')
 
 
 def test_prepare_preset_uses_existing_full_pipeline() -> None:
@@ -95,6 +149,7 @@ def test_prepare_preset_uses_existing_full_pipeline() -> None:
     assert presets["prepare-cleanup"]["ci_job.pipeline"] == "forge-full"
 
     config = yaml.safe_load((ROOT / "projects/dch_perf/orchestration/config.yaml").read_text())
+    assert config["dch_perf"]["source_repo"].startswith("https://")
     mlflow = config["caliper"]["export"]["backend"]["mlflow"]
     assert mlflow["enabled"] is True
     assert mlflow["config"]["workspace"] == "aharush"

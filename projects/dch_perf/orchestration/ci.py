@@ -17,8 +17,15 @@ from projects.core.library.export import (
     caliper_export_list_vaults,
 )
 from projects.dch_perf.orchestration.target import selected_cluster
-from projects.dch_perf.toolbox import cleanup, readiness
-from projects.dch_perf.toolbox import prepare as install
+from projects.dch_perf.toolbox import (
+    DATABASE,
+    DATABASE_CA,
+    cleanup_platform,
+    cleanup_test_resources,
+    prepare_platform,
+    prepare_test,
+    readiness,
+)
 
 
 def namespace():
@@ -49,13 +56,23 @@ def main(ctx):
 @ci.safe_ci_entrypoint
 def prepare():
     ns = namespace()
-    install.run(namespace=ns, source_commit=config.project.get_config("dch_perf.source_commit"))
+    prepare_platform.run(
+        namespace=ns,
+        source_repo=config.project.get_config("dch_perf.source_repo"),
+        source_commit=config.project.get_config("dch_perf.source_commit"),
+    )
+    prepare_test_resources(ns)
+
+
+def prepare_test_resources(ns):
+    """Deploy what one test needs. The test phase will call this for each test of a matrix."""
+    prepare_test.run(namespace=ns)
     deploy_postgres.run(
         namespace=ns,
         image=config.project.get_config("dch_perf.postgres_image"),
-        pvc="postgres",
-        credential_secret_name="postgres",
-        ca_configmap="postgres-ca",
+        pvc=DATABASE,
+        credential_secret_name=DATABASE,
+        ca_configmap=DATABASE_CA,
         username="dch",
         database="dch",
     )
@@ -77,13 +94,15 @@ def test():
 @main.command()
 @ci.safe_ci_entrypoint
 def pre_cleanup():
-    cleanup.run(namespace=namespace())
+    cleanup_test_resources.run(namespace=namespace())
 
 
 @main.command()
 @ci.safe_ci_entrypoint
 def post_cleanup():
-    cleanup.run(namespace=namespace())
+    ns = namespace()
+    cleanup_test_resources.run(namespace=ns)
+    cleanup_platform.run(namespace=ns)
 
 
 main.add_command(caliper_export_entrypoint)

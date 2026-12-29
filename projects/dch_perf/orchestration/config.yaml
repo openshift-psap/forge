@@ -8,12 +8,16 @@ target:
   expected_api_server: null
 
 dch_perf:
+  source_repo: https://github.com/opendatahub-io/data-connect-hub.git
   source_commit: d7cb5545c60a0a235e82b51999c7c5d2ecf0a8c5
   postgres_image: registry.redhat.io/rhel10/postgresql-18@sha256:1e1a140e30591ec84aa0d5953e1953dd1669025994e45241f5bf435c76c3b557
 
 caliper:
   export:
     from: null
+    notifications:
+      enabled: true
+      vault: psap-forge-notifications
     verbose: true
     dry_run: false
     backend:

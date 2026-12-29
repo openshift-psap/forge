@@ -1,41 +1,23 @@
-"""Remove only DCH resources created by this job, including after partial installs."""
+"""Remove the DCH installation created by this job, including after partial installs."""
 
 from projects.core.dsl import entrypoint, execute_tasks, task
 from projects.core.dsl.utils import write_json
-from projects.core.dsl.utils.k8s import oc, oc_get_json
-from projects.dch_perf.toolbox import CRDS, DCS, OWNER
+from projects.core.dsl.utils.k8s import oc
+from projects.dch_perf.toolbox import CRDS, OWNER, owned
 
 
 @entrypoint
 def run(*, namespace: str):
+    """Remove the run namespace and the cluster-wide DCH objects labeled for this run.
+
+    Run cleanup_test_resources first. Remaining custom resources block the removal.
+
+    ./bin/run_toolbox dch_perf cleanup_platform --namespace "$NAMESPACE"
+
+    Args:
+        namespace: Run namespace that owns the installation.
+    """
     return execute_tasks(locals())
-
-
-def owned(kind, name, namespace=None):
-    resource = oc_get_json(kind, name=name, namespace=namespace, ignore_not_found=True)
-    if resource is None:
-        return False
-    if resource["metadata"].get("labels", {}).get(OWNER) != (namespace or name):
-        raise RuntimeError(f"Refusing to remove {kind}/{name} owned by another run")
-    return True
-
-
-@task
-def remove_service(args, ctx):
-    """Keep the controller running while it processes the singleton finalizer."""
-    ns = args.namespace
-    ctx.owns_namespace = owned("namespace", ns)
-    ctx.crds = oc(
-        "get",
-        "crd",
-        *CRDS,
-        "--ignore-not-found",
-        "-o",
-        "custom-columns=NAME:.metadata.name",
-        "--no-headers",
-    ).stdout.split()
-    if ctx.owns_namespace and CRDS[0] in ctx.crds and owned(CRDS[0], DCS, ns):
-        oc("-n", ns, "delete", CRDS[0], DCS, "--timeout=180s")
 
 
 @task
@@ -46,7 +28,16 @@ def remove_installation(args, ctx):
     objects = oc("get", kinds, "-l", selector, "-o", "name").stdout.split()
     owns_namespace = owned("namespace", ns)
     if objects or owns_namespace:
-        for crd in ctx.crds:
+        crds = oc(
+            "get",
+            "crd",
+            *CRDS,
+            "--ignore-not-found",
+            "-o",
+            "custom-columns=NAME:.metadata.name",
+            "--no-headers",
+        ).stdout.split()
+        for crd in crds:
             if oc("get", crd, "-A", "-o", "name").stdout.strip():
                 raise RuntimeError(f"Preserving DCH installation because {crd} is still in use")
 
@@ -71,3 +62,7 @@ def remove_installation(args, ctx):
         args.artifact_dir / "cleanup.json",
         {"namespace": ns, "namespace_removed": bool(owns_namespace), "removed": objects},
     )
+
+
+if __name__ == "__main__":
+    run.main()
