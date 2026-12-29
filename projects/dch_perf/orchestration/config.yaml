@@ -2,6 +2,11 @@ vaults:
   all: []
   all-optional: []
 
+notifications:
+  slack:
+    channel_id: C0BEBS6929L
+    always_send: true
+
 target:
   kubeconfig: null
   context: null

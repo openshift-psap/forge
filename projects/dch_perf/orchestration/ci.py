@@ -4,6 +4,7 @@
 import hashlib
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import click
 
@@ -16,6 +17,7 @@ from projects.core.library.export import (
     caliper_export_list_optional_vaults,
     caliper_export_list_vaults,
 )
+from projects.core.notifications.caliper_slack import CaliperSlackProvider
 from projects.dch_perf.orchestration.target import selected_cluster
 from projects.dch_perf.toolbox import (
     DATABASE,
@@ -47,6 +49,8 @@ def main(ctx):
         return
     vault.phase_vault_init(phase, include_framework_vaults=phase == "export-artifacts")
     if phase == "export-artifacts":
+        if config.project.get_config("notifications.slack.channel_id"):
+            ctx.ensure_object(SimpleNamespace).notification_provider = CaliperSlackProvider()
         ensure_mlflow_destination_marker()
         return
     ctx.with_resource(selected_cluster(config.project.get_config("target")))
