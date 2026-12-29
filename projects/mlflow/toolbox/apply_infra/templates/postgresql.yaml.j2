@@ -64,6 +64,15 @@ data:
 {% endif %}
 ---
 apiVersion: v1
+kind: ConfigMap
+metadata:
+  namespace: {{ namespace | tojson }}
+  name: postgresql-tuning
+data:
+  tuning.conf: |
+    max_wal_size = '{{ max_wal_size }}'
+---
+apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   namespace: {{ namespace | tojson }}
@@ -110,12 +119,10 @@ spec:
               value: pg_stat_statements
             - name: POSTGRESQL_EXTENSIONS
               value: pg_stat_statements
-            - name: POSTGRESQL_EXTRA_ARGS
-              value: >-
-                -c shared_preload_libraries=pg_stat_statements
-                -c shared_buffers={{ shared_buffers }}
-                -c max_wal_size={{ max_wal_size }}
-                -c max_connections={{ max_connections }}
+            - name: POSTGRESQL_SHARED_BUFFERS
+              value: {{ shared_buffers | tojson }}
+            - name: POSTGRESQL_MAX_CONNECTIONS
+              value: {{ max_connections | string | tojson }}
           readinessProbe:
             exec:
               command: [pg_isready, -h, 127.0.0.1, -U, mlflow, -d, mlflow]
@@ -124,6 +131,9 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/pgsql/data
+            - name: tuning
+              mountPath: /opt/app-root/src/postgresql-cfg
+              readOnly: true
 {% if exporter %}
         - name: postgres-exporter
           image: {{ exporter | tojson }}
@@ -150,6 +160,8 @@ spec:
       volumes:
         - name: data
           persistentVolumeClaim: {claimName: postgresql}
+        - name: tuning
+          configMap: {name: postgresql-tuning}
 {% if exporter %}
         - name: exporter-queries
           configMap: {name: postgresql-exporter-queries}

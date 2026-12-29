@@ -3,6 +3,7 @@
 import base64
 import json
 import re
+from decimal import Decimal
 from pathlib import Path
 from secrets import token_hex
 
@@ -33,6 +34,17 @@ POSTGRESQL_DEFAULTS = {
 }
 _PG_SIZE_RE = re.compile(r"^\d+(?:\.\d+)?(?:kb|mb|gb|tb)$", re.IGNORECASE)
 _K8S_MEMORY_RE = re.compile(r"^\d+(?:\.\d+)?(?:Ki|Mi|Gi|Ti|K|M|G|T)?$")
+_PG_SIZE_FACTORS = {
+    "kb": 1024,
+    "mb": 1024**2,
+    "gb": 1024**3,
+    "tb": 1024**4,
+}
+
+
+def _pg_size_bytes(value: str) -> int:
+    """Convert a validated PostgreSQL size to bytes for settings verification."""
+    return int(Decimal(value[:-2]) * _PG_SIZE_FACTORS[value[-2:].lower()])
 
 
 @entrypoint
@@ -382,6 +394,39 @@ def verify_io_timing(args, ctx):
     if settings != "on|on":
         return False, f"Waiting for PostgreSQL track_io_timing|track_wal_io_timing: {settings}"
     return "PostgreSQL block and WAL I/O timing are enabled"
+
+
+@retry(attempts=10, delay=2, backoff=1.0)
+@task
+def verify_tuning(args, ctx):
+    """Verify that the configured PostgreSQL memory and connection settings are active."""
+    result = oc(
+        *ctx.psql,
+        "-c",
+        "SELECT pg_size_bytes(current_setting('shared_buffers')),"
+        " pg_size_bytes(current_setting('max_wal_size')),"
+        " current_setting('max_connections')",
+    )
+    settings = result.stdout.strip()
+    expected = "|".join(
+        str(value)
+        for value in (
+            _pg_size_bytes(
+                getattr(args, "postgresql_shared_buffers", POSTGRESQL_DEFAULTS["shared_buffers"])
+            ),
+            _pg_size_bytes(
+                getattr(args, "postgresql_max_wal_size", POSTGRESQL_DEFAULTS["max_wal_size"])
+            ),
+            getattr(args, "postgresql_max_connections", POSTGRESQL_DEFAULTS["max_connections"]),
+        )
+    )
+    if settings != expected:
+        return (
+            False,
+            "Waiting for PostgreSQL shared_buffers|max_wal_size|max_connections: "
+            f"{settings} (expected {expected})",
+        )
+    return "PostgreSQL shared buffers, WAL size and connection limit are active"
 
 
 @task
