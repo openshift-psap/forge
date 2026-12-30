@@ -106,6 +106,10 @@ def run_cells(combinations):
     cache="test.cache",
     upstream_ref="platform.upstream_ref",
     storage_class="platform.storage_class",
+    postgresql_shared_buffers="platform.postgresql_shared_buffers",
+    postgresql_max_wal_size="platform.postgresql_max_wal_size",
+    postgresql_max_connections="platform.postgresql_max_connections",
+    postgresql_memory_request="platform.postgresql_memory_request",
 )
 def run_current(_cfg):
     if not _cfg.replay:
@@ -127,6 +131,10 @@ def run_current(_cfg):
     }
     labels["source"] = source
     labels["storage_class"] = _cfg.storage_class or "default"
+    labels["postgresql_shared_buffers"] = _cfg.postgresql_shared_buffers
+    labels["postgresql_max_wal_size"] = _cfg.postgresql_max_wal_size
+    labels["postgresql_max_connections"] = _cfg.postgresql_max_connections
+    labels["postgresql_memory_request"] = _cfg.postgresql_memory_request or "none"
     name = "mlflow-replay_{mode}_agents-{agents}_replicas-{replicas}_workers-{workers}".format(
         **labels
     )
@@ -189,6 +197,10 @@ def _apply_infra(cfg, *, monitoring: bool) -> None:
         upstream_ref=getattr(cfg, "upstream_ref", "master"),
         upstream_image=cfg.images.get("upstream_runtime", "python:3.12-slim"),
         storage_class=cfg.storage_class,
+        postgresql_shared_buffers=cfg.postgresql_shared_buffers,
+        postgresql_max_wal_size=cfg.postgresql_max_wal_size,
+        postgresql_max_connections=cfg.postgresql_max_connections,
+        postgresql_memory_request=cfg.postgresql_memory_request,
     )
 
 

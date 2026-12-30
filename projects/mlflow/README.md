@@ -328,6 +328,23 @@ test.matrix_benchmarking.dimensions:
   platform.collector_queue_size: [1000, 5000]
 ```
 
+PostgreSQL is tuned with:
+
+- `platform.postgresql_shared_buffers` (default `16GB`)
+- `platform.postgresql_max_wal_size` (default `16GB`)
+- `platform.postgresql_max_connections` (default `300`)
+- `platform.postgresql_memory_request` (default `24Gi`; empty disables the request)
+
+`shared_buffers` and `max_connections` are passed through the PostgreSQL
+image's native `POSTGRESQL_SHARED_BUFFERS` and `POSTGRESQL_MAX_CONNECTIONS`
+environment variables. `max_wal_size` is mounted as a `postgresql-cfg` snippet
+because the image does not support `POSTGRESQL_EXTRA_ARGS`. The memory request
+is set on the container's resource requests. Values can be overridden in
+`configOverrides` or presets. They are also recorded as test labels so runs
+with different PostgreSQL configurations are not compared as equivalent
+baselines. The deployment verifies that all three database settings are active
+before MLflow starts.
+
 Replay input is source-independent after preparation: each registered source
 returns sessions of span records with base64 OTLP resource/span payloads,
 relative start/end times, parent indexes and events. The k6 scheduler and OTLP

@@ -48,6 +48,10 @@ def run() -> int:
     replay="test.replay",
     upstream_ref="platform.upstream_ref",
     storage_class="platform.storage_class",
+    postgresql_shared_buffers="platform.postgresql_shared_buffers",
+    postgresql_max_wal_size="platform.postgresql_max_wal_size",
+    postgresql_max_connections="platform.postgresql_max_connections",
+    postgresql_memory_request="platform.postgresql_memory_request",
 )
 def run_smoke_test(_cfg) -> int:
     """Deploy a disposable stack and run the existing trace write/read smoke test."""
@@ -78,6 +82,10 @@ def run_smoke_test(_cfg) -> int:
             upstream_ref=_cfg.upstream_ref,
             upstream_image=_cfg.images["upstream_runtime"],
             storage_class=_cfg.storage_class,
+            postgresql_shared_buffers=_cfg.postgresql_shared_buffers,
+            postgresql_max_wal_size=_cfg.postgresql_max_wal_size,
+            postgresql_max_connections=_cfg.postgresql_max_connections,
+            postgresql_memory_request=_cfg.postgresql_memory_request,
         )
         smoke_test_command.run(
             mode=_cfg.mode,

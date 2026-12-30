@@ -72,6 +72,10 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
         postgresql_image="example/pg:test",
         postgres_exporter_image="example/exporter:test",
         storage_class="fast-ssd",
+        postgresql_shared_buffers="256MB",
+        postgresql_max_wal_size="2GB",
+        postgresql_max_connections=200,
+        postgresql_memory_request="4Gi",
         seaweedfs_image="example/s3:test",
         aws_cli_image="example/aws:test",
         artifact_dir=tmp_path,
@@ -167,6 +171,29 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
     assert len(secrets) == 4
     assert all(c.args == ("create", "-f", "-") for c in secrets)
     apply.apply_postgresql(args, ctx)
+    postgresql = next(
+        manifest
+        for manifest in manifests
+        if manifest["kind"] == "Deployment" and manifest["metadata"]["name"] == "postgresql"
+    )
+    pg_container = postgresql["spec"]["template"]["spec"]["containers"][0]
+    assert pg_container["resources"]["requests"]["memory"] == "4Gi"
+    pg_env = {env["name"]: env["value"] for env in pg_container["env"]}
+    assert pg_env["POSTGRESQL_LIBRARIES"] == "pg_stat_statements"
+    assert pg_env["POSTGRESQL_SHARED_BUFFERS"] == "256MB"
+    assert pg_env["POSTGRESQL_MAX_CONNECTIONS"] == "200"
+    assert "POSTGRESQL_EXTRA_ARGS" not in pg_env
+    pg_tuning = next(
+        manifest
+        for manifest in manifests
+        if manifest["kind"] == "ConfigMap" and manifest["metadata"]["name"] == "postgresql-tuning"
+    )
+    assert "max_wal_size = '2GB'" in pg_tuning["data"]["tuning.conf"]
+    assert {
+        "name": "tuning",
+        "mountPath": "/opt/app-root/src/postgresql-cfg",
+        "readOnly": True,
+    } in pg_container["volumeMounts"]
     apply.apply_seaweedfs(args, ctx)
     claims = [manifest for manifest in manifests if manifest["kind"] == "PersistentVolumeClaim"]
     assert len(claims) == 2
@@ -229,7 +256,7 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
         m for m in manifests if m["kind"] == "Deployment" and m["metadata"]["name"] == "postgresql"
     )
     assert postgresql["spec"]["template"]["spec"]["containers"][0]["resources"] == {
-        "requests": {"cpu": "4", "memory": "2Gi"},
+        "requests": {"cpu": "4", "memory": args.postgresql_memory_request},
     }
     expected_hosts = {"postgresql": "worker-a", "seaweedfs": "worker-b"}
     for manifest in manifests:
@@ -280,6 +307,63 @@ def test_deploy(mode, replicas, tmp_path, monkeypatch, operator_repo):
     assert cr["spec"].get("image", {}).get("image", "") == image
     assert ("image" in cr["spec"]) == bool(image)
     assert cr["metadata"]["labels"][infra.OWNER] == args.namespace
+
+
+@pytest.mark.parametrize(
+    "overrides, message",
+    [
+        ({"postgresql_shared_buffers": "128"}, "postgresql_shared_buffers"),
+        ({"postgresql_max_wal_size": "1 GB"}, "postgresql_max_wal_size"),
+        ({"postgresql_max_connections": 0}, "postgresql_max_connections"),
+        ({"postgresql_memory_request": "2GiB"}, "postgresql_memory_request"),
+    ],
+)
+def test_postgresql_tuning_validation(monkeypatch, overrides, message):
+    monkeypatch.setattr(
+        apply,
+        "get_mlflow_deployment",
+        lambda name: {"metadata": {"namespace": infra.APPLICATIONS["rhoai"]}},
+    )
+    args = SimpleNamespace(
+        namespace="bench",
+        mode="rhoai",
+        mlflow_image="",
+        postgresql_image="pg",
+        seaweedfs_image="s3",
+        aws_cli_image="cli",
+        collector_image="collector",
+        collector_replicas=1,
+        collector_batch_size=5,
+        collector_batch_timeout="1s",
+        collector_queue_size=1000,
+        **overrides,
+    )
+    with pytest.raises(ValueError, match=message):
+        apply.validate_parameters(args, SimpleNamespace())
+
+
+def test_postgresql_tuning_verification(monkeypatch):
+    args = SimpleNamespace(
+        postgresql_shared_buffers="16GB",
+        postgresql_max_wal_size="1GB",
+        postgresql_max_connections=300,
+    )
+    ctx = SimpleNamespace(psql=["exec", "postgresql"])
+    monkeypatch.setattr(
+        apply,
+        "oc",
+        lambda *args, **kwargs: SimpleNamespace(stdout="17179869184|1073741824|300\n"),
+    )
+    assert apply.verify_tuning(args, ctx) == (
+        "PostgreSQL shared buffers, WAL size and connection limit are active"
+    )
+
+    monkeypatch.setattr(
+        apply,
+        "oc",
+        lambda *args, **kwargs: SimpleNamespace(stdout="17179869184|1073741824|100\n"),
+    )
+    assert apply.verify_tuning(args, ctx)[0] is False
 
 
 def test_upstream_direct_deployment(tmp_path, monkeypatch):
