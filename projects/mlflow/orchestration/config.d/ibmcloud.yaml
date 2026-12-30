@@ -5,10 +5,10 @@
 # The generic machine shape, the base domain, the OpenShift payload, and the
 # openshift/release scripts revision come from the component-owned defaults
 # (projects/ibmcloud_cluster/defaults.yaml); define here only what this
-# project overrides — the MLflow upstream nightly selects Sydney.
+# project overrides — the MLflow upstream nightly selects Tokyo.
 __defaults: projects/ibmcloud_cluster/defaults.yaml
-region: au-syd
-zones: [au-syd-1]
+region: jp-tok
+zones: [jp-tok-2]
 
 # Pin the benchmark to fixed Intel profiles so nightly runs do not move
 # between Flex CPU families. Counts are inherited from the defaults.
