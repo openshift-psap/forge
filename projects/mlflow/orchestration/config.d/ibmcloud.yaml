@@ -9,7 +9,6 @@
 __defaults: projects/ibmcloud_cluster/defaults.yaml
 region: jp-tok
 zones: [jp-tok-2]
-resource_group: forge-mlflow
 
 # Pin the benchmark to fixed Intel profiles so nightly runs do not move
 # between Flex CPU families. Counts are inherited from the defaults.
