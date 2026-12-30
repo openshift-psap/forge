@@ -27,10 +27,10 @@ from projects.mlflow.toolbox.infra import (
 
 IMAGES = yaml.safe_load(Path(__file__).with_name("images.yaml").read_text())
 POSTGRESQL_DEFAULTS = {
-    "shared_buffers": "128MB",
-    "max_wal_size": "1GB",
-    "max_connections": 100,
-    "memory_request": "2Gi",
+    "shared_buffers": "16GB",
+    "max_wal_size": "16GB",
+    "max_connections": 300,
+    "memory_request": "24Gi",
 }
 _PG_SIZE_RE = re.compile(r"^\d+(?:\.\d+)?(?:kb|mb|gb|tb)$", re.IGNORECASE)
 _K8S_MEMORY_RE = re.compile(r"^\d+(?:\.\d+)?(?:Ki|Mi|Gi|Ti|K|M|G|T)?$")

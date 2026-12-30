@@ -330,10 +330,10 @@ test.matrix_benchmarking.dimensions:
 
 PostgreSQL is tuned with:
 
-- `platform.postgresql_shared_buffers` (default `128MB`)
-- `platform.postgresql_max_wal_size` (default `1GB`)
-- `platform.postgresql_max_connections` (default `100`)
-- `platform.postgresql_memory_request` (default `2Gi`; empty disables the request)
+- `platform.postgresql_shared_buffers` (default `16GB`)
+- `platform.postgresql_max_wal_size` (default `16GB`)
+- `platform.postgresql_max_connections` (default `300`)
+- `platform.postgresql_memory_request` (default `24Gi`; empty disables the request)
 
 `shared_buffers` and `max_connections` are passed through the PostgreSQL
 image's native `POSTGRESQL_SHARED_BUFFERS` and `POSTGRESQL_MAX_CONNECTIONS`
