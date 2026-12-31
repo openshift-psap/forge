@@ -63,6 +63,28 @@ gemma-nightly:
   caliper.postprocess.s3.export.enabled: true
   notifications.slack.channel_id: C0B9T6JUW74
   notifications.slack.notify_always: true
+  notifications.slack.allow_chai: true
+  notifications.slack.chai_user_id: U0AKNPBBVT7
+  notifications.slack.chai_prompt: >-
+    Investigate the llm-d EPP nightly regression reported in this Slack thread and
+    identify its likely cause. Open the current MLflow run linked in the alert and
+    read the KPI comparison in kpi_analyze.json to see which metrics regressed.
+    Find the baseline run using its epp_image_digest MLflow parameter. Search the
+    current run's workspace first, then llm-d-nightly or forge-llmd as needed.
+    If several runs share the digest, match the baseline run_uuid from the KPI
+    comparison to the Forge test metadata.
+
+    Check the model, deployment topology, EPP recipe, vLLM version, and workload
+    in both runs. Use token counts to check whether the workload changed. Read
+    commit-sha from both EPP router startup logs and compare those exact commits
+    in llm-d/llm-d-router.
+
+    Summarize the KPI changes and separate confirmed observations from possible
+    causes. Use request failures, prefix-cache hit share, EPP routing decisions,
+    and relevant logs to check whether a candidate change explains the regression.
+    Link the evidence and any relevant commits or PRs. If the evidence is
+    inconclusive or a run or commit is missing, say what you could verify and
+    suggest one follow-up check.
 
 benchmark-short:
   extends:

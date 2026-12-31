@@ -438,15 +438,13 @@ their current values. Compared KPIs show regressions and significant improvement
 or a count when there are no significant changes. A partially matched matrix
 can include both sections. Failures still trigger notifications.
 
-To ask Chai to investigate regressions, enable the Caliper Slack integration
-and provide the bot's Slack user ID and prompt:
+To ask Chai to investigate regressions, add these settings to the existing `slack` section.
 
 ```yaml
-notifications:
-  slack:
-    allow_chai: true
-    chai_user_id: U0AKNPBBVT7
-    chai_prompt: "Investigate the regression using the test definition and recent commits."
+slack:
+  allow_chai: true
+  chai_user_id: U0AKNPBBVT7
+  chai_prompt: "Investigate the regression using the test definition and recent commits."
 ```
 
 When the analyze report contains a `REGRESSION`, the provider posts the prompt

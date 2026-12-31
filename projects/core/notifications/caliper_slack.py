@@ -111,10 +111,12 @@ class CaliperSlackProvider(SlackNotificationProvider):
             or not isinstance(user_id, str)
             or not user_id.strip()
         ):
-            raise ValueError(
-                "notifications.slack.chai_prompt and notifications.slack.chai_user_id "
-                "must be set when notifications.slack.allow_chai is true"
+            logger.warning(
+                "Skipping Chai reply because notifications.slack.chai_prompt and "
+                "notifications.slack.chai_user_id must be set when "
+                "notifications.slack.allow_chai is true"
             )
+            return []
         return [f"{prompt.strip()}\n\n<@{user_id.strip()}>"]
 
 

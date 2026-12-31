@@ -565,14 +565,15 @@ def test_chai_reply_is_not_added_for_improvements_only(tmp_path, fake_config):
     assert CaliperSlackProvider().extra_thread_replies(ctx) == []
 
 
-def test_chai_reply_requires_prompt_and_user_id(tmp_path, fake_config):
+@pytest.mark.parametrize("setting", ["chai_prompt", "chai_user_id"])
+def test_chai_reply_warns_and_skips_incomplete_config(tmp_path, fake_config, caplog, setting):
     project = fake_config(tmp_path)
-    _chai_settings(project, **{"notifications.slack.chai_prompt": ""})
+    _chai_settings(project, **{f"notifications.slack.{setting}": ""})
     _write_report(tmp_path, _regression_report())
     ctx = NotificationContext({}, FINISH_REASON_COMPLETED, "mlflow", artifact_dir=tmp_path)
 
-    with pytest.raises(ValueError, match="chai_prompt"):
-        CaliperSlackProvider().extra_thread_replies(ctx)
+    assert CaliperSlackProvider().extra_thread_replies(ctx) == []
+    assert "Skipping Chai reply" in caplog.text
 
 
 def test_chai_reply_is_disabled_by_default(tmp_path, fake_config):
