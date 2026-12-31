@@ -30,7 +30,7 @@ def wait_for_active(log_path: Path, stop: Path) -> int:
                 continue
             progress = json.loads(line)["record"]["extra"]
             if progress.get("progress_status") == "active":
-                return progress["benchmark_index"]
+                return int(progress["benchmark_index"])
     raise RuntimeError("GuideLLM finished before reporting active measurement")
 
 
@@ -74,8 +74,11 @@ def main(url: str, seconds: int) -> None:
     stop = results / "stop-epp-profile"
     status = {"endpoint": url, "duration_seconds": seconds}
     try:
-        status["benchmark_index"] = wait_for_active(results / "guidellm-progress.jsonl", stop)
-        status.update(capture_profile(url, seconds, output / "epp-cpu.pprof", stop))
+        benchmark_index = wait_for_active(results / "guidellm-progress.jsonl", stop)
+        status["benchmark_index"] = benchmark_index
+        profile = output / f"epp-cpu-{benchmark_index}.pprof"
+        status.update(capture_profile(url, seconds, profile, stop))
+        status["profile_file"] = profile.name
     except (OSError, ValueError, RuntimeError, http.client.HTTPException) as error:
         status["error"] = str(error)
         print(f"EPP CPU profiling failed: {error}", flush=True)

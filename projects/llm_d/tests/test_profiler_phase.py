@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+import json
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import yaml
+from botocore.exceptions import ClientError
 
 from projects.core.library import config as core_config
 from projects.core.library import env
+from projects.guidellm.toolbox.run_guidellm_benchmark.main import check_guidellm_benchmark_result
 from projects.llm_d.orchestration import profiler_phase
 
 PROJECT_ORCHESTRATION_DIR = Path(__file__).resolve().parents[1] / "orchestration"
@@ -18,6 +23,7 @@ PROJECT_ORCHESTRATION_DIR = Path(__file__).resolve().parents[1] / "orchestration
 @pytest.fixture(autouse=True)
 def _reset_project_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("ARTIFACT_DIR", str(tmp_path / "artifacts"))
+    monkeypatch.setattr(env, "BASE_ARTIFACT_DIR", None)
     env.init()
     core_config.project = None
     # Module state: the workload-completed flag must not leak between tests.
@@ -201,7 +207,7 @@ def _fake_phase_steps(
     monkeypatch: pytest.MonkeyPatch, trace_name: str, tmp_path: Path
 ) -> dict[str, object]:
     """Stub out every phase step; the upload metadata is written for real."""
-    trace = tmp_path / trace_name
+    trace = tmp_path / "artifacts" / trace_name
     trace.touch()
 
     monkeypatch.setattr(profiler_phase, "verify_profiler_prereqs", lambda **_k: None)
@@ -296,6 +302,15 @@ def test_profilers_run_in_order_when_enabled(
     def fake_benchmark(**kwargs):
         runs.append(kwargs)
         events.append("EPP" if "epp_cpu_profile" in kwargs else "PyTorch")
+        if "epp_cpu_profile" in kwargs:
+            with env.NextArtifactDir("run_guidellm_benchmark"):
+                (env.ARTIFACT_DIR / profiler_phase.WORKLOAD_COMPLETED_MARKER).touch()
+                profile_dir = env.ARTIFACT_DIR / "epp-profile"
+                profile_dir.mkdir()
+                name = "sample-23.pprof"
+                (profile_dir / name).touch()
+                (profile_dir / "other.pprof").touch()
+                (profile_dir / "capture.json").write_text(json.dumps({"profile_file": name}))
 
     monkeypatch.setattr(profiler_phase, "epp_cpu_profile_target", fake_target)
     monkeypatch.setattr(profiler_phase, "run_guidellm_benchmark", fake_benchmark)
@@ -318,9 +333,24 @@ def test_profilers_run_in_order_when_enabled(
     assert events == expected_events
     assert checked_namespaces == (["test-ns"] if pytorch_enabled else [])
     assert all(run["skip_from_postprocessing"] for run in runs)
-    assert (tmp_path / profiler_phase.UPLOAD_METADATA_FILENAME).exists() == pytorch_enabled
+    run_dir = tmp_path / "artifacts"
+    (metadata_path,) = run_dir.rglob(profiler_phase.UPLOAD_METADATA_FILENAME)
+    assert metadata_path.parent == run_dir
+    metadata = _read_upload_metadata(run_dir)
+    artifacts = metadata["profiles"]
+    assert [artifact["label"] for artifact in artifacts] == ["isl1000_osl1000"] * len(runs)
+    assert [artifact["path"] for artifact in artifacts if artifact["kind"] == "pytorch"] == (
+        ["trace_rank0_runisl1000_osl1000.json"] if pytorch_enabled else []
+    )
+    epp_artifacts = [artifact for artifact in artifacts if artifact["kind"] == "epp"]
     if "EPP" in expected_events:
         assert runs[-1]["epp_cpu_profile"] == target
+        (artifact,) = epp_artifacts
+        profile = run_dir / artifact["path"]
+        assert profile.name == "sample-23.pprof"
+        assert profile.is_file()
+    else:
+        assert not epp_artifacts
     if len(runs) == 2:
         assert runs[0]["guidellm_args"] == runs[1]["guidellm_args"]
 
@@ -331,15 +361,16 @@ def test_metadata_receives_the_derived_gate_label(
     """The upload metadata must carry the gate labels actually used,
     including the benchconf-derived label when profiler.labels is empty."""
     _init_project_config()
+    core_config.project.set_config("profiler.enabled", True)
 
     _fake_phase_steps(monkeypatch, "trace_rank0_runisl1000_osl1000.json", tmp_path)
 
-    profiler_phase._run_profiler_phase(
+    profiler_phase.run_profiler_phase(
         endpoint_url="http://endpoint", llmisvc_name="llm-d-test", namespace="test-ns"
     )
 
-    metadata = _read_upload_metadata(tmp_path)
-    assert metadata["profile_labels"] == ["isl1000_osl1000"]
+    metadata = _read_upload_metadata(tmp_path / "artifacts")
+    assert [profile["label"] for profile in metadata["profiles"]] == ["isl1000_osl1000"]
     assert metadata["model_name"] == "openai/gpt-oss-120b"
     assert metadata["tp_size"] == 1
 
@@ -348,16 +379,67 @@ def test_metadata_receives_explicit_labels_when_configured(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_project_config()
+    core_config.project.set_config("profiler.enabled", True)
     core_config.project.set_config("profiler.labels", ["isl512_osl512"])
 
     _fake_phase_steps(monkeypatch, "trace_rank0_runisl512_osl512.json", tmp_path)
 
-    profiler_phase._run_profiler_phase(
+    profiler_phase.run_profiler_phase(
         endpoint_url="http://endpoint", llmisvc_name="llm-d-test", namespace="test-ns"
     )
 
-    metadata = _read_upload_metadata(tmp_path)
-    assert metadata["profile_labels"] == ["isl512_osl512"]
+    metadata = _read_upload_metadata(tmp_path / "artifacts")
+    assert [profile["label"] for profile in metadata["profiles"]] == ["isl512_osl512"]
+
+
+def test_failed_epp_capture_keeps_pytorch_upload_metadata(monkeypatch, tmp_path: Path) -> None:
+    _init_project_config()
+    core_config.project.set_config("profiler.enabled", True)
+    core_config.project.set_config("profiler.epp_enabled", True)
+    trace_name = "trace_rank0_runisl1000_osl1000.json"
+    _fake_phase_steps(monkeypatch, trace_name, tmp_path)
+    monkeypatch.setattr(
+        profiler_phase, "_run_epp_profiler", Mock(side_effect=RuntimeError("failed"))
+    )
+
+    profiler_phase.run_profiler_phase(
+        endpoint_url="http://endpoint", llmisvc_name="llm-d", namespace="ns"
+    )
+
+    metadata = _read_upload_metadata(tmp_path / "artifacts")
+    assert metadata["profiles"] == [
+        {"path": trace_name, "kind": "pytorch", "label": "isl1000_osl1000"}
+    ]
+
+
+@pytest.mark.parametrize("exit_code", [0, 1], ids=["profile-copy-failed", "guidellm-failed"])
+def test_failed_epp_run_marks_only_successful_traffic_completed(
+    monkeypatch, tmp_path: Path, caplog, exit_code: int
+) -> None:
+    _init_project_config()
+    core_config.project.set_config("profiler.enabled", False)
+    core_config.project.set_config("profiler.epp_enabled", True)
+    _fake_phase_steps(monkeypatch, "trace_rank0_runisl1000_osl1000.json", tmp_path)
+    target = {"url": "https://epp.test.svc:9090/debug/pprof/profile", "seconds": 30}
+    monkeypatch.setattr(profiler_phase, "epp_cpu_profile_target", lambda **_: nullcontext(target))
+
+    def failed_benchmark(**kwargs):
+        with env.NextArtifactDir("run_guidellm_benchmark"):
+            args = SimpleNamespace(use_pvc=False, artifact_dir=env.ARTIFACT_DIR, **kwargs)
+            ctx = SimpleNamespace(
+                main_container_exit_codes={"pod": exit_code}, benchmark_name="epp"
+            )
+            check_guidellm_benchmark_result(args, ctx)
+            raise RuntimeError("EPP profile copy failed")
+
+    monkeypatch.setattr(profiler_phase, "run_guidellm_benchmark", failed_benchmark)
+    profiler_phase.run_profiler_phase(
+        endpoint_url="http://endpoint", llmisvc_name="llm-d", namespace="ns"
+    )
+
+    assert profiler_phase.workload_completed() is (exit_code == 0)
+    expected_error = "EPP profile copy failed" if exit_code == 0 else "failed: pod (exit 1)"
+    assert expected_error in caplog.text
 
 
 def test_profiler_run_is_excluded_from_postprocessing(
@@ -395,10 +477,9 @@ def test_phase_does_not_upload_traces(monkeypatch: pytest.MonkeyPatch, tmp_path:
     """The test phase captures, it does not export: no S3 call from the phase,
     and the captured traces stay in the artifacts for the post-test export."""
     _init_project_config()
+    core_config.project.set_config("profiler.enabled", True)
 
-    def unexpected_upload(*_args, **_kwargs):
-        raise AssertionError("the profiler phase must not upload traces to S3")
-
+    unexpected_upload = Mock()
     monkeypatch.setattr(
         "projects.kserve.library.profiler_upload.upload_profiler_traces_to_s3",
         unexpected_upload,
@@ -407,11 +488,12 @@ def test_phase_does_not_upload_traces(monkeypatch: pytest.MonkeyPatch, tmp_path:
     trace_name = "trace_rank0_runisl1000_osl1000.json"
     _fake_phase_steps(monkeypatch, trace_name, tmp_path)
 
-    profiler_phase._run_profiler_phase(
+    profiler_phase.run_profiler_phase(
         endpoint_url="http://endpoint", llmisvc_name="llm-d-test", namespace="test-ns"
     )
 
-    assert (tmp_path / trace_name).is_file()
+    assert (tmp_path / "artifacts" / trace_name).is_file()
+    unexpected_upload.assert_not_called()
 
 
 def test_build_profiler_args_without_benchconf_uses_benchmark_args(
@@ -521,10 +603,14 @@ def test_upload_captured_traces_uploads_and_cleans_up(
 
     uploaded: dict[str, object] = {}
 
-    def fake_upload(trace_files, **kwargs):
+    def fake_upload(profiles, **kwargs):
         uploaded.update(kwargs)
-        uploaded["_traces"] = list(trace_files)
-        return {"status": "success", "uploaded": len(list(trace_files))}
+        uploaded["profiles"] = profiles
+        return {
+            "status": "success",
+            "uploaded": len(profiles),
+            "uploaded_files": [profile.path for profile in profiles],
+        }
 
     monkeypatch.setattr(
         "projects.kserve.library.profiler_upload.upload_profiler_traces_to_s3", fake_upload
@@ -534,10 +620,10 @@ def test_upload_captured_traces_uploads_and_cleans_up(
 
     # The export uses the metadata captured by the test phase...
     assert uploaded["model_name"] == "openai/gpt-oss-120b"
-    assert uploaded["profile_labels"] == ["isl1000_osl1000"]
     assert uploaded["version"] == "vLLM-0.24.0"
     assert uploaded["s3_prefix"] == "pytorch-profiles/llm-d"
-    assert [path.name for path in uploaded["_traces"]] == ["trace_rank0_runisl1000_osl1000.json"]
+    (profile,) = uploaded["profiles"]
+    assert (profile.path, profile.kind, profile.label) == (trace, "pytorch", "isl1000_osl1000")
     # ...and removes the local traces after the verified upload.
     assert not trace.exists()
     # The metadata stays for auditing.
@@ -558,7 +644,7 @@ def test_upload_captured_traces_failure_notifies_and_keeps_traces(
         "projects.kserve.library.profiler_upload.upload_profiler_traces_to_s3", failing_upload
     )
 
-    with pytest.raises(RuntimeError, match="1 capture"):
+    with pytest.raises(RuntimeError, match="1 benchmark run"):
         profiler_phase.upload_captured_traces(tmp_path)
 
     # The captured data survives the failed export.
@@ -566,6 +652,68 @@ def test_upload_captured_traces_failure_notifies_and_keeps_traces(
 
     notifications_dir = env.BASE_ARTIFACT_DIR / "000__ci_metadata" / "notifications"
     assert (notifications_dir / "000__profiler-trace-upload-failed.txt").is_file()
+
+
+@pytest.mark.parametrize(
+    "failed_kind",
+    [None, "PyTorch trace", "EPP CPU profile"],
+    ids=["success", "pytorch-fails", "epp-fails"],
+)
+def test_upload_profiles_with_one_s3_client(monkeypatch, tmp_path, caplog, failed_kind):
+    _init_project_config()
+    run_dir = _write_capture(tmp_path)
+    trace = run_dir / "trace_rank0_runisl1000_osl1000.json"
+    epp = run_dir / "sample-23.pprof"
+    epp.touch()
+    metadata_path = run_dir / profiler_phase.UPLOAD_METADATA_FILENAME
+    metadata = _read_upload_metadata(run_dir)
+    label = metadata.pop("profile_labels")[0]
+    metadata["profiles"] = [
+        {"path": epp.name, "kind": "epp", "label": label},
+        {"path": trace.name, "kind": "pytorch", "label": label},
+    ]
+    metadata_path.write_text(yaml.safe_dump(metadata))
+
+    prefix = "pytorch-profiles/llm-d/H100/openai--gpt-oss-120b/tp1/vLLM-0.24.0/isl1000_osl1000"
+    keys = {
+        "EPP CPU profile": f"{prefix}/epp/{epp.name}",
+        "PyTorch trace": f"{prefix}/{trace.name}",
+    }
+    s3 = Mock()
+    s3.head_object.side_effect = ClientError(
+        {"ResponseMetadata": {"HTTPStatusCode": 404}}, "HeadObject"
+    )
+    client = Mock(return_value=s3)
+    monkeypatch.setattr("projects.caliper.cli.s3_export.get_aws_credentials", lambda *_: "/creds")
+    monkeypatch.setattr("projects.caliper.cli.s3_export.create_s3_client", client)
+    caplog.set_level("INFO")
+
+    if failed_kind:
+
+        def upload_file(_path, _bucket, key, **_kwargs):
+            if key == keys[failed_kind]:
+                raise OSError("upload unavailable")
+
+        s3.upload_file.side_effect = upload_file
+        with pytest.raises(RuntimeError, match=f"{failed_kind} upload failed"):
+            profiler_phase.upload_captured_traces(tmp_path)
+        assert f"{failed_kind} upload failed" in caplog.text
+    else:
+        profiler_phase.upload_captured_traces(tmp_path)
+
+    client.assert_called_once_with("/creds")
+    assert sorted(call.args[2] for call in s3.upload_file.call_args_list) == sorted(keys.values())
+    for kind in keys:
+        if kind != failed_kind:
+            assert f"Uploaded {kind} to s3://" in caplog.text
+
+    s3.upload_file.reset_mock(side_effect=True)
+    profiler_phase.upload_captured_traces(tmp_path)
+    assert [call.args[2] for call in s3.upload_file.call_args_list] == (
+        [keys[failed_kind]] if failed_kind else []
+    )
+    assert epp.is_file()
+    assert all(profile["uploaded"] for profile in _read_upload_metadata(run_dir)["profiles"])
 
 
 def test_upload_captured_traces_skips_metadata_without_traces(tmp_path: Path) -> None:

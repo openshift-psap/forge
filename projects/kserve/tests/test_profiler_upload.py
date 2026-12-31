@@ -8,6 +8,7 @@ from botocore.exceptions import ClientError
 
 from projects.kserve.library.profiler_upload import (
     _match_profile_label,
+    pytorch_profiler_artifacts,
     upload_profiler_traces_to_s3,
 )
 
@@ -56,12 +57,11 @@ def _upload_with_fake_s3(
     )
 
     return upload_profiler_traces_to_s3(
-        [trace],
+        pytorch_profiler_artifacts([trace], labels),
         model_name="openai/gpt-oss-120b",
         accelerator="H100",
         tp_size=1,
         version="vLLM-0.24.0",
-        profile_labels=labels,
         s3_bucket="bucket",
         s3_prefix="pytorch-profiles/llm-d",
         vault_name="vault",

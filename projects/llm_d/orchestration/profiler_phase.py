@@ -8,7 +8,7 @@ transfer the rank-0 traces out of the pod into the test artifacts.
 EPP CPU profiling has its own flag and GuideLLM job. When both profilers
 are enabled, the EPP job runs after the PyTorch profiling workload.
 
-The test phase only captures data: the S3 export of the captured traces
+The test phase only captures data: the S3 export of the profiling files
 runs from the CI entrypoint after the tests (upload_captured_traces), like
 the other post-test exports. Mirrors the rhaiis profiler phase, on top of
 the shared kserve profiler toolbox. Failures are non-fatal: a notification
@@ -24,9 +24,15 @@ from typing import Any
 import yaml
 
 from projects.core.dsl.utils import slugify_identifier
-from projects.core.library import config
+from projects.core.library import config, env
 from projects.guidellm.toolbox.run_guidellm_benchmark import build_guidellm_args
+from projects.guidellm.toolbox.run_guidellm_benchmark.main import (
+    EPP_CPU_PROFILE_RECORD,
+    WORKLOAD_COMPLETED_MARKER,
+    read_epp_cpu_profile_path,
+)
 from projects.guidellm.toolbox.run_guidellm_benchmark.main import run as run_guidellm_benchmark
+from projects.kserve.library.profiler_upload import ProfilerArtifact, pytorch_profiler_artifacts
 from projects.kserve.toolbox.copy_profiler_traces.main import run as copy_profiler_traces
 from projects.kserve.toolbox.enable_profiler_gate.main import run as enable_profiler_gate
 from projects.kserve.toolbox.epp_cpu_profile import epp_cpu_profile_target
@@ -197,15 +203,25 @@ def run_profiler_phase(*, endpoint_url: str, llmisvc_name: str, namespace: str) 
 
     from projects.core.library.ci import add_notification_file
 
+    profiles = []
     try:
-        if pytorch_enabled:
-            _run_profiler_phase(
-                endpoint_url=endpoint_url, llmisvc_name=llmisvc_name, namespace=namespace
-            )
-        if epp_enabled:
-            _run_epp_profiler(
-                endpoint_url=endpoint_url, llmisvc_name=llmisvc_name, namespace=namespace
-            )
+        try:
+            if pytorch_enabled:
+                profiles.extend(
+                    _run_profiler_phase(
+                        endpoint_url=endpoint_url, llmisvc_name=llmisvc_name, namespace=namespace
+                    )
+                )
+            if epp_enabled:
+                profiles.extend(
+                    _run_epp_profiler(
+                        endpoint_url=endpoint_url, llmisvc_name=llmisvc_name, namespace=namespace
+                    )
+                )
+        finally:
+            # A failed EPP capture must not lose already collected PyTorch traces.
+            if profiles:
+                _write_upload_metadata(profiles)
     except Exception:
         logger.exception("Profiler phase failed")
         add_notification_file(
@@ -215,7 +231,9 @@ def run_profiler_phase(*, endpoint_url: str, llmisvc_name: str, namespace: str) 
         )
 
 
-def _run_profiler_phase(*, endpoint_url: str, llmisvc_name: str, namespace: str) -> None:
+def _run_profiler_phase(
+    *, endpoint_url: str, llmisvc_name: str, namespace: str
+) -> list[ProfilerArtifact]:
     global _profiler_workload_completed
     profiler_cfg = config.project.get_config("profiler", print=False)
     benchmark_cfg = runtime_config.get_benchmark_config() or {}
@@ -237,8 +255,6 @@ def _run_profiler_phase(*, endpoint_url: str, llmisvc_name: str, namespace: str)
 
     guidellm_args = build_profiler_args(benchmark_cfg, benchconf_spec)
     pod_selector = _pod_selector(llmisvc_name)
-
-    from projects.core.library import env
 
     with env.NextArtifactDir(f"profiler_{benchmark_key}"):
         for label_index, gate_value in enumerate(labels):
@@ -282,14 +298,16 @@ def _run_profiler_phase(*, endpoint_url: str, llmisvc_name: str, namespace: str)
             container=SERVING_CONTAINER,
             transfer_timeout_seconds=profiler_cfg.get("transfer_timeout_seconds", 300),
         )
-        trace_files = [Path(path) for path in copy_result.copied_traces]
+        profiles = pytorch_profiler_artifacts(copy_result.copied_traces, labels)
 
-    _write_upload_metadata(profiler_cfg, trace_files, profile_labels=labels)
+    if not profiles:
+        raise RuntimeError("No rank-0 PyTorch traces captured to upload")
+    return profiles
 
 
-def _run_epp_profiler(*, endpoint_url: str, llmisvc_name: str, namespace: str) -> None:
-    from projects.core.library import env
-
+def _run_epp_profiler(
+    *, endpoint_url: str, llmisvc_name: str, namespace: str
+) -> list[ProfilerArtifact]:
     global _profiler_workload_completed
     profiler_cfg = config.project.get_config("profiler", print=False)
     with epp_cpu_profile_target(
@@ -299,129 +317,155 @@ def _run_epp_profiler(*, endpoint_url: str, llmisvc_name: str, namespace: str) -
     ) as target:
         if target is None:
             logger.info("Skipping EPP CPU profiling: no EPP service found for %s", llmisvc_name)
-            return
+            return []
         benchmark_cfg = runtime_config.get_benchmark_config() or {}
         benchmark_key = runtime_config.get_benchmark_keys()[0]
-        guidellm_args = build_profiler_args(benchmark_cfg, _benchconf_spec(benchmark_cfg))
+        benchconf_spec = _benchconf_spec(benchmark_cfg)
+        guidellm_args = build_profiler_args(benchmark_cfg, benchconf_spec)
         with env.NextArtifactDir(f"epp_profiler_{benchmark_key}"):
-            run_guidellm_benchmark(
-                endpoint_url=endpoint_url,
-                name=slugify_identifier(f"guidellm-epp-profiler-{llmisvc_name}"),
-                namespace=namespace,
-                image=benchmark_cfg.get("image"),
-                timeout=profiler_cfg["max_seconds"] * 10,
-                guidellm_args=guidellm_args,
-                skip_from_postprocessing=True,
-                epp_cpu_profile=target,
-            )
-        _profiler_workload_completed = True
+            try:
+                run_guidellm_benchmark(
+                    endpoint_url=endpoint_url,
+                    name=slugify_identifier(f"guidellm-epp-profiler-{llmisvc_name}"),
+                    namespace=namespace,
+                    image=benchmark_cfg.get("image"),
+                    timeout=profiler_cfg["max_seconds"] * 10,
+                    guidellm_args=guidellm_args,
+                    skip_from_postprocessing=True,
+                    epp_cpu_profile=target,
+                )
+            finally:
+                if any(env.ARTIFACT_DIR.glob(f"*/{WORKLOAD_COMPLETED_MARKER}")):
+                    _profiler_workload_completed = True
+            records = list(env.ARTIFACT_DIR.glob(f"*/{EPP_CPU_PROFILE_RECORD}"))
+            if len(records) != 1:
+                raise RuntimeError(f"Expected one EPP CPU capture record, found {len(records)}")
+            profile_path = read_epp_cpu_profile_path(records[0])
+
+    label = benchmark_key
+    if profiler_cfg["labels"]:
+        label = profiler_cfg["labels"][0]
+    elif benchconf_spec is not None:
+        try:
+            label = derive_gate_label(benchconf_spec)
+        except ValueError:
+            logger.info("Using benchmark key %s as the EPP CPU profile label", benchmark_key)
+    return [ProfilerArtifact(profile_path, "epp", label)]
 
 
-# Written next to the captured traces by the test phase; the post-test
-# export (upload_captured_traces) reads it back.
+# One record per benchmark run, read back by the post-test exporter.
 UPLOAD_METADATA_FILENAME = "profiler_upload.yaml"
 
 
-def _write_upload_metadata(
-    profiler_cfg: dict[str, Any],
-    trace_files: list[Path],
-    *,
-    profile_labels: list[str],
-) -> None:
-    """Persist what the post-test export needs to upload the captured traces.
+def _profile_records(run_dir: Path, profiles: list[ProfilerArtifact]) -> list[dict[str, Any]]:
+    return [
+        {
+            "path": profile.path.relative_to(run_dir).as_posix(),
+            "kind": profile.kind,
+            "label": profile.label,
+        }
+        for profile in profiles
+    ]
 
-    The test phase captures data into the artifacts; the S3 export runs from
-    the CI entrypoint after the tests, so its parameters (model, labels, S3
-    destination, ...) must survive next to the traces — per run_spec, which
-    the post-test config no longer resolves.
-    """
-    if not trace_files:
-        raise RuntimeError("No rank-0 profiler traces captured to upload")
 
+def _write_upload_metadata(profiles: list[ProfilerArtifact]) -> None:
+    """Save the captures and their S3 settings while the run spec is active."""
+    profiler_cfg = config.project.get_config("profiler", print=False)
+    run_dir = env.ARTIFACT_DIR
     deployment_profile = runtime_config.get_deployment_profile()
     metadata = {
         "model_name": get_model_name(),
         "accelerator": profiler_cfg.get("accelerator") or "unknown",
         "tp_size": int(deployment_profile.get("tensor_parallelism", 1)),
-        "version": profiler_cfg.get("version", ""),
-        "profile_labels": profile_labels,
+        "version": profiler_cfg["version"] or "unversioned",
+        "profiles": _profile_records(run_dir, profiles),
         "s3_bucket": profiler_cfg.get("s3_bucket", ""),
         "s3_prefix": profiler_cfg.get("s3_prefix", ""),
         "vault": profiler_cfg.get("vault", ""),
         "credentials_file": profiler_cfg.get("credentials_file", "aws.credentials"),
     }
-    metadata_path = trace_files[0].parent / UPLOAD_METADATA_FILENAME
+    metadata_path = run_dir / UPLOAD_METADATA_FILENAME
     metadata_path.write_text(yaml.safe_dump(metadata, sort_keys=False))
     logger.info("Wrote profiler upload metadata: %s", metadata_path)
 
 
 def upload_captured_traces(base_artifact_dir: Path) -> None:
-    """Upload the profiler traces captured by the test phase to S3.
-
-    Runs from the CI entrypoint after the tests: the test phase captures the
-    traces and their upload metadata into the artifacts, and the export
-    happens here with the other post-test exports (like the dashboard CSV
-    sync). Local traces are removed after a verified upload. No-op when no
-    traces were captured.
-    """
+    """Upload each benchmark run's PyTorch traces and EPP CPU profile together."""
     metadata_files = sorted(base_artifact_dir.rglob(UPLOAD_METADATA_FILENAME))
     if not metadata_files:
         return
 
     from projects.core.library.ci import add_notification_file
-    from projects.kserve.library.profiler_upload import (
-        select_rank0_profiler_traces,
-        upload_profiler_traces_to_s3,
-    )
+    from projects.kserve.library.profiler_upload import upload_profiler_traces_to_s3
 
     dry_run = config.project.get_config("caliper.export.dry_run", False)
     failures = []
 
     for metadata_path in metadata_files:
-        metadata = yaml.safe_load(metadata_path.read_text(encoding="utf-8"))
-        trace_files = select_rank0_profiler_traces(metadata_path.parent.iterdir())
-        if not trace_files:
-            logger.warning("No rank-0 traces left next to %s, skipping", metadata_path)
-            continue
-
-        logger.info("Uploading %d rank-0 profiler trace files", len(trace_files))
         try:
+            metadata = yaml.safe_load(metadata_path.read_text(encoding="utf-8"))
+            run_dir = metadata_path.parent
+            # Earlier PyTorch-only records were written next to the traces.
+            if "profiles" not in metadata:
+                traces = pytorch_profiler_artifacts(run_dir.iterdir(), metadata["profile_labels"])
+                metadata["profiles"] = _profile_records(run_dir, traces)
+            pending = {
+                _capture_path(run_dir, record["path"]): record
+                for record in metadata["profiles"]
+                if not record.get("uploaded")
+            }
+            if not pending:
+                continue
+
             result = upload_profiler_traces_to_s3(
-                trace_files,
+                [
+                    ProfilerArtifact(path, record["kind"], record["label"])
+                    for path, record in pending.items()
+                ],
                 model_name=metadata["model_name"],
                 accelerator=metadata["accelerator"],
                 tp_size=int(metadata["tp_size"]),
                 version=metadata["version"],
-                profile_labels=metadata["profile_labels"],
                 s3_bucket=metadata["s3_bucket"],
                 s3_prefix=metadata["s3_prefix"],
                 vault_name=metadata["vault"],
                 credentials_file=metadata["credentials_file"],
                 dry_run=dry_run,
             )
-            logger.info("Profiler trace upload result: %s", result)
+            if result.get("dry_run"):
+                continue
+
+            uploaded_files = result.get("uploaded_files", [])
+            if uploaded_files:
+                for path in uploaded_files:
+                    pending[path]["uploaded"] = True
+                temporary = metadata_path.with_suffix(".tmp")
+                temporary.write_text(yaml.safe_dump(metadata, sort_keys=False))
+                temporary.replace(metadata_path)
+                for path in uploaded_files:
+                    if pending[path]["kind"] == "pytorch":
+                        path.unlink()
             if result.get("status") != "success":
-                raise RuntimeError("Profiler trace upload did not complete successfully")
-            if not result.get("dry_run") and result.get("uploaded") != len(trace_files):
-                raise RuntimeError(
-                    f"Profiler trace upload incomplete: {result.get('uploaded', 0)} "
-                    f"of {len(trace_files)} files uploaded"
+                failures.append(
+                    result.get("error", f"Profiler upload did not complete for {metadata_path}")
                 )
-            if not result.get("dry_run"):
-                for trace_file in trace_files:
-                    trace_file.unlink()
-                logger.info("Removed local profiler traces after verified S3 upload")
-        except Exception:
-            logger.exception("Profiler trace upload failed for %s", metadata_path)
-            failures.append(metadata_path)
+        except Exception as exc:
+            logger.exception("Profiler export failed for %s", metadata_path)
+            failures.append(str(exc))
 
     if failures:
         add_notification_file(
             "profiler-trace-upload-failed",
-            "Uploading the captured profiler traces to S3 failed; the traces "
-            "remain in the test artifacts. See the CI log.",
+            "Profiler files that could not be uploaded remain in the test artifacts.\n"
+            + "\n".join(failures),
         )
         raise RuntimeError(
-            f"Profiler trace upload failed for {len(failures)} capture(s): "
-            + ", ".join(str(path) for path in failures)
+            f"Profiler upload failed for {len(failures)} benchmark run(s): " + "; ".join(failures)
         )
+
+
+def _capture_path(run_dir: Path, name: str) -> Path:
+    path = run_dir / name
+    if not path.resolve().is_relative_to(run_dir.resolve()):
+        raise ValueError(f"Profiler file is outside its benchmark artifact directory: {name}")
+    return path

@@ -52,6 +52,7 @@ JOB_COMPLETION_GRACE_SECONDS = 60
 # leaving nothing to capture.
 JOB_DEADLINE_MARGIN_SECONDS = 300
 DEFAULT_GUIDELLM_IMAGE = "ghcr.io/vllm-project/guidellm:0.9.0"
+WORKLOAD_COMPLETED_MARKER = "workload_completed"
 
 
 def job_active_deadline_seconds(timeout: int) -> int:
@@ -756,6 +757,9 @@ def _check_main_container_outcome(args, ctx):
     failed_pods = {pod: code for pod, code in exit_codes.items() if code != 0}
 
     if not failed_pods:
+        if args.epp_cpu_profile:
+            # Record successful traffic before the EPP profile copy can fail.
+            (args.artifact_dir / WORKLOAD_COMPLETED_MARKER).touch()
         return f"GuideLLM benchmark main containers {ctx.benchmark_name} all succeeded"
 
     failure_file = args.artifact_dir / "FAILURE.txt"
@@ -782,6 +786,23 @@ def capture_guidellm_state_task(args, ctx):
     return f"GuideLLM benchmark {ctx.benchmark_name} state captured"
 
 
+EPP_CPU_PROFILE_RECORD = "epp-profile/capture.json"
+
+
+def read_epp_cpu_profile_path(record: Path) -> Path:
+    """Read the actual profile filename from a copied EPP capture."""
+    status = json.loads(record.read_text(encoding="utf-8"))
+    if error := status.get("error"):
+        raise RuntimeError(f"EPP CPU profiling failed: {error}")
+    name = status.get("profile_file")
+    if not isinstance(name, str) or Path(name).name != name or Path(name).suffix != ".pprof":
+        raise ValueError("EPP CPU capture record must name a .pprof file in its directory")
+    profile = record.parent / name
+    if profile.is_symlink() or not profile.is_file():
+        raise RuntimeError("EPP CPU profile was missing from the sidecar artifacts")
+    return profile
+
+
 @always
 @task
 def retrieve_epp_cpu_profile(args, ctx):
@@ -805,28 +826,24 @@ def retrieve_epp_cpu_profile(args, ctx):
         "/bin/sh",
         "-ec",
         "touch /results/stop-epp-profile; "
-        "until test -f /results/epp-profile/capture.json; do sleep 1; done",
+        f"until test -f /results/{EPP_CPU_PROFILE_RECORD}; do sleep 1; done",
         timeout_seconds=profile["seconds"] + 20,
     )
 
-    destination = args.artifact_dir / "epp-profile"
+    record = args.artifact_dir / EPP_CPU_PROFILE_RECORD
+    destination = record.parent
     with tempfile.TemporaryDirectory(dir=args.artifact_dir) as temporary_dir:
-        staged = Path(temporary_dir) / "epp-profile"
+        staged = Path(temporary_dir) / destination.name
         oc_cp_from_pod(
-            "/results/epp-profile",
+            f"/results/{destination.name}",
             staged,
             namespace=ctx.target_namespace,
             pod=pod_name,
             container="guidellm-sidecar",
             timeout_seconds=60,
         )
-        status = json.loads((staged / "capture.json").read_text(encoding="utf-8"))
         staged.replace(destination)
-    if error := status.get("error"):
-        raise RuntimeError(f"EPP CPU profiling failed: {error}")
-    if not (destination / "epp-cpu.pprof").is_file():
-        raise RuntimeError("EPP CPU profile was missing from the sidecar artifacts")
-    return f"EPP CPU profile captured in {destination}"
+    return f"EPP CPU profile captured at {read_epp_cpu_profile_path(record)}"
 
 
 @task
