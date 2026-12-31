@@ -301,6 +301,7 @@ def send_followup(
 
     Reuses the analysis thread so the agent retains its conversation context.
     The session ID still groups both traces under the Forge job.
+    This is the final analysis turn for checkpoint retention.
 
     Returns the agent's response as a markdown string, or None on failure.
     """
@@ -313,6 +314,7 @@ def send_followup(
         "session_id": session_id,
         "user_id": "forge-rhaiis",
         "stream_tokens": False,
+        "forge_final_turn": True,
         **_agent_model_options(agent_model, thinking_level),
     }
 

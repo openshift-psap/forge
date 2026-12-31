@@ -282,6 +282,8 @@ def test_analysis_and_followup_share_model_settings_and_thread(
     )
 
     assert len(sent) == 2
+    assert "forge_final_turn" not in sent[0]
+    assert sent[1]["forge_final_turn"] is True
     for body in sent:
         assert body["model"] == agent_model
         if expected_level is None:
