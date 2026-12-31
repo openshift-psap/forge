@@ -91,3 +91,15 @@ modes:
             options_ref:
               path: presets.d/xks.yaml
               preset_pool: true
+
+      - id: reporting
+        label: Reporting
+        fields:
+          - key: csv_dashboard
+            label: Push to Staging Dashboard
+            type: boolean
+            default: false
+            maps_to: caliper.postprocess.csv_dashboard.enabled
+            help: >
+              Push results from the generated dashboard.csv to the staging
+              dashboard.

@@ -86,7 +86,7 @@ caliper:
 
     # Sync the generated dashboard CSV rows to PostgreSQL (default) or legacy S3 CSV
     csv_dashboard:
-      enabled: false
+      enabled: true
       dry_run: false
       backend: postgres # postgres | s3
       dataset: llmd
