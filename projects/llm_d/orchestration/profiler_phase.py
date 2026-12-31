@@ -322,6 +322,10 @@ def _run_epp_profiler(
         benchmark_key = runtime_config.get_benchmark_keys()[0]
         benchconf_spec = _benchconf_spec(benchmark_cfg)
         guidellm_args = build_profiler_args(benchmark_cfg, benchconf_spec)
+        # Keep profiling traffic distinct from the measured benchmark prompts.
+        burnin_seed = runtime_config.get_burnin_config()["seed"]
+        guidellm_args = [arg for arg in guidellm_args if not arg.startswith("--seed=")]
+        guidellm_args.append(f"--seed=kind=static,value={burnin_seed}")
         with env.NextArtifactDir(f"epp_profiler_{benchmark_key}"):
             try:
                 run_guidellm_benchmark(
@@ -355,6 +359,7 @@ def _run_epp_profiler(
 
 # One record per benchmark run, read back by the post-test exporter.
 UPLOAD_METADATA_FILENAME = "profiler_upload.yaml"
+EPP_S3_WARNING_NOTIFICATION = "epp-profile-s3-upload-warning"
 
 
 def _profile_records(run_dir: Path, profiles: list[ProfilerArtifact]) -> list[dict[str, Any]]:
@@ -384,6 +389,8 @@ def _write_upload_metadata(profiles: list[ProfilerArtifact]) -> None:
         "vault": profiler_cfg.get("vault", ""),
         "credentials_file": profiler_cfg.get("credentials_file", "aws.credentials"),
     }
+    if epp_digest := config.project.get_config("runtime.requested_epp_digest"):
+        metadata["epp_image_digest"] = epp_digest
     metadata_path = run_dir / UPLOAD_METADATA_FILENAME
     metadata_path.write_text(yaml.safe_dump(metadata, sort_keys=False))
     logger.info("Wrote profiler upload metadata: %s", metadata_path)
@@ -400,10 +407,15 @@ def upload_captured_traces(base_artifact_dir: Path) -> None:
 
     dry_run = config.project.get_config("caliper.export.dry_run", False)
     failures = []
+    warnings = []
 
     for metadata_path in metadata_files:
+        epp_digest = None
+        pending = {}
+        uploaded_files = []
         try:
             metadata = yaml.safe_load(metadata_path.read_text(encoding="utf-8"))
+            epp_digest = metadata.get("epp_image_digest")
             run_dir = metadata_path.parent
             # Earlier PyTorch-only records were written next to the traces.
             if "profiles" not in metadata:
@@ -431,6 +443,7 @@ def upload_captured_traces(base_artifact_dir: Path) -> None:
                 vault_name=metadata["vault"],
                 credentials_file=metadata["credentials_file"],
                 dry_run=dry_run,
+                epp_image_digest=epp_digest,
             )
             if result.get("dry_run"):
                 continue
@@ -445,22 +458,41 @@ def upload_captured_traces(base_artifact_dir: Path) -> None:
                 for path in uploaded_files:
                     if pending[path]["kind"] == "pytorch":
                         path.unlink()
-            if result.get("status") != "success":
-                failures.append(
-                    result.get("error", f"Profiler upload did not complete for {metadata_path}")
-                )
+            if result.get("status") == "success":
+                continue
+            failure = result.get("error", f"Profiler upload did not complete for {metadata_path}")
         except Exception as exc:
             logger.exception("Profiler export failed for %s", metadata_path)
-            failures.append(str(exc))
+            failure = str(exc)
 
+        # A nightly can still export the captured EPP files with its MLflow run.
+        failed_paths = pending.keys() - uploaded_files
+        if (
+            epp_digest
+            and failed_paths
+            and all(pending[path]["kind"] == "epp" and path.is_file() for path in failed_paths)
+        ):
+            warnings.append(failure)
+        else:
+            failures.append(failure)
+
+    if warnings:
+        add_notification_file(
+            EPP_S3_WARNING_NOTIFICATION,
+            "EPP CPU profile S3 upload failed. The profile remains in the run artifacts.\n"
+            + "\n".join(warnings),
+            base_ci_dir=base_artifact_dir,
+        )
     if failures:
         add_notification_file(
             "profiler-trace-upload-failed",
-            "Profiler files that could not be uploaded remain in the test artifacts.\n"
+            "Profiler S3 upload failed. Files that could not be uploaded remain in the test artifacts.\n"
             + "\n".join(failures),
         )
+        # Slack shows only the first line of the test step's exit reason.
+        details = " | ".join(" ".join(failure.splitlines()) for failure in failures)
         raise RuntimeError(
-            f"Profiler upload failed for {len(failures)} benchmark run(s): " + "; ".join(failures)
+            f"Profiler S3 upload failed for {len(failures)} benchmark run(s): {details}"
         )
 
 

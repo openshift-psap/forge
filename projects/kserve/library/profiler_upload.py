@@ -77,11 +77,13 @@ def upload_profiler_traces_to_s3(
     vault_name: str,
     credentials_file: str = "aws.credentials",
     dry_run: bool = False,
+    epp_image_digest: str | None = None,
 ) -> dict[str, Any]:
     """Upload profiling files with one S3 client.
 
-    EPP uses the epp/ subdirectory of its profile label. The result
-    includes the paths uploaded successfully, even when other files fail.
+    EPP uses the epp/ subdirectory of its profile label, with an image
+    digest subdirectory when available. The result includes the paths
+    uploaded successfully, even when other files fail.
     """
     if not profiles:
         return {"status": "skipped", "reason": "no profiler files found"}
@@ -113,6 +115,7 @@ def upload_profiler_traces_to_s3(
     accel_folder = _accelerator_s3_folder(accelerator)
     model_encoded = model_name.replace("/", "--")
     prefix = f"{s3_prefix}/{accel_folder}/{model_encoded}/tp{tp_size}/{version}"
+    epp_folder = f"epp/{epp_image_digest}" if epp_image_digest else "epp"
     uploaded_files = []
     failures = []
     for profile in profiles:
@@ -124,7 +127,7 @@ def upload_profiler_traces_to_s3(
                 raise ValueError("no matching profile label")
             if not profile_file.is_file():
                 raise FileNotFoundError("profile file is missing from the run artifacts")
-            name = f"epp/{profile_file.name}" if is_epp else profile_file.name
+            name = f"{epp_folder}/{profile_file.name}" if is_epp else profile_file.name
             s3_key = f"{prefix}/{profile.label}/{name}"
             try:
                 s3.head_object(Bucket=s3_bucket, Key=s3_key)

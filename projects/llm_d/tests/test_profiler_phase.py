@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,14 +11,16 @@ from unittest.mock import Mock
 
 import pytest
 import yaml
-from botocore.exceptions import ClientError
 
 from projects.core.library import config as core_config
 from projects.core.library import env
+from projects.core.library.ci import ExitCategory, ExitStatus
+from projects.core.notifications.provider import NotificationContext
 from projects.guidellm.toolbox.run_guidellm_benchmark.main import check_guidellm_benchmark_result
-from projects.llm_d.orchestration import profiler_phase
+from projects.llm_d.orchestration import nightly_slack, profiler_phase
 
 PROJECT_ORCHESTRATION_DIR = Path(__file__).resolve().parents[1] / "orchestration"
+EPP_BUILD_DIGEST = "sha256:" + "a" * 64
 
 
 @pytest.fixture(autouse=True)
@@ -282,7 +285,18 @@ def test_profilers_run_in_order_when_enabled(
     _init_project_config()
     core_config.project.set_config("profiler.enabled", pytorch_enabled)
     core_config.project.set_config("profiler.epp_enabled", epp_enabled)
+    if epp_enabled:
+        core_config.project.set_config("runtime.requested_epp_digest", EPP_BUILD_DIGEST)
+    core_config.project.set_config("burnin.enabled", False)
+    burnin_seed = 9876
+    core_config.project.set_config("burnin.seed", burnin_seed)
     _fake_phase_steps(monkeypatch, "trace_rank0_runisl1000_osl1000.json", tmp_path)
+    benchmark_seed = "kind=static,value=42"
+    monkeypatch.setattr(
+        profiler_phase.runtime_config,
+        "get_benchmark_config",
+        lambda: {"benchconf": "ref", "args": {"seed": benchmark_seed}},
+    )
     monkeypatch.setattr(
         profiler_phase.runtime_config,
         "get_deployment_profile",
@@ -344,15 +358,24 @@ def test_profilers_run_in_order_when_enabled(
     )
     epp_artifacts = [artifact for artifact in artifacts if artifact["kind"] == "epp"]
     if "EPP" in expected_events:
+        assert metadata["epp_image_digest"] == EPP_BUILD_DIGEST
         assert runs[-1]["epp_cpu_profile"] == target
+        epp_args = runs[-1]["guidellm_args"]
+        assert [arg for arg in epp_args if arg.startswith("--seed=")] == [
+            f"--seed=kind=static,value={burnin_seed}"
+        ]
         (artifact,) = epp_artifacts
         profile = run_dir / artifact["path"]
         assert profile.name == "sample-23.pprof"
         assert profile.is_file()
     else:
         assert not epp_artifacts
+    if pytorch_enabled:
+        assert f"--seed={benchmark_seed}" in runs[0]["guidellm_args"]
     if len(runs) == 2:
-        assert runs[0]["guidellm_args"] == runs[1]["guidellm_args"]
+        assert [arg for arg in runs[0]["guidellm_args"] if not arg.startswith("--seed=")] == [
+            arg for arg in runs[1]["guidellm_args"] if not arg.startswith("--seed=")
+        ]
 
 
 def test_metadata_receives_the_derived_gate_label(
@@ -654,12 +677,43 @@ def test_upload_captured_traces_failure_notifies_and_keeps_traces(
     assert (notifications_dir / "000__profiler-trace-upload-failed.txt").is_file()
 
 
+def test_epp_nightly_s3_failure_is_reported_in_slack_as_warning(monkeypatch, tmp_path):
+    _init_project_config()
+    run_dir = _write_capture(tmp_path, trace_name="epp-cpu-0.pprof")
+    profile = run_dir / "epp-cpu-0.pprof"
+    metadata = _read_upload_metadata(run_dir)
+    metadata["epp_image_digest"] = EPP_BUILD_DIGEST
+    metadata["profiles"] = [{"path": profile.name, "kind": "epp", "label": "nightly-llm-d"}]
+    (run_dir / profiler_phase.UPLOAD_METADATA_FILENAME).write_text(yaml.safe_dump(metadata))
+    monkeypatch.setattr(
+        "projects.kserve.library.profiler_upload.upload_profiler_traces_to_s3",
+        lambda *_args, **_kwargs: {
+            "status": "failed",
+            "error": f"EPP CPU profile upload failed for {profile.name}: AccessDenied",
+        },
+    )
+
+    profiler_phase.upload_captured_traces(tmp_path)
+
+    assert profile.is_file()
+    core_config.project.set_config("caliper.export.from", str(tmp_path))
+    context = NotificationContext({}, "completed", "llm_d", artifact_dir=tmp_path)
+    message = nightly_slack.EppNightlySlackProvider().format_message(context)
+    assert "nightly completed with a profiler upload warning" in message
+    assert "EPP CPU profile S3 upload failed" in message
+    assert f"{profile.name}: AccessDenied" in message
+
+
 @pytest.mark.parametrize(
-    "failed_kind",
-    [None, "PyTorch trace", "EPP CPU profile"],
-    ids=["success", "pytorch-fails", "epp-fails"],
+    ("failed_kind", "epp_digest"),
+    [
+        pytest.param(None, None, id="manual-success"),
+        pytest.param(None, EPP_BUILD_DIGEST, id="nightly-success"),
+        pytest.param("PyTorch trace", EPP_BUILD_DIGEST, id="nightly-pytorch-fails"),
+        pytest.param("EPP CPU profile", EPP_BUILD_DIGEST, id="nightly-epp-fails"),
+    ],
 )
-def test_upload_profiles_with_one_s3_client(monkeypatch, tmp_path, caplog, failed_kind):
+def test_upload_profiles_with_one_s3_client(monkeypatch, tmp_path, caplog, failed_kind, epp_digest):
     _init_project_config()
     run_dir = _write_capture(tmp_path)
     trace = run_dir / "trace_rank0_runisl1000_osl1000.json"
@@ -672,20 +726,29 @@ def test_upload_profiles_with_one_s3_client(monkeypatch, tmp_path, caplog, faile
         {"path": epp.name, "kind": "epp", "label": label},
         {"path": trace.name, "kind": "pytorch", "label": label},
     ]
+    if epp_digest:
+        metadata["epp_image_digest"] = epp_digest
     metadata_path.write_text(yaml.safe_dump(metadata))
 
     prefix = "pytorch-profiles/llm-d/H100/openai--gpt-oss-120b/tp1/vLLM-0.24.0/isl1000_osl1000"
+    epp_folder = f"epp/{epp_digest}" if epp_digest else "epp"
     keys = {
-        "EPP CPU profile": f"{prefix}/epp/{epp.name}",
+        "EPP CPU profile": f"{prefix}/{epp_folder}/{epp.name}",
         "PyTorch trace": f"{prefix}/{trace.name}",
     }
+
+    class ObjectNotFoundError(Exception):
+        response = {"ResponseMetadata": {"HTTPStatusCode": 404}}
+
     s3 = Mock()
-    s3.head_object.side_effect = ClientError(
-        {"ResponseMetadata": {"HTTPStatusCode": 404}}, "HeadObject"
-    )
+    s3.head_object.side_effect = ObjectNotFoundError
     client = Mock(return_value=s3)
     monkeypatch.setattr("projects.caliper.cli.s3_export.get_aws_credentials", lambda *_: "/creds")
     monkeypatch.setattr("projects.caliper.cli.s3_export.create_s3_client", client)
+    # The toolbox CI suite runs without the optional Caliper AWS SDK.
+    monkeypatch.setitem(
+        sys.modules, "botocore.exceptions", SimpleNamespace(ClientError=ObjectNotFoundError)
+    )
     caplog.set_level("INFO")
 
     if failed_kind:
@@ -695,9 +758,23 @@ def test_upload_profiles_with_one_s3_client(monkeypatch, tmp_path, caplog, faile
                 raise OSError("upload unavailable")
 
         s3.upload_file.side_effect = upload_file
-        with pytest.raises(RuntimeError, match=f"{failed_kind} upload failed"):
+        core_config.project.set_config("caliper.export.from", str(tmp_path))
+        if failed_kind == "EPP CPU profile" and epp_digest:
             profiler_phase.upload_captured_traces(tmp_path)
+            finish_reason = "completed"
+        else:
+            with pytest.raises(RuntimeError, match=f"{failed_kind} upload failed") as error:
+                profiler_phase.upload_captured_traces(tmp_path)
+            status = ExitStatus()
+            status.add(1, ExitCategory.TEST_FAILURE, f"Test failed: {error.value}")
+            status.save(tmp_path / "01__test" / "000__ci_metadata")
+            finish_reason = "failed"
         assert f"{failed_kind} upload failed" in caplog.text
+        context = NotificationContext({}, finish_reason, "llm_d", artifact_dir=tmp_path)
+        message = nightly_slack.EppNightlySlackProvider().format_message(context)
+        assert "S3 upload failed" in message
+        assert f"{failed_kind} upload failed" in message
+        assert "upload unavailable" in message
     else:
         profiler_phase.upload_captured_traces(tmp_path)
 
