@@ -38,3 +38,7 @@ s3_bucket: psap-dashboard-data
 s3_prefix: pytorch-profiles/llm-d
 vault: psap-forge-dashboard-s3
 credentials_file: aws.credentials
+
+# EPP CPU profiling uses a separate GuideLLM job and stores its profile in the run artifacts.
+epp_enabled: false
+epp_capture_seconds: 30

@@ -2,6 +2,7 @@
 
 import os
 
+from projects.core.ci_entrypoint.prepare_ci import CI_METADATA_DIRNAME
 from projects.core.library import config
 from projects.core.notifications.caliper_slack import (
     CaliperSlackProvider,
@@ -20,7 +21,9 @@ from projects.core.notifications.provider import (
     FINISH_REASON_COMPLETED_WITH_CENSORING,
     NotificationContext,
     collect_step_failure_summaries,
+    format_notification_content,
 )
+from projects.llm_d.orchestration.profiler_phase import EPP_S3_WARNING_NOTIFICATION
 
 
 def _changes(report: dict) -> list[dict]:
@@ -46,18 +49,33 @@ class EppNightlySlackProvider(CaliperSlackProvider):
             FINISH_REASON_COMPLETED_WITH_CENSORING,
         }
         regressions = sum(row["verdict"] == "REGRESSION" for row in changes)
+        artifact_root = get_test_artifacts_root(context)
+        upload_warnings = (
+            sorted(
+                artifact_root.rglob(
+                    f"{CI_METADATA_DIRNAME}/notifications/*__{EPP_S3_WARNING_NOTIFICATION}.txt"
+                )
+            )
+            if artifact_root
+            else []
+        )
         if not completed:
             headline = ":x: *llm-d-router nightly failed*"
         elif regressions:
             headline = ":warning: *llm-d-router nightly completed with KPI warnings*"
         elif context.finish_reason == FINISH_REASON_COMPLETED_WITH_CENSORING:
             headline = ":warning: *llm-d-router nightly completed with artifact censoring*"
+        elif upload_warnings:
+            headline = ":warning: *llm-d-router nightly completed with a profiler upload warning*"
         else:
             headline = ":white_check_mark: *llm-d-router nightly succeeded*"
 
         lines = [headline]
         if not completed:
-            lines.extend(collect_step_failure_summaries(get_test_artifacts_root(context)))
+            lines.extend(collect_step_failure_summaries(artifact_root))
+        for warning in upload_warnings:
+            content = warning.read_text(encoding="utf-8").strip()[:1500]
+            lines.append(format_notification_content(content))
         if job := os.environ.get("FJOB_NAME"):
             lines.append(f"*Job:* `{job}`")
         results = report.get("results") or []
