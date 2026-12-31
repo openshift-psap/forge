@@ -8,6 +8,7 @@ vaults:
   test-optional:
   - psap-forge-hf
   - psap-forge-dashboard-s3
+  - psap-forge-dashboard-postgres
 
 notifications:
   slack:
@@ -83,15 +84,22 @@ caliper:
         enabled: false
         output_dir: ai_data
 
-    # Append the dashboard CSV rows to the consolidated staging dashboard CSV
+    # Sync the generated dashboard CSV rows to PostgreSQL (default) or legacy S3 CSV
     csv_dashboard:
       enabled: false
       dry_run: false
+      backend: postgres # postgres | s3
+      dataset: llmd
       bucket: psap-dashboard-data
       s3_key: staging/llmd-dashboard/llmd-dashboard.csv
       vault:
         name: psap-forge-aws-s3-export
         credentials_file: aws.credentials
+      postgres:
+        vault:
+          name: psap-forge-dashboard-postgres
+          credentials_file: postgres.yaml
+        instance: staging
 
     s3:
       bucket: psap-dashboard-data

@@ -83,6 +83,85 @@ def _notify_comparison_skipped(
     )
 
 
+def _fetch_consolidated_csv_to_temp(
+    *,
+    versions: list[str] | None = None,
+    model: str | None = None,
+    accelerator: str | None = None,
+) -> tuple[str | None, str | None, bool]:
+    """Fetch baseline/consolidated dashboard rows into a temporary CSV file.
+
+    Returns ``(csv_path, error_message, is_missing_credentials)``. Uses
+    PostgreSQL when ``caliper.postprocess.csv_dashboard.backend == "postgres"``,
+    otherwise falls back to downloading the consolidated CSV from S3.
+    """
+    from projects.core.library import config
+
+    csv_dashboard_cfg = config.project.get_config("caliper.postprocess.csv_dashboard", {}) or {}
+    backend = str(csv_dashboard_cfg.get("backend", "s3")).strip().lower()
+
+    if backend == "postgres":
+        from projects.caliper.cli.postgres_dashboard import (
+            export_table_to_csv,
+            load_postgres_credentials,
+        )
+
+        pg_cfg = csv_dashboard_cfg.get("postgres", {}) or {}
+        vault_name = pg_cfg.get("vault", "psap-forge-dashboard-postgres")
+        credentials_file = pg_cfg.get("credentials_file", "postgres.yaml")
+        instance = pg_cfg.get("instance")
+
+        if load_postgres_credentials(vault_name, credentials_file, instance=instance) is None:
+            return (
+                None,
+                "PostgreSQL credentials are not available; cannot query dashboard database",
+                True,
+            )
+
+        with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as tmp:
+            consolidated_path = tmp.name
+
+        try:
+            export_table_to_csv(
+                Path(consolidated_path),
+                dataset=csv_dashboard_cfg.get("dataset", "rhaiis"),
+                vault_name=vault_name,
+                credentials_file=credentials_file,
+                instance=instance,
+                versions=versions,
+                model=model,
+                accelerator=accelerator,
+            )
+            return consolidated_path, None, False
+        except Exception as exc:
+            if os.path.exists(consolidated_path):
+                os.unlink(consolidated_path)
+            return None, str(exc), False
+
+    from projects.caliper.cli.s3_export import create_s3_client, get_aws_credentials
+
+    s3_cfg = config.project.get_config("rhaiis.s3", {}) or {}
+    s3_bucket = s3_cfg.get("bucket", "")
+    s3_key = csv_dashboard_cfg.get("s3_key", "")
+    vault_name = s3_cfg.get("vault", "")
+    credentials_file = s3_cfg.get("credentials_file", "aws.credentials")
+
+    credentials_path = get_aws_credentials(vault_name, credentials_file)
+    if not credentials_path:
+        return None, "AWS credentials are not available; cannot read the consolidated CSV", True
+
+    with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as tmp:
+        consolidated_path = tmp.name
+    try:
+        s3 = create_s3_client(credentials_path)
+        s3.download_file(s3_bucket, s3_key, consolidated_path)
+        return consolidated_path, None, False
+    except Exception as exc:
+        if os.path.exists(consolidated_path):
+            os.unlink(consolidated_path)
+        return None, str(exc), False
+
+
 def run_standalone_analysis(
     model_cfg: dict,
     accelerator_key: str,
@@ -91,8 +170,7 @@ def run_standalone_analysis(
     run_uuid: str = "",
     restrict_profiles: list[str] | None = None,
 ) -> None:
-    """Run regression check + agent analysis using existing S3 data (no new benchmark)."""
-    from projects.caliper.cli.s3_export import create_s3_client, get_aws_credentials
+    """Run regression check + agent analysis using existing dashboard data (no new benchmark)."""
     from projects.core.library import config
 
     version = config.project.get_config("tests.rhaiis.version", "")
@@ -100,13 +178,6 @@ def run_standalone_analysis(
     if not version or not compare_version:
         logger.info("Standalone analysis skipped: version or compare_version not configured")
         return
-
-    s3_cfg = config.project.get_config("rhaiis.s3", {})
-    csv_dashboard_cfg = config.project.get_config("caliper.postprocess.csv_dashboard", {})
-    s3_bucket = s3_cfg.get("bucket", "")
-    s3_key = csv_dashboard_cfg.get("s3_key", "")
-    vault_name = s3_cfg.get("vault", "")
-    credentials_file = s3_cfg.get("credentials_file", "aws.credentials")
 
     accelerator = (
         accelerator_key.split("_")[0].upper() if "_" in accelerator_key else accelerator_key.upper()
@@ -120,28 +191,29 @@ def run_standalone_analysis(
     )
     dp = str(engine_args.get("data-parallel-size") or engine_args.get("dp-size") or "")
 
-    credentials_path = get_aws_credentials(vault_name, credentials_file)
-    if not credentials_path:
-        logger.warning("AWS credentials not available, skipping standalone analysis")
-        _notify_comparison_skipped(
-            "AWS credentials are not available; cannot read the consolidated CSV",
-            model=model_id,
-            accelerator=accelerator,
-            job_id=run_uuid,
-            tp=tp,
-            dp=dp,
-        )
-        return
-
     consolidated_path = None
     current_csv_path = None
     try:
         import pandas as pd
 
-        s3 = create_s3_client(credentials_path)
-        with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as tmp:
-            consolidated_path = tmp.name
-        s3.download_file(s3_bucket, s3_key, consolidated_path)
+        consolidated_path, fetch_err, missing_creds = _fetch_consolidated_csv_to_temp(
+            versions=[version],
+            model=model_id,
+            accelerator=accelerator,
+        )
+        if missing_creds:
+            logger.warning("%s, skipping standalone analysis", fetch_err)
+            _notify_comparison_skipped(
+                fetch_err or "Credentials are not available",
+                model=model_id,
+                accelerator=accelerator,
+                job_id=run_uuid,
+                tp=tp,
+                dp=dp,
+            )
+            return
+        if fetch_err or not consolidated_path:
+            raise RuntimeError(fetch_err or "Failed to load consolidated dashboard data")
 
         df = pd.read_csv(consolidated_path, on_bad_lines="warn")
         for col in df.columns:
@@ -157,14 +229,14 @@ def run_standalone_analysis(
 
         if current_rows.empty:
             logger.warning(
-                "No data found in S3 for version=%s, model=%s, accelerator=%s, TP=%s",
+                "No data found for version=%s, model=%s, accelerator=%s, TP=%s",
                 version,
                 model_id,
                 accelerator,
                 tp,
             )
             _notify_comparison_skipped(
-                f"No data in consolidated CSV for version={version}, "
+                f"No data in dashboard store for version={version}, "
                 f"model={model_id}, accelerator={accelerator}, TP={tp}",
                 model=model_id,
                 accelerator=accelerator,
@@ -222,27 +294,23 @@ def run_regression_check(
     restrict_profiles: list[str] | None = None,
     engine_args: dict | None = None,
 ) -> None:
-    from projects.caliper.cli.s3_export import create_s3_client, get_aws_credentials
     from projects.core.library import config
     from projects.rhaiis.postprocess.regression import METRICS, PROFILE_MAP, run_regression_analysis
-
-    s3_cfg = config.project.get_config("rhaiis.s3", {})
-    csv_dashboard_cfg = config.project.get_config("caliper.postprocess.csv_dashboard", {})
-    s3_bucket = s3_cfg.get("bucket", "")
-    s3_key = csv_dashboard_cfg.get("s3_key", "")
-    vault_name = s3_cfg.get("vault", "")
-    credentials_file = s3_cfg.get("credentials_file", "aws.credentials")
 
     _ea = engine_args or {}
     tp = _ea.get("tensor-parallel-size") or _ea.get("tp-size") or _ea.get("tp_size") or ""
     dp = _ea.get("data-parallel-size") or _ea.get("dp-size") or ""
     model_id = model_cfg.get("hf_model_id", "")
 
-    credentials_path = get_aws_credentials(vault_name, credentials_file)
-    if not credentials_path:
-        logger.warning("AWS credentials not available, skipping regression analysis")
+    consolidated_path, fetch_err, missing_creds = _fetch_consolidated_csv_to_temp(
+        versions=[compare_version],
+        model=model_id,
+        accelerator=accelerator,
+    )
+    if missing_creds:
+        logger.warning("%s, skipping regression analysis", fetch_err)
         _notify_comparison_skipped(
-            "AWS credentials are not available; cannot read the consolidated CSV",
+            fetch_err or "Credentials are not available",
             model=model_id,
             accelerator=accelerator,
             job_id=run_uuid,
@@ -250,17 +318,12 @@ def run_regression_check(
             dp=str(dp),
         )
         return
-
-    consolidated_path = None
-    try:
-        s3 = create_s3_client(credentials_path)
-        with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as tmp:
-            consolidated_path = tmp.name
-        s3.download_file(s3_bucket, s3_key, consolidated_path)
-    except Exception as e:
-        logger.warning("Could not download consolidated CSV for regression check: %s", e)
+    if fetch_err or not consolidated_path:
+        logger.warning(
+            "Could not load consolidated dashboard data for regression check: %s", fetch_err
+        )
         _notify_comparison_skipped(
-            f"Could not download the consolidated CSV: {e}",
+            f"Could not load consolidated dashboard data: {fetch_err}",
             model=model_id,
             accelerator=accelerator,
             job_id=run_uuid,
