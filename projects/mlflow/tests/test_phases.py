@@ -81,6 +81,10 @@ def test_per_test_lifecycle(commands, failure, monkeypatch):
         collector_batch_size=64,
         collector_batch_timeout="2s",
         collector_queue_size=500,
+        postgresql_shared_buffers="256MB",
+        postgresql_max_wal_size="2GB",
+        postgresql_max_connections=200,
+        postgresql_memory_request="4Gi",
         replay=True,
         monitoring=True,
         agents=28,
@@ -123,6 +127,10 @@ def test_per_test_lifecycle(commands, failure, monkeypatch):
     assert commands.apply.call_args.kwargs["collector_batch_size"] == 64
     assert commands.apply.call_args.kwargs["collector_batch_timeout"] == "2s"
     assert commands.apply.call_args.kwargs["collector_queue_size"] == 500
+    assert commands.apply.call_args.kwargs["postgresql_shared_buffers"] == "256MB"
+    assert commands.apply.call_args.kwargs["postgresql_max_wal_size"] == "2GB"
+    assert commands.apply.call_args.kwargs["postgresql_max_connections"] == 200
+    assert commands.apply.call_args.kwargs["postgresql_memory_request"] == "4Gi"
     assert commands.apply.call_args.kwargs["mlflow_image"] == "server:1"
     commands.cleanup.assert_called_once_with(namespace="bench")
     assert commands.capture.call_args.kwargs["mode"] == "standalone"
@@ -171,6 +179,10 @@ def test_replay_names_include_fixed_settings(monkeypatch, tmp_path, dimensions, 
         "platform.collector_batch_size": 5,
         "platform.collector_batch_timeout": "1s",
         "platform.collector_queue_size": 1000,
+        "platform.postgresql_shared_buffers": "128MB",
+        "platform.postgresql_max_wal_size": "1GB",
+        "platform.postgresql_max_connections": 100,
+        "platform.postgresql_memory_request": "2Gi",
         "test.replay": True,
     }
     project = Mock()
