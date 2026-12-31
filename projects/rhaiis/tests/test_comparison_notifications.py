@@ -195,3 +195,60 @@ def test_notify_comparison_outcome_forwards_report_url(monkeypatch) -> None:
 
     assert captured["analysis_result"] == {"status": "completed"}
     assert captured["report_url"] == "https://report"
+
+
+def test_regression_check_reports_missing_postgres_credentials(monkeypatch) -> None:
+    _mock_config(
+        monkeypatch,
+        {
+            "ci_job.owner": "owner",
+            "caliper.postprocess.csv_dashboard": {
+                "backend": "postgres",
+                "dataset": "rhaiis",
+                "postgres": {
+                    "vault": "psap-forge-dashboard-postgres",
+                    "credentials_file": "postgres.yaml",
+                    "instance": "staging",
+                },
+            },
+        },
+    )
+    monkeypatch.setattr(
+        "projects.caliper.cli.postgres_dashboard.load_postgres_credentials",
+        lambda *a, **k: None,
+    )
+    captured = _capture_skip(monkeypatch)
+
+    analysis.run_regression_check(
+        "/nonexistent/current.csv",
+        "v1",
+        "v2",
+        {"hf_model_id": "org/model"},
+        "H200",
+        run_uuid="job-pg-1",
+        engine_args={"tensor-parallel-size": 4},
+    )
+
+    assert "PostgreSQL credentials" in captured["reason"]
+    assert captured["model"] == "org/model"
+    assert captured["tp"] == "4"
+
+
+def test_runtime_config_get_vaults_includes_postgres_vault(monkeypatch) -> None:
+    from projects.rhaiis.orchestration import runtime_config
+
+    _mock_config(
+        monkeypatch,
+        {
+            "vaults": ["psap-forge-dashboard-s3"],
+            "caliper.postprocess.csv_dashboard": {
+                "backend": "postgres",
+                "postgres": {"vault": "psap-forge-dashboard-postgres"},
+            },
+            "rhaiis.agent_analysis.enabled": False,
+        },
+    )
+    assert runtime_config.get_vaults() == [
+        "psap-forge-dashboard-s3",
+        "psap-forge-dashboard-postgres",
+    ]

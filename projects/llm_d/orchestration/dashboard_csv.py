@@ -46,10 +46,20 @@ def _is_dry_run() -> bool:
     )
 
 
+def _get_backend() -> str:
+    return str(config.project.get_config(f"{CONFIG_KEY}.backend", "s3") or "s3").strip().lower()
+
+
 def list_vaults() -> list[str]:
     """Vaults needed to sync the dashboard CSV (for the Fournos vault resolution)."""
     if not is_enabled():
         return []
+    if _get_backend() == "postgres":
+        return [
+            config.project.get_config(
+                f"{CONFIG_KEY}.postgres.vault.name", "psap-forge-dashboard-postgres"
+            )
+        ]
     return [config.project.get_config(f"{CONFIG_KEY}.vault.name")]
 
 
@@ -113,7 +123,39 @@ def merge_rows(existing_csv: str | None, new_csv: str) -> tuple[str, int]:
 
 
 def sync_dashboard_csv(csv_path: Path) -> int:
-    """Append ``csv_path`` rows to the consolidated CSV on S3. Returns the rows added."""
+    """Sync ``csv_path`` rows to PostgreSQL (when configured) or consolidated S3 CSV.
+
+    Returns the number of rows added.
+    """
+    if _get_backend() == "postgres":
+        from projects.caliper.cli.postgres_dashboard import (
+            PostgresDashboardError,
+            sync_csv_to_postgres,
+        )
+
+        vault_name = config.project.get_config(
+            f"{CONFIG_KEY}.postgres.vault.name", "psap-forge-dashboard-postgres"
+        )
+        credentials_file = config.project.get_config(
+            f"{CONFIG_KEY}.postgres.vault.credentials_file", "postgres.yaml"
+        )
+        instance = config.project.get_config(f"{CONFIG_KEY}.postgres.instance")
+        dataset = config.project.get_config(f"{CONFIG_KEY}.dataset", "llmd")
+        try:
+            result = sync_csv_to_postgres(
+                csv_path,
+                dataset=dataset,
+                vault_name=vault_name,
+                credentials_file=credentials_file,
+                instance=instance,
+                source_uri=config.project.get_config("ci_job.fjob_name", "") or str(csv_path),
+                dry_run=_is_dry_run(),
+                skip_existing_uuids=True,
+            )
+        except PostgresDashboardError as exc:
+            raise DashboardCsvError(str(exc)) from exc
+        return int(result.get("rows_inserted", 0))
+
     from projects.caliper.cli.s3_export import create_s3_client, get_aws_credentials
 
     bucket = config.project.get_config(f"{CONFIG_KEY}.bucket")

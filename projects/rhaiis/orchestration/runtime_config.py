@@ -114,11 +114,17 @@ def get_workload(workload_key: str) -> dict:
 
 
 def get_vaults() -> list[str]:
-    vaults = config.project.get_config("vaults")
+    vaults = list(config.project.get_config("vaults") or [])
+    csv_dashboard_cfg = config.project.get_config("caliper.postprocess.csv_dashboard", {}) or {}
+    if csv_dashboard_cfg.get("backend") == "postgres":
+        pg_cfg = csv_dashboard_cfg.get("postgres", {}) or {}
+        pg_vault = pg_cfg.get("vault", "psap-forge-dashboard-postgres")
+        if pg_vault and pg_vault not in vaults:
+            vaults.append(pg_vault)
     agent_analysis_enabled = config.project.get_config("rhaiis.agent_analysis.enabled", False)
     agent_vault = "psap-forge-rhaiis-agent-analysis"
     if agent_analysis_enabled and agent_vault not in vaults:
-        return [*vaults, agent_vault]
+        vaults.append(agent_vault)
     return vaults
 
 

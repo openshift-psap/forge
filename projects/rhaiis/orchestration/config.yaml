@@ -56,7 +56,13 @@ caliper:
         output: dashboard.csv
     csv_dashboard:
       enabled: true
+      backend: postgres # postgres | s3
+      dataset: rhaiis
       s3_key: staging/rhaiis-dashboard/consolidated_dashboard.csv
+      postgres:
+        vault: psap-forge-dashboard-postgres
+        credentials_file: postgres.yaml
+        instance: staging
     analyze:
       enabled: false
       historical_kpis: historical_kpis

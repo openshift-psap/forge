@@ -183,7 +183,7 @@ def test_smoke_dashboard_csv_preset_enables_dry_run_sync_and_test_vault(
     monkeypatch.setattr(llmd_ci.vault, "init", lambda **kwargs: calls.append(kwargs))
     llmd_ci.init_vaults_for_phase("test")
 
-    assert "psap-forge-aws-s3-export" in calls[0]["mandatory_vaults"]
+    assert "psap-forge-dashboard-postgres" in calls[0]["mandatory_vaults"]
 
 
 def test_benchmark_workloads_are_available() -> None:

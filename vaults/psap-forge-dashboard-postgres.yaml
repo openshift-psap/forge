@@ -1,0 +1,24 @@
+env_key: PSAP_FORGE_DASHBOARD_POSTGRES_SECRET_PATH
+description: |
+  PostgreSQL credentials for syncing Caliper benchmark dashboard CSV rows
+  into the shared PSAP Performance Dashboard PostgreSQL instance in Intlab
+  (postgresql.perf-aidashboard.svc:5432).
+
+content:
+  postgres.yaml:
+    description: |
+      PostgreSQL connection profiles keyed by instance name (staging / prod),
+      or a flat connection mapping (host, port, dbname, user, password).
+    sample: |
+      staging:
+        host: postgresql.perf-aidashboard.svc
+        port: 5432
+        dbname: perf_dashboard_staging
+        user: perf_staging
+        password: "..."
+      prod:
+        host: postgresql.perf-aidashboard.svc
+        port: 5432
+        dbname: perf_dashboard_prod
+        user: perf_prod
+        password: "..."

@@ -361,3 +361,51 @@ def test_sync_gives_up_when_the_file_keeps_changing(sync_setup, tmp_path) -> Non
 
     with pytest.raises(dashboard_csv.DashboardCsvError, match="kept changing"):
         dashboard_csv.sync_dashboard_csv(csv_path)
+
+
+def test_list_vaults_returns_postgres_vault_when_backend_is_postgres(monkeypatch) -> None:
+    project = _FakeProject(
+        {
+            "caliper.postprocess.csv_dashboard.enabled": True,
+            "caliper.postprocess.csv_dashboard.backend": "postgres",
+            "caliper.postprocess.csv_dashboard.postgres.vault.name": "psap-forge-dashboard-postgres",
+        }
+    )
+    monkeypatch.setattr(dashboard_csv.config, "project", project, raising=False)
+    assert dashboard_csv.list_vaults() == ["psap-forge-dashboard-postgres"]
+
+
+def test_sync_dashboard_csv_dispatches_to_postgres_backend(monkeypatch, tmp_path) -> None:
+    from projects.caliper.cli import postgres_dashboard
+
+    project = _FakeProject(
+        {
+            "caliper.postprocess.csv_dashboard.backend": "postgres",
+            "caliper.postprocess.csv_dashboard.dataset": "llmd",
+            "caliper.postprocess.csv_dashboard.dry_run": False,
+            "caliper.postprocess.csv_dashboard.postgres.vault.name": "psap-forge-dashboard-postgres",
+            "caliper.postprocess.csv_dashboard.postgres.vault.credentials_file": "postgres.yaml",
+            "caliper.postprocess.csv_dashboard.postgres.instance": "staging",
+            "caliper.export.dry_run": False,
+            "ci_job.fjob_name": "llmd-job-1",
+        }
+    )
+    monkeypatch.setattr(dashboard_csv.config, "project", project, raising=False)
+
+    captured: dict = {}
+
+    def fake_sync(csv_path, **kwargs):
+        captured["csv_path"] = csv_path
+        captured.update(kwargs)
+        return {"status": "success", "rows_inserted": 3}
+
+    monkeypatch.setattr(postgres_dashboard, "sync_csv_to_postgres", fake_sync)
+    csv_path = tmp_path / "dashboard.csv"
+    csv_path.write_text(_dashboard_csv({"uuid": "run-1"}), encoding="utf-8")
+
+    assert dashboard_csv.sync_dashboard_csv(csv_path) == 3
+    assert captured["dataset"] == "llmd"
+    assert captured["vault_name"] == "psap-forge-dashboard-postgres"
+    assert captured["instance"] == "staging"
+    assert captured["skip_existing_uuids"] is True
+    assert captured["source_uri"] == "llmd-job-1"
