@@ -1,5 +1,13 @@
 __multiple: true
 
+# PostgreSQL image defaults for replay tuning comparisons. The empty matrix
+# scenario uses the current Forge defaults (16GB/16GB/300/24Gi).
+pg-image-defaults:
+  platform.postgresql_shared_buffers: 32MB
+  platform.postgresql_max_wal_size: 1GB
+  platform.postgresql_max_connections: 100
+  platform.postgresql_memory_request: ""
+
 # Shared replay settings. Source presets extend this base before selecting the
 # implementation and MLflow results experiment.
 mlflow-benchmark:

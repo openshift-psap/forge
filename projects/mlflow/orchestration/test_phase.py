@@ -10,7 +10,7 @@ from projects.cluster.library.prom.collection import (
 )
 from projects.core.dsl.utils.k8s import oc_get_json
 from projects.core.library import ci, config, env, postprocess
-from projects.core.library.matrix import activate_combination, compute_matrix
+from projects.core.library.matrix import PRESETS_DIMENSION, activate_combination, compute_matrix
 from projects.mlflow.orchestration import cleanup_phase
 from projects.mlflow.toolbox.apply_infra import main as apply_infra_command
 from projects.mlflow.toolbox.backends import backend_for_mode
@@ -58,6 +58,10 @@ def run_matrix(_cfg):
         "platform.upstream_ref",
     }
     for key, values in dimensions.items():
+        if key == PRESETS_DIMENSION:
+            if not isinstance(values, list) or not values:
+                raise ValueError(f"{key} requires a nonempty list")
+            continue
         if key not in integer_dimensions | string_dimensions:
             raise ValueError(f"Unknown MLflow dimension: {key}")
         if not isinstance(values, list) or not values:
