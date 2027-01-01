@@ -1,0 +1,5 @@
+__multiple: true
+
+prepare-cleanup:
+  ci_job.pipeline: forge-full
+  skip.test: true
