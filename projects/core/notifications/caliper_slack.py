@@ -2,6 +2,9 @@
 
 Projects only need ``notifications.slack.channel_id`` in config. Message body
 is built from ``kpi_analyze.json`` plus status, metadata labels, and MLflow link.
+Set ``notifications.slack.allow_chai`` with ``chai_user_id`` and ``chai_prompt``
+to add a Chai investigation request to the results thread when a regression is
+present.
 """
 
 from __future__ import annotations
@@ -59,6 +62,10 @@ def _always_send() -> bool:
     return _slack_setting("notify_always", False) if enabled is None else enabled
 
 
+def _has_regression(report: dict[str, Any]) -> bool:
+    return any(row.get("verdict") == "REGRESSION" for row in report.get("results") or [])
+
+
 class CaliperSlackProvider(SlackNotificationProvider):
     """Config-driven Slack provider: channel_id + Caliper analyze report."""
 
@@ -86,6 +93,31 @@ class CaliperSlackProvider(SlackNotificationProvider):
 
     def format_message(self, context: NotificationContext) -> str:
         return format_caliper_slack_message(context)
+
+    def extra_thread_replies(self, context: NotificationContext) -> list[str]:
+        """Ask Chai to investigate when the analyze report contains a regression."""
+        if not _slack_setting("allow_chai", False):
+            return []
+
+        report = load_analyze_report(context)
+        if not report or not _has_regression(report):
+            return []
+
+        prompt = _slack_setting("chai_prompt", "")
+        user_id = _slack_setting("chai_user_id", "")
+        if (
+            not isinstance(prompt, str)
+            or not prompt.strip()
+            or not isinstance(user_id, str)
+            or not user_id.strip()
+        ):
+            logger.warning(
+                "Skipping Chai reply because notifications.slack.chai_prompt and "
+                "notifications.slack.chai_user_id must be set when "
+                "notifications.slack.allow_chai is true"
+            )
+            return []
+        return [f"{prompt.strip()}\n\n<@{user_id.strip()}>"]
 
 
 def format_caliper_slack_message(context: NotificationContext) -> str:

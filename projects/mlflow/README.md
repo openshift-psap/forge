@@ -438,6 +438,20 @@ their current values. Compared KPIs show regressions and significant improvement
 or a count when there are no significant changes. A partially matched matrix
 can include both sections. Failures still trigger notifications.
 
+To ask Chai to investigate regressions, add these settings to the existing `slack` section.
+
+```yaml
+slack:
+  allow_chai: true
+  chai_user_id: U0AKNPBBVT7
+  chai_prompt: "Investigate the regression using the test definition and recent commits."
+```
+
+When the analyze report contains a `REGRESSION`, the provider posts the prompt
+and Chai mention as a reply in the results message's thread. MLflow enables
+this only for nightly child runs through `nightly.forge.configOverrides`, so
+PR and manual runs do not summon Chai.
+
 ### Nightly regression checks
 
 Open `regression_analyze/kpi_analyze.html` under postprocessing. Caliper

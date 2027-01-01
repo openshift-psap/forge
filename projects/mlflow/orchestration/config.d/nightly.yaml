@@ -33,3 +33,5 @@ fjob:
 forge:
   args: [nightly-matrix-midstream]
   version_key: caliper.export.backend.mlflow.config.parameters.mlflow_image_digest
+  configOverrides:
+    notifications.slack.allow_chai: true

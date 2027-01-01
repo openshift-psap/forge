@@ -506,3 +506,109 @@ def test_partial_matrix_uses_report_units_and_median(tmp_path, fake_config):
     assert "increased 3 s (0 s → 3 s)" in message
     assert "improved 20.0% (80 spans/s → 96 spans/s)" in message
     assert "delivery percent: 96.00%" in message
+
+
+def _chai_settings(project, **overrides):
+    project.settings.update(
+        {
+            "notifications.slack.allow_chai": True,
+            "notifications.slack.chai_user_id": "U0CHAI",
+            "notifications.slack.chai_prompt": "Investigate this regression",
+            **overrides,
+        }
+    )
+
+
+def _regression_report():
+    return _report(
+        regressions=[
+            {
+                "kpi_id": "latency",
+                "current": 200,
+                "baseline": 100,
+                "pct": 100.0,
+            }
+        ]
+    )
+
+
+def test_chai_reply_is_added_for_regressions(tmp_path, fake_config):
+    project = fake_config(tmp_path)
+    _chai_settings(project)
+    _write_report(tmp_path, _regression_report())
+    ctx = NotificationContext({}, FINISH_REASON_COMPLETED, "mlflow", artifact_dir=tmp_path)
+
+    assert CaliperSlackProvider().extra_thread_replies(ctx) == [
+        "Investigate this regression\n\n<@U0CHAI>"
+    ]
+
+
+def test_chai_reply_is_not_added_for_improvements_only(tmp_path, fake_config):
+    project = fake_config(tmp_path)
+    _chai_settings(project)
+    _write_report(
+        tmp_path,
+        _report(
+            improvements=[
+                {
+                    "kpi_id": "latency",
+                    "current": 80,
+                    "baseline": 100,
+                    "pct": -20.0,
+                    "higher_is_better": False,
+                }
+            ]
+        ),
+    )
+    ctx = NotificationContext({}, FINISH_REASON_COMPLETED, "mlflow", artifact_dir=tmp_path)
+
+    assert CaliperSlackProvider().extra_thread_replies(ctx) == []
+
+
+@pytest.mark.parametrize("setting", ["chai_prompt", "chai_user_id"])
+def test_chai_reply_warns_and_skips_incomplete_config(tmp_path, fake_config, caplog, setting):
+    project = fake_config(tmp_path)
+    _chai_settings(project, **{f"notifications.slack.{setting}": ""})
+    _write_report(tmp_path, _regression_report())
+    ctx = NotificationContext({}, FINISH_REASON_COMPLETED, "mlflow", artifact_dir=tmp_path)
+
+    assert CaliperSlackProvider().extra_thread_replies(ctx) == []
+    assert "Skipping Chai reply" in caplog.text
+
+
+def test_chai_reply_is_disabled_by_default(tmp_path, fake_config):
+    fake_config(tmp_path)
+    _write_report(tmp_path, _regression_report())
+    ctx = NotificationContext({}, FINISH_REASON_COMPLETED, "mlflow", artifact_dir=tmp_path)
+
+    assert CaliperSlackProvider().extra_thread_replies(ctx) == []
+
+
+def test_extra_thread_replies_survive_format_thread_replies_override(
+    tmp_path, fake_config, monkeypatch
+):
+    from projects.core.notifications import provider as provider_module
+
+    class Provider(CaliperSlackProvider):
+        def format_thread_replies(self, context):
+            return ["details"]
+
+    project = fake_config(tmp_path)
+    _chai_settings(project)
+    _write_report(tmp_path, _regression_report())
+    ctx = NotificationContext({}, FINISH_REASON_COMPLETED, "mlflow", artifact_dir=tmp_path)
+
+    sent = []
+
+    def fake_send(client, message, main_ts=None, channel_id=None, reply_broadcast=False):
+        sent.append((message, main_ts))
+        return "ts", True
+
+    monkeypatch.setattr(provider_module.slack_api, "send_message", fake_send)
+    assert Provider()._post_thread_replies(
+        object(), ctx, thread_ts="123.456", channel_id="C123", dry_run=False
+    )
+    assert sent == [
+        ("details", "123.456"),
+        ("Investigate this regression\n\n<@U0CHAI>", "123.456"),
+    ]

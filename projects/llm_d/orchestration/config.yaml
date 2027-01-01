@@ -13,6 +13,9 @@ notifications:
   slack:
     channel_id: null
     notify_always: false
+    allow_chai: false
+    chai_user_id: null
+    chai_prompt: null
 
 caliper:
   export:

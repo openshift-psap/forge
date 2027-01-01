@@ -2,3 +2,8 @@ slack:
   channel_id: C0BEBS6929L
   dimension: agents
   always_send: true
+  allow_chai: false
+  chai_user_id: U0AKNPBBVT7
+  chai_prompt: >-
+    chai bot, use the lessons learned for mlflow regression testing, see the kpis
+    that regressed in the message started this thread and start with the analysis.
