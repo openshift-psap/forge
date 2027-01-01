@@ -9,9 +9,11 @@ from pathlib import Path
 
 import yaml
 
+from projects.core.dsl.utils import write_yaml
 from projects.core.library import env
 from projects.core.library.fournos_status import patch_fjob_relevant_deployments
 from projects.core.library.postprocess import create_test_metadata, run_and_postprocess
+from projects.guidellm.library import benchconf as benchconf_lib
 from projects.rhaiis.orchestration import runtime_config
 from projects.rhaiis.postprocess.csv_dashboard import serialize_env_vars
 
@@ -45,6 +47,74 @@ def _postprocess_enabled() -> bool:
     from projects.core.library import config
 
     return config.project.get_config("tests.rhaiis.run_benchmark", True)
+
+
+def _load_workloads(workload_keys: list[str]) -> dict[str, dict]:
+    workloads = {key: runtime_config.get_workload(key) for key in workload_keys}
+    benchconf_keys = [key for key, workload in workloads.items() if workload.get("benchconf")]
+    if not benchconf_keys:
+        return workloads
+
+    from projects.core.library import config
+
+    if not config.project.get_config("benchconf.enabled"):
+        raise RuntimeError(
+            f"Workload {benchconf_keys[0]} references BenchConf but benchconf is disabled"
+        )
+
+    benchconf_lib.maybe_install_custom_version()
+    benchconf_lib.save_version()
+    for key in benchconf_keys:
+        workload = workloads[key]
+        ref = workload["benchconf"]
+        path = benchconf_lib.resolve_config_path(ref)
+        benchconf_config = yaml.safe_load(path.read_text())
+        data_specs = benchconf_config["spec"]["data"]
+        if len(data_specs) != 1 or data_specs[0]["kind"] != "synthetic_text":
+            raise ValueError(f"Unsupported RHAIIS BenchConf data in {ref}")
+        data_spec = data_specs[0]
+        parts = [
+            f"{name}={value}"
+            for name, value in data_spec.items()
+            if name not in ("kind", "prefix_buckets")
+        ]
+        for index, bucket in enumerate(data_spec.get("prefix_buckets", [])):
+            parts.extend(
+                f"prefix_buckets[{index}].{name}={value}" for name, value in bucket.items()
+            )
+
+        # shortcut: RHAIIS regression profiles use concurrent streams and max_duration.
+        rates = [benchmark["profile.streams"] for benchmark in benchconf_config["benchmarks"]]
+        duration_constraint = next(
+            (
+                constraint
+                for constraint in benchconf_config["spec"]["constraints"]
+                if constraint["kind"] == "max_duration"
+            ),
+            None,
+        )
+        if not rates or duration_constraint is None or duration_constraint.get("seconds") is None:
+            raise ValueError(f"Missing streams or max_duration in {ref}")
+
+        override_rates = workload.get("rates")
+        override_max_seconds = workload.get("max_seconds")
+        if override_rates is not None:
+            rates = override_rates
+            benchconf_config["benchmarks"] = [{"profile.streams": rate} for rate in rates]
+        if override_max_seconds is not None:
+            duration_constraint["seconds"] = override_max_seconds
+        if override_rates is not None or override_max_seconds is not None:
+            # GuideLLM runs the scenario's benchmark matrix, including for a single rate.
+            path = env.ARTIFACT_DIR / f"guidellm-config-{key}.yaml"
+            write_yaml(path, benchconf_config)
+
+        workload.update(
+            data=",".join(parts),
+            rates=rates,
+            max_seconds=duration_constraint["seconds"],
+            config_path=path,
+        )
+    return workloads
 
 
 def _write_manifest(manifest: dict, path: Path) -> None:
@@ -361,6 +431,7 @@ def _run_test(
             _warnings.append("Standalone analysis failed")
         return 1 if _warnings else 0
 
+    workloads = _load_workloads(workload_keys)
     benchmark_timeout = benchmark_cfg.get("timeout", 14400)
     wait_guidellm_benchmark_task._retry_config["attempts"] = max(1, benchmark_timeout // 10)
 
@@ -499,7 +570,7 @@ def _run_test(
                 endpoint_url=endpoint_url,
                 benchmark_cfg=benchmark_cfg,
                 model_cfg=model_cfg,
-                workload=runtime_config.get_workload(wl_key),
+                workload=workloads[wl_key],
                 workload_key=wl_key,
                 benchmark_timeout=benchmark_timeout,
             )
@@ -533,7 +604,7 @@ def _run_test(
                             "Could not create profiler failure notification for %s", wl_key
                         )
             elif warmup_enabled and wl_key in optional_phase_workload_keys:
-                logger.info("Running warmup for workload=%s", wl_key)
+                logger.info("Running burn-in for workload=%s", wl_key)
                 _run_warmup_step(**step_kwargs)
 
         # Phase 2: benchmark + post-processing for ALL workloads
@@ -542,6 +613,7 @@ def _run_test(
             _run_workload_benchmark(
                 model_key=model_key,
                 workload_key=wl_key,
+                workload=workloads[wl_key],
                 model_cfg=model_cfg,
                 accelerator=accelerator,
                 accelerator_key=accelerator_key,
@@ -581,7 +653,7 @@ def _run_test(
                 _warnings.append("Standalone analysis failed")
 
         try:
-            first_workload = runtime_config.get_workload(workload_keys[0])
+            first_workload = workloads[workload_keys[0]]
             first_rates = first_workload.get("rates", [1])
             first_max_seconds = first_workload.get("max_seconds", 180)
             _set_mlflow_metadata(
@@ -626,6 +698,7 @@ def _run_workload_benchmark(
     *,
     model_key: str,
     workload_key: str,
+    workload: dict,
     model_cfg: dict,
     accelerator: str,
     accelerator_key: str,
@@ -652,7 +725,6 @@ def _run_workload_benchmark(
     """
     logger.info("=== Benchmark %s (UUID: %s) ===", workload_key, run_uuid)
 
-    workload = runtime_config.get_workload(workload_key)
     rates = workload.get("rates", [1])
     max_seconds = workload.get("max_seconds", 180)
     rampup = workload.get("rampup")
@@ -686,14 +758,16 @@ def _run_workload_benchmark(
         else:
             logger.info("Running benchmark at rates=%s for workload=%s", rates, workload_key)
 
+            config_path = workload.get("config_path")
+
             guidellm_args = runtime_config.build_guidellm_args(
                 benchmark_cfg=benchmark_cfg,
                 model_id=model_cfg["hf_model_id"],
-                data=workload["data"],
-                rates=rates,
-                max_seconds=max_seconds,
-                rampup=rampup,
-                warmup=warmup,
+                data=None if config_path else workload["data"],
+                rates=None if config_path else rates,
+                max_seconds=None if config_path else max_seconds,
+                rampup=None if config_path else rampup,
+                warmup=None if config_path else warmup,
             )
 
             benchmark_start = datetime.now(UTC)
@@ -706,6 +780,7 @@ def _run_workload_benchmark(
                     timeout=benchmark_timeout,
                     pvc_size=benchmark_cfg.get("pvc_size", "5Gi"),
                     guidellm_args=guidellm_args,
+                    config_path=config_path,
                     hf_token_secret=benchmark_cfg.get("hf_token_secret", ""),
                     fs_group=benchmark_cfg.get("fs_group"),
                     keep_full_benchmark_file=benchmark_cfg.get("keep_full_benchmark_file", False),
@@ -938,7 +1013,7 @@ def _run_warmup_step(
     workload_key: str,
     benchmark_timeout: int,
 ) -> None:
-    """Run a short warmup benchmark to prime KV cache and CUDA kernels."""
+    """Run a short burn-in benchmark to prime KV cache and CUDA kernels."""
     from projects.core.library import config
     from projects.guidellm.toolbox.run_guidellm_benchmark.main import (
         run as run_guidellm_benchmark,
@@ -956,11 +1031,11 @@ def _run_warmup_step(
         max_seconds=warmup_max_seconds,
     )
 
-    logger.info("Running warmup (concurrency=%d, duration=%ds)", warmup_rate, warmup_max_seconds)
+    logger.info("Running burn-in (concurrency=%d, duration=%ds)", warmup_rate, warmup_max_seconds)
     try:
         run_guidellm_benchmark(
             endpoint_url=f"{endpoint_url}/v1",
-            name=_guidellm_job_name("guidellm-warmup", workload_key, deployment_name),
+            name=_guidellm_job_name("burn-in", workload_key, deployment_name),
             namespace=namespace,
             image=benchmark_cfg.get("image"),
             timeout=benchmark_timeout,
@@ -970,9 +1045,9 @@ def _run_warmup_step(
             fs_group=benchmark_cfg.get("fs_group"),
             keep_full_benchmark_file=benchmark_cfg.get("keep_full_benchmark_file", False),
         )
-        logger.info("Warmup completed")
+        logger.info("Burn-in completed")
     except Exception:
-        logger.warning("Warmup failed; continuing with benchmark", exc_info=True)
+        logger.warning("Burn-in failed; continuing with benchmark", exc_info=True)
 
 
 def _run_profiler_step(
