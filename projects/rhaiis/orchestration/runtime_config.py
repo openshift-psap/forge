@@ -236,11 +236,11 @@ def build_guidellm_args(
     rates: list[int],
     max_seconds: int,
     rampup: int | None = None,
-    warmup: int | None = None,
 ) -> list[str]:
     guidellm_args = []
     for key, value in benchmark_cfg.get("args", {}).items():
-        if value is None:
+        # Temporarily omit GuideLLM warmup entirely, including explicit zero overrides.
+        if value is None or key == "warmup":
             continue
         cli_key = key.replace("_", "-")
         guidellm_args.append(f"--{cli_key}={_format_arg_value(value)}")
@@ -251,8 +251,6 @@ def build_guidellm_args(
     guidellm_args.append(f"--max-seconds={max_seconds}")
     if rampup is not None:
         guidellm_args.append(f"--rampup={rampup}")
-    if warmup is not None:
-        guidellm_args.append(f"--warmup={warmup}")
     return guidellm_args
 
 
