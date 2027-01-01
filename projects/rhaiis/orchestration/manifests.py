@@ -5,6 +5,59 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+# Engine args the Rust frontend refuses to start with. They are marked
+# `Unsupported` (not `Noop`) in vllm/rust/src/cmd/src/cli/unsupported.rs, so a
+# single one aborts engine startup with "The following arguments are not
+# implemented in Rust frontend yet". Keep this list in sync when bumping vLLM.
+RUST_FRONTEND_UNSUPPORTED_ARGS: frozenset[str] = frozenset(
+    {
+        "uvicorn-log-level",
+        "log-config-file",
+        "max-log-len",
+    }
+)
+
+# The Rust frontend serves HTTP itself, so uvicorn does not exist there and it
+# logs through tracing instead. Map the uvicorn level onto RUST_LOG so the
+# intent of --uvicorn-log-level survives.
+_RUST_LOG_LEVELS = {
+    "critical": "error",
+    "error": "error",
+    "warning": "warn",
+    "info": "info",
+    "debug": "debug",
+    "trace": "trace",
+}
+
+
+def _rust_frontend_enabled(env_vars: dict | None) -> bool:
+    return str((env_vars or {}).get("VLLM_USE_RUST_FRONTEND", "0")).strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+
+
+def _adapt_engine_args_for_rust_frontend(
+    engine_args: dict, env_vars: dict | None
+) -> tuple[dict, dict]:
+    """Drop args the Rust frontend rejects and carry the log level over to RUST_LOG."""
+    if not _rust_frontend_enabled(env_vars):
+        return engine_args, env_vars or {}
+
+    args = dict(engine_args or {})
+    env = dict(env_vars or {})
+
+    level = args.get("uvicorn-log-level")
+    for key in RUST_FRONTEND_UNSUPPORTED_ARGS:
+        if args.pop(key, None) is not None:
+            logger.info("rust frontend: dropping unsupported engine arg '%s'", key)
+
+    if level is not None and "RUST_LOG" not in env:
+        env["RUST_LOG"] = _RUST_LOG_LEVELS.get(str(level).strip().lower(), "info")
+
+    return args, env
+
 
 def build_servingruntime(
     *,
@@ -22,7 +75,8 @@ def build_servingruntime(
     trtllm_config: dict | None = None,
 ) -> dict[str, Any]:
     """Build a KServe ServingRuntime manifest dict."""
-    env_vars_list = [{"name": k, "value": str(v)} for k, v in (env_vars or {}).items()]
+    engine_args, env_vars = _adapt_engine_args_for_rust_frontend(engine_args, env_vars)
+    env_vars_list = [{"name": k, "value": str(v)} for k, v in env_vars.items()]
 
     manifest: dict[str, Any] = {
         "apiVersion": "serving.kserve.io/v1alpha1",
