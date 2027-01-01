@@ -126,8 +126,28 @@ def get_test_model_key() -> str:
     return config.project.get_config("tests.rhaiis.model_key")
 
 
-def get_test_workload_key() -> str:
+def get_test_workload_key() -> str | list[str]:
     return config.project.get_config("tests.rhaiis.workload_key")
+
+
+def get_test_workload_keys(
+    default_workload_key: str | list[str] | tuple[str, ...] | None = None,
+) -> list[str]:
+    """Return the ordered list of selected workload keys.
+
+    ``tests.rhaiis.workload_keys`` takes precedence when non-empty. Otherwise
+    falls back to ``tests.rhaiis.workload_key`` (which CI presets may set as
+    either a scalar string or a list of strings).
+    """
+    workload_keys = config.project.get_config("tests.rhaiis.workload_keys", []) or []
+    if workload_keys:
+        return list(workload_keys)
+    workload_key = (
+        default_workload_key if default_workload_key is not None else get_test_workload_key()
+    )
+    if isinstance(workload_key, (list, tuple)):
+        return list(workload_key)
+    return [workload_key] if workload_key else []
 
 
 def get_profiler_config() -> dict:
