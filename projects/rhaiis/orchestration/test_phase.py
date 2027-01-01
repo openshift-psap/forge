@@ -267,6 +267,8 @@ def _run_test(
     serving_image = runtime_config.get_serving_image(accelerator, engine)
     engine_defaults = runtime_config.get_engine_args(engine)
     engine_port = runtime_config.get_engine_port(engine)
+    router_config = runtime_config.get_router_config()
+    service_port = runtime_config.get_service_port(engine)
     first_workload = runtime_config.get_workload(workload_keys[0])
     engine_args = runtime_config.merge_engine_args(
         engine_defaults, model_cfg, first_workload, engine
@@ -378,9 +380,18 @@ def _run_test(
 
         logger.info("Deploying %s to %s/%s", model_cfg["hf_model_id"], namespace, deployment_name)
         ea = engine_args or {}
-        gpu_count = int(
+        # GPU request covers the whole data-parallel world: with TP=4 x DP=2 the
+        # pod is expected to expose 8 GPUs (each DP rank gets TP devices).
+        # Sizing from tensor-parallel-size alone under-requests GPUs for any
+        # data-parallel configuration, which leaves the DP ranks launching on
+        # device ordinals that do not exist -> CUDA error: invalid device ordinal.
+        tensor_parallel = int(
             ea.get("tensor-parallel-size") or ea.get("tp-size") or ea.get("tp_size") or 1
         )
+        data_parallel = int(
+            ea.get("data-parallel-size") or ea.get("dp-size") or ea.get("dp_size") or 1
+        )
+        gpu_count = tensor_parallel * data_parallel
 
         sr_manifest = build_servingruntime(
             deployment_name=deployment_name,
@@ -395,6 +406,7 @@ def _run_test(
             image_pull_secrets=deploy_cfg.get("image_pull_secrets") or [],
             env_vars=env_vars,
             trtllm_config=runtime_config.get_trtllm_config() if engine == "trtllm" else None,
+            router_config=router_config,
         )
         # Apply tracing instrumentation to the vLLM ServingRuntime (off by
         # default; a no-op when disabled). Unsupported engines are rejected here,
@@ -424,7 +436,7 @@ def _run_test(
             deployment_name=deployment_name,
             namespace=namespace,
             engine=engine,
-            engine_port=engine_port,
+            engine_port=service_port,
             accelerator=accelerator,
             gpu_count=gpu_count,
             replicas=deploy_cfg.get("replicas", 1),
@@ -476,7 +488,7 @@ def _run_test(
         )
 
         endpoint_url = (
-            f"http://{deployment_name}-predictor.{namespace}.svc.cluster.local:{engine_port}"
+            f"http://{deployment_name}-predictor.{namespace}.svc.cluster.local:{service_port}"
         )
 
         warmup_enabled = (

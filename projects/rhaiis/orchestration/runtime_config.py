@@ -101,6 +101,27 @@ def get_engine_port(engine: str | None = None) -> int:
     return int(config.project.get_config(f"rhaiis.engines.{engine}.port", 8080))
 
 
+def get_router_config() -> dict:
+    return dict(config.project.get_config("rhaiis.deploy.router", {}) or {})
+
+
+def is_router_enabled() -> bool:
+    return bool(get_router_config().get("enabled", False))
+
+
+def get_service_port(engine: str | None = None) -> int:
+    """Port exposed by the predictor Service.
+
+    With the router enabled, the engine listens on its own DP ports and the
+    router owns the client-facing port; otherwise the engine port is the
+    service port.
+    """
+    router = get_router_config()
+    if router.get("enabled"):
+        return int(router.get("port", 8000))
+    return get_engine_port(engine)
+
+
 def get_trtllm_config() -> dict:
     return dict(config.project.get_config("rhaiis.engines.trtllm.trtllm_config", {}))
 
