@@ -3,6 +3,7 @@ Runtime execution engine for the DSL framework
 """
 
 import inspect
+import json
 import logging
 import os
 import shlex
@@ -660,9 +661,8 @@ def _generate_restart_script(function_args: dict, caller_frame, meta_dir):
             else:
                 if value == "":
                     continue
-                script_content += (
-                    " \\\n    " + f"--{key.replace('_', '-')} {shlex.quote(str(value))}"
-                )
+                argument = json.dumps(value) if isinstance(value, dict) else str(value)
+                script_content += " \\\n    " + f"--{key.replace('_', '-')} {shlex.quote(argument)}"
 
     script_content += "\n"
 
