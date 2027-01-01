@@ -69,6 +69,8 @@ def run(
     wait: bool = True,
     ttl: str = "12h",
     capture_pod_logs: bool = False,
+    priority: str = "",
+    annotations: dict | None = None,
 ):
     """
     Submit a FOURNOS job and wait for completion
@@ -96,6 +98,8 @@ def run(
             being persisted. Set to True for workloads whose logs are
             safe to publish and would help debugging — the nightly
             launcher enables it (default: False)
+        priority: Optional Kueue WorkloadPriorityClass name (e.g. 'nightly', 'manual')
+        annotations: Optional Kubernetes metadata.annotations mapping (string keys and values)
 
     Examples:
         # Called by entrypoint with config values:
@@ -125,6 +129,8 @@ def run(
         variables_overrides = {}
     if env is None:
         env = {}
+    if annotations is None:
+        annotations = {}
     if status_dest is None:
         status_dest = env_mod.ARTIFACT_DIR / "artifacts"
     else:
@@ -157,6 +163,14 @@ def validate_inputs(args, ctx):
 
     if not isinstance(args.capture_pod_logs, bool):
         raise ValueError("capture_pod_logs should be a boolean")
+
+    if not isinstance(args.priority, str):
+        raise ValueError("priority should be a string")
+
+    if not isinstance(args.annotations, dict) or not all(
+        isinstance(k, str) and k.strip() and isinstance(v, str) for k, v in args.annotations.items()
+    ):
+        raise ValueError("annotations should be a dict of non-empty string keys to string values")
 
     if not validate_ttl(args.ttl):
         raise ValueError(

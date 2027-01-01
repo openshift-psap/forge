@@ -16,6 +16,7 @@ from projects.core.library import config as _cfg
 from projects.core.library import env, vault
 from projects.core.library.ci import ensure_kubeconfig_works
 from projects.core.library.export import caliper_export_entrypoint
+from projects.core.nightly.entrypoint import nightly_entrypoint
 from projects.rhaiis.orchestration import runtime_config
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,20 @@ def resolve_hardware_request(hardware_spec: dict) -> dict:
     return hardware_spec
 
 
+def resolve_fournos_spec(spec: dict) -> None:
+    """Resolve hardware requirements unless the FournosJob is clusterless or nightly."""
+    if spec.get("clusterless") or spec.get("pipeline") == "nightly":
+        spec["hardware"] = None
+        return
+
+    hardware_spec = dict(spec.get("hardware") or {})
+    updated_hardware = resolve_hardware_request(hardware_spec)
+    if updated_hardware and any(updated_hardware.values()):
+        spec["hardware"] = updated_hardware
+    else:
+        spec["hardware"] = None
+
+
 @click.group()
 @click.pass_context
 @ci_lib.safe_ci_function
@@ -70,7 +85,7 @@ def main(ctx):
         from projects.rhaiis.orchestration.slack_provider import RhaiisSlackProvider
 
         ctx.obj.notification_provider = RhaiisSlackProvider()
-    else:
+    elif ctx.invoked_subcommand != "nightly":
         ensure_kubeconfig_works()
 
 
@@ -120,10 +135,11 @@ def preflight(ctx) -> int:
 
 
 main.add_command(caliper_export_entrypoint)
+main.add_command(nightly_entrypoint)
 main.add_command(
     create_fournos_resolve_entrypoint(
         vault_list_func=list_vaults,
-        hardware_resolver_func=resolve_hardware_request,
+        spec_resolver_func=resolve_fournos_spec,
     )
 )
 

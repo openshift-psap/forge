@@ -7,6 +7,12 @@ metadata:
   labels:
     ci-run: {{ args.ci_label }}
   {%- endif %}
+  {% if args.annotations -%}
+  annotations:
+  {%- for key, value in args.annotations.items() %}
+    {{ key | tojson }}: {{ value | tojson }}
+  {%- endfor %}
+  {%- endif %}
 spec:
   {% if args.ttl -%}
   ttl: {{ args.ttl }}
@@ -19,6 +25,9 @@ spec:
   cluster: {{ args.cluster_name }}
   {%- endif %}
   exclusive: {% if args.clusterless -%}false{% else %}{{ args.exclusive }}{%- endif %}
+  {% if args.priority -%}
+  priority: {{ args.priority | tojson }}
+  {% endif -%}
   pipeline: {{ args.pipeline_name }}
   {% if args.gpu_count and args.gpu_type -%}
   hardware:

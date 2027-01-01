@@ -37,6 +37,8 @@ fjob:
   cluster: null
   # null leaves exclusivity determined by whether a cluster is configured.
   exclusive: null
+  # Optional Kueue WorkloadPriorityClass name (e.g. "nightly"). null = cluster default.
+  priority: null
   pipeline: forge-full
   owner: ashtarkb
   # Capture the child job pod stdout into the parent's public artifacts

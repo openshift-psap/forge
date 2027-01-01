@@ -1,0 +1,16 @@
+__multiple: true
+
+# Parent checker run of the `nightly` pipeline: resolves the newest major
+# vLLM Docker Hub release (`vX.Y.0`) and conditionally fans out the
+# `cpt-rhaiis-3.6-h200` matrix on `zeus`. Exports status metadata to its own
+# MLflow experiment and stays silent on Slack on no-op nights (kickoff summary
+# is posted by the CPT launcher; failures still alert `#psap-rhaiis-alerts`).
+nightly-status:
+  tests.rhaiis.slack_user: S0CV57NA9BQ
+  tests.rhaiis.slack_notify_always: false
+  caliper.postprocess.csv_dashboard.enabled: false
+  caliper.export.backend.mlflow.config.workspace: forge-rhaiis
+  caliper.export.backend.mlflow.config.experiment: rhaiis-vllm-nightly-status
+  caliper.export.backend.mlflow.config.run_naming:
+    prefix: rhaiis-vllm-nightly
+    single_run: "{prefix}-{timestamp}-{outcome}"

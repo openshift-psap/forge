@@ -61,6 +61,69 @@ def test_missing_experiment_remains_fatal_by_default(monkeypatch):
         _verifier()._query_latest_run()
 
 
+def test_required_params_filters_mlflow_search_runs(monkeypatch):
+    captured = {}
+    run = SimpleNamespace(
+        info=SimpleNamespace(run_name="nightly-run"),
+        data=SimpleNamespace(params={"vllm_version": "vLLM-0.35.0", "outcome": "success"}),
+    )
+
+    def fake_search_runs(**kwargs):
+        captured.update(kwargs)
+        return [run]
+
+    client = SimpleNamespace(
+        get_experiment_by_name=lambda _name: SimpleNamespace(experiment_id="42"),
+        search_runs=fake_search_runs,
+    )
+    _patch_client(monkeypatch, client)
+
+    verifier = _verifier(strip_prefix="")
+    verifier.version_parameter = "vllm_version"
+    verifier.required_params = {"outcome": "success"}
+
+    assert verifier._query_latest_run() == "vLLM-0.35.0"
+    assert captured["filter_string"] == "params.`outcome` = 'success'"
+
+
+def test_required_params_preserves_apostrophes_and_backslashes(monkeypatch):
+    from mlflow.utils.search_utils import SearchUtils
+
+    captured = {}
+    run = SimpleNamespace(
+        info=SimpleNamespace(run_name="nightly-run"),
+        data=SimpleNamespace(params={"vllm_version": "vLLM-0.35.0"}),
+    )
+
+    def fake_search_runs(**kwargs):
+        captured.update(kwargs)
+        return [run]
+
+    client = SimpleNamespace(
+        get_experiment_by_name=lambda _name: SimpleNamespace(experiment_id="42"),
+        search_runs=fake_search_runs,
+    )
+    _patch_client(monkeypatch, client)
+
+    verifier = _verifier(strip_prefix="")
+    verifier.version_parameter = "vllm_version"
+    verifier.required_params = {"owner": "O'Reilly", "path": r"a\b"}
+
+    assert verifier._query_latest_run() == "vLLM-0.35.0"
+    parsed = SearchUtils.parse_search_filter(captured["filter_string"])
+    assert {item["key"]: item["value"] for item in parsed} == {
+        "owner": "O'Reilly",
+        "path": r"a\b",
+    }
+
+
+def test_required_params_rejects_mixed_quotes():
+    from projects.core.nightly.verifiers.mlflow_verifier import _quote_mlflow_literal
+
+    with pytest.raises(ValueError, match="single and double quotes"):
+        _quote_mlflow_literal("""both'and"quotes""")
+
+
 def test_mlflow_connection_errors_remain_fatal(monkeypatch):
     def fail_to_connect(_name):
         raise ConnectionError("unreachable")
