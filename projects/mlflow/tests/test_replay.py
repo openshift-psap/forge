@@ -1,12 +1,15 @@
 import base64
 import csv
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+import yaml
 from opentelemetry.proto.trace.v1.trace_pb2 import Span
 
+from projects.core.library.config import Config
 from projects.mlflow.orchestration import test_phase
 from projects.mlflow.postprocess.plugin import ReplayPlugin
 from projects.mlflow.toolbox.run_k6_workload import dataset, main, metrics
@@ -209,6 +212,53 @@ def test_matrix(monkeypatch):
     dims["platform.workers"] = [4, 8]
     dims["platform.collector_batch_timeout"] = [0]
     with pytest.raises(ValueError, match="nonempty strings"):
+        test_phase.run_matrix.__wrapped__(cfg)
+
+
+def test_preset_dimensions_expand_matrix(monkeypatch):
+    combos = Mock()
+    monkeypatch.setattr(test_phase.postprocess, "run_and_postprocess", combos)
+    orchestration = Path(__file__).parents[1] / "orchestration"
+    preset_config = Config(orchestration / "config.yaml")
+    preset_config.config["presets"] = yaml.safe_load(
+        (orchestration / "presets.d/presets.yaml").read_text()
+    )
+    preset_config.config["platform"] = {
+        "postgresql_shared_buffers": "16GB",
+        "postgresql_max_wal_size": "16GB",
+        "postgresql_max_connections": 300,
+        "postgresql_memory_request": "24Gi",
+    }
+    monkeypatch.setattr("projects.core.library.config.project", preset_config)
+    cfg = SimpleNamespace(
+        matrix={
+            "dimensions": {
+                "presets": [[], ["pg-image-defaults"]],
+                "test.agents": [1024],
+            }
+        },
+        replay=True,
+        monitoring=False,
+        agent_counts="",
+    )
+
+    test_phase.run_matrix.__wrapped__(cfg)
+
+    cells = combos.call_args.args[1]
+    assert len(cells) == 2
+    assert cells[0].overrides == {"test.agents": 1024}
+    assert cells[0].presets == ()
+    assert cells[1].overrides == {
+        "test.agents": 1024,
+        "platform.postgresql_shared_buffers": "32MB",
+        "platform.postgresql_max_wal_size": "1GB",
+        "platform.postgresql_max_connections": 100,
+        "platform.postgresql_memory_request": "",
+    }
+    assert cells[1].presets == ("pg-image-defaults",)
+
+    cfg.matrix["dimensions"]["presets"] = []
+    with pytest.raises(ValueError, match="nonempty"):
         test_phase.run_matrix.__wrapped__(cfg)
 
 
