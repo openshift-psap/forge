@@ -81,6 +81,39 @@ Benchmark adaptation notes:
 - plain multi-rate benchmarks (no `{rate}` expressions) stay a single GuideLLM invocation
 - expressions such as `{2*rate}` and `{10*rate}` are resolved in those expanded runs
 
+## EPP scheduler recipes
+
+Set `runtime.router.recipe` to `installed`, `rhoai-3.5`, or `rhoai-3.6` to
+change the router configuration while keeping the active deployment profile.
+The versioned recipes select the single-deployment or prefill/decode manifest
+for the active topology. Leave the recipe unset to inherit the deployment
+profile's scheduler configuration.
+
+For example, tune a weighted scorer in the 3.5 P/D recipe:
+
+```yaml
+runtime.router.recipe: rhoai-3.5
+runtime.router.profile_weights:
+  pd:
+    prefill:
+      queue-scorer: 4.5
+```
+
+Use `single` for a single deployment, with the scheduling profile name
+(`default`, `prefill`, or `decode`) followed by a scorer's `pluginRef`.
+Tune the 3.6 prefix affinity filter through
+`runtime.router.peak_prefill_throughput` when the model preset calibration
+does not match the serving setup.
+
+For a custom recipe, use `runtime.router.config_file` to name a YAML file in
+the scheduler config directory, or `runtime.router.config_yaml` to provide
+the whole EndpointPickerConfig as a YAML string. Inline YAML supplies its own
+calibration values. Each run accepts one of
+`recipe`, `config_file`, or `config_yaml`. Forge checks the document and
+profile references before rendering it. The deployed EPP checks plugin
+availability and parameters at startup, so select an image compatible with
+the recipe. Job configuration may be retained in run artifacts.
+
 ## Simulator runs (no GPUs)
 
 Any deployment profile carrying `simulator: true` deploys the

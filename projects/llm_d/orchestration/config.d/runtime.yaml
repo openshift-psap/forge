@@ -21,6 +21,11 @@ kueue:
   local_queue_manifest: manifests/kueue-localqueue.yaml
   disable_above_n_gpus: null
 router:
+  # An unset recipe keeps the deployment profile's scheduler configuration.
+  recipe: null  # installed, rhoai-3.5, or rhoai-3.6
+  config_file: null  # File in the EPP directory, exclusive with recipe and config_yaml
+  config_yaml: null  # Inline EndpointPickerConfig, exclusive with recipe and config_file
+  profile_weights: {}  # single/pd -> scheduling profile name -> pluginRef -> weight
   peak_prefill_throughput: null
   template:
     file: manifests/scheduler_config/__router_template__.yaml

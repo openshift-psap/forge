@@ -14,6 +14,7 @@ import yaml
 
 from projects.core.dsl.utils import slugify_identifier
 from projects.core.library import config, env, run
+from projects.llm_d.orchestration.epp_config import configure_epp
 
 logger = logging.getLogger(__name__)
 RUNTIME_DIR = Path(__file__).resolve().parent
@@ -223,76 +224,84 @@ def _load_yaml(path: Path) -> Any:
         return yaml.safe_load(handle)
 
 
+def _router_recipe(
+    deployment_profile: dict[str, Any], scheduler_manifest: str | dict | None
+) -> tuple[str | dict | None, str | None, dict]:
+    recipe = config.project.get_config("runtime.router.recipe")
+    config_file = config.project.get_config("runtime.router.config_file")
+    config_yaml = config.project.get_config("runtime.router.config_yaml", handled_secretly=True)
+    all_weights = config.project.get_config("runtime.router.profile_weights")
+    if sum(value is not None for value in (recipe, config_file, config_yaml)) > 1:
+        raise ValueError("Choose one EPP source: recipe, config_file, or config_yaml")
+    if not isinstance(all_weights, dict) or set(all_weights) - {"single", "pd"}:
+        raise ValueError("EPP profile_weights must be grouped under single or pd")
+    is_pd = "prefill" in deployment_profile
+    weights = all_weights.get("pd" if is_pd else "single", {})
+    if not isinstance(weights, dict):
+        raise ValueError("EPP weights must be a mapping of scheduling profiles")
+    if deployment_profile.get("simulator") and any(
+        value is not None for value in (recipe, config_file, config_yaml)
+    ):
+        raise ValueError("EPP overrides are not supported by the simulator deployment")
+
+    if recipe == "installed":
+        scheduler_manifest = {}
+    elif recipe in ("rhoai-3.5", "rhoai-3.6"):
+        suffix = "-pd" if is_pd else ""
+        scheduler_manifest = f"default-{recipe.removeprefix('rhoai-')}GA{suffix}.yaml"
+    elif recipe is not None:
+        raise ValueError("Unknown EPP recipe. Choose installed, rhoai-3.5, or rhoai-3.6.")
+    elif config_file is not None:
+        if (
+            not isinstance(config_file, str)
+            or Path(config_file).name != config_file
+            or Path(config_file).suffix not in (".yaml", ".yml")
+        ):
+            raise ValueError(
+                "EPP config_file must name a YAML file in the scheduler config directory"
+            )
+        scheduler_manifest = config_file
+    if config_yaml is not None and (not isinstance(config_yaml, str) or not config_yaml.strip()):
+        raise ValueError("EPP config_yaml must contain a YAML document")
+    if weights and not (scheduler_manifest or config_yaml):
+        raise ValueError("EPP weight overrides require a scheduler configuration file or YAML")
+    return scheduler_manifest, config_yaml, weights
+
+
 def _load_scheduler_with_epp_config(
-    config_dir: Path, scheduler_manifest: str, deployment_profile: dict[str, Any]
+    config_dir: Path, scheduler_manifest: str | dict | None, config_yaml: str | None, weights: dict
 ) -> dict[str, Any]:
-    """Load scheduler configuration using router template with EPP config replacement.
-
-    Uses configurable paths from runtime.router config.
-
-    Args:
-        config_dir: Configuration directory path
-        scheduler_manifest: Path to EPP config file (e.g., "manifests/deployments/approximate-prefix-cache.yaml")
-        deployment_profile: Resolved deployment profile for templating
-
-    Returns:
-        Scheduler data with EPP config content replacing placeholder
-    """
-
-    # Get configurable paths and placeholder
+    """Render the EPP document into the router's existing --config-text argument."""
     router_template_file = config.project.get_config("runtime.router.template.file")
     router_placeholder = config.project.get_config("runtime.router.template.placeholder")
     epp_config_dir = config.project.get_config("runtime.router.epp")
 
-    # Load the router template
-    router_template_path = config_dir / router_template_file
-    if not router_template_path.exists():
-        raise FileNotFoundError(f"Router template not found at {router_template_path}")
-
-    # Load the EPP config content
-    # Convert scheduler_manifest path to EPP config directory
-    # e.g., "manifests/deployments/approximate-prefix-cache.yaml" -> "manifests/scheduler_config/approximate-prefix-cache.yaml"
-    manifest_path = Path(scheduler_manifest)
-    epp_config_filename = manifest_path.name
-    epp_config_path = config_dir / epp_config_dir / epp_config_filename
-
-    if not epp_config_path.exists():
-        raise FileNotFoundError(f"EPP config not found at {epp_config_path}")
-
-    # Load both files
-    router_template_data = _load_yaml(router_template_path)
-    epp_config_data = _load_yaml(epp_config_path)
-
-    peak_prefill_throughput = config.project.get_config(
-        "runtime.router.peak_prefill_throughput", print=False
+    model_peak = None
+    if config_yaml is not None:
+        try:
+            epp_config_data = yaml.safe_load(config_yaml)
+        except yaml.YAMLError:
+            raise ValueError("EPP config_yaml is not valid YAML") from None
+    else:
+        epp_config_data = _load_yaml(config_dir / epp_config_dir / Path(scheduler_manifest).name)
+        model_peak = config.project.get_config("runtime.router.peak_prefill_throughput")
+    document = configure_epp(
+        epp_config_data,
+        peak_prefill_throughput=model_peak,
+        weights=weights,
     )
-    for plugin in epp_config_data.get("plugins", []):
-        parameters = plugin.get("parameters", {})
-        if "peakPrefillThroughput" in parameters:
-            if (
-                isinstance(parameters["peakPrefillThroughput"], str)
-                and peak_prefill_throughput is None
-            ):
-                raise ValueError("runtime.router.peak_prefill_throughput is required")
-            if peak_prefill_throughput is not None:
-                parameters["peakPrefillThroughput"] = peak_prefill_throughput
+    rendered_config = yaml.safe_dump(document, default_flow_style=False, sort_keys=False).strip()
 
-    # Replace placeholder in the parsed data structure (avoids YAML formatting issues)
-    def replace_placeholder_in_structure(obj):
+    def replace_placeholder(obj):
         if isinstance(obj, dict):
-            return {key: replace_placeholder_in_structure(value) for key, value in obj.items()}
-        elif isinstance(obj, list):
-            return [replace_placeholder_in_structure(item) for item in obj]
-        elif isinstance(obj, str) and obj == router_placeholder:
-            # Convert EPP config to YAML string for the --config-text argument
-            return yaml.dump(epp_config_data, default_flow_style=False, sort_keys=False).strip()
-        else:
-            return obj
+            return {key: replace_placeholder(value) for key, value in obj.items()}
+        if isinstance(obj, list):
+            return [replace_placeholder(value) for value in obj]
+        if obj == router_placeholder:
+            return rendered_config
+        return obj
 
-    # Perform the replacement in the structure
-    replaced_data = replace_placeholder_in_structure(router_template_data)
-
-    return replaced_data
+    return replace_placeholder(_load_yaml(config_dir / router_template_file))
 
 
 def get_config_dir() -> Path:
@@ -531,12 +540,12 @@ def get_deployment_profile() -> dict[str, Any]:
     # Resolve FROM_NAME placeholders with values extracted from profile name
     resolved_profile = _resolve_from_name_values(profile_name, resolved_profile)
 
-    scheduler_content = None
-    if scheduler_manifest is None:
+    scheduler_manifest, config_yaml, weights = _router_recipe(resolved_profile, scheduler_manifest)
+    if scheduler_manifest is None and config_yaml is None:
         # scheduler disabled, nothing to do
         return resolved_profile
 
-    if isinstance(scheduler_manifest, dict) and len(scheduler_manifest) == 0:  # {}
+    if scheduler_manifest == {} and config_yaml is None:
         # Create simplified scheduler with just basic container structure - override completely
         scheduler_content = {
             "scheduler": {
@@ -550,7 +559,7 @@ def get_deployment_profile() -> dict[str, Any]:
     else:
         # use __router_template__.yaml with EPP config replacement
         scheduler_content = _load_scheduler_with_epp_config(
-            get_config_dir(), scheduler_manifest, resolved_profile
+            get_config_dir(), scheduler_manifest, config_yaml, weights
         )
 
     resolved_profile = deep_merge(resolved_profile, scheduler_content)
